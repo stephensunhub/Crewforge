@@ -63,6 +63,8 @@ async fn setup() -> Env {
     db.add_memory(crewforge_core::memory::NewMemory { layer: "project".into(), project_id: Some(project.id.clone()), title: "约定".into(), content: "用 4 空格缩进".into(), source_kind: "human".into(), created_by: "human".into(), ..Default::default() }).unwrap();
     db.create_meeting(&project.id, "retro", "复盘", None, None, &[], 5).unwrap();
     db.create_plan_item(&project.id, &crewforge_core::plan::NewPlanItem { title: "A".into(), kind: "migrate".into(), ..Default::default() }, None).unwrap();
+    // 项目级自主推进设置：改过设置的项目，彻底删除曾因这一行撞上外键而失败
+    db.set_autopilot_config(&project.id, &crewforge_core::autopilot::AutopilotConfig { max_calls: 10, ..Default::default() }).unwrap();
     Env { _d: d, root, repo, data, db, orch, pid: project.id }
 }
 
@@ -114,6 +116,7 @@ async fn discard_needs_the_exact_name_removes_worktrees_and_records_but_keeps_th
     assert!(e.db.list_tasks(&e.repo.to_string_lossy()).unwrap().is_empty());
     assert!(e.db.list_sessions().unwrap().is_empty(), "员工在这个项目里的会话记录被清理");
     assert!(e.db.list_ended_projects().unwrap().is_empty());
+    assert_eq!(e.db.autopilot_config(&e.pid).unwrap().max_calls, crewforge_core::autopilot::AutopilotConfig::default().max_calls, "项目级设置也被清理");
     assert!(e.db.employee_by_name("alice").unwrap().is_some(), "员工本身（公司的人）不受影响");
     // 用量记录保留（那是真实花掉的额度）
     assert!(e.db.recent_events(200).unwrap().iter().any(|x| x.kind == "turn_result"));
