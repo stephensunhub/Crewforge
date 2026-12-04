@@ -68,7 +68,7 @@ export function EndProjectModal({ summary, onClose, onDone, onError }: {
             同时把项目文件夹移到废纸篓
           </label>
           <div className="hint">
-            文件夹：<code>{p.path}</code>。目录必须是干净的 Git 仓库（没有未提交改动）；移到废纸篓，不是永久删除。
+            文件夹：<code>{p.path}</code>。目录必须是 Git 仓库，已跟踪的文件没有未提交的改动（未跟踪的文件会一起移走）；移到废纸篓，不是永久删除。
           </div>
           {imported && folder && (
             <>

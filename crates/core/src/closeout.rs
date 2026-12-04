@@ -143,7 +143,7 @@ fn purge_statements() -> Vec<String> {
     ]
 }
 
-/// 项目文件夹能不能被整个移走：目录必须是干净的 Git 仓库；导入的已有项目要再输入一次目录名确认（那往往是你自己的代码仓库）。
+/// 项目文件夹能不能被整个移走：目录必须是 Git 仓库，已跟踪的文件没有未提交的改动（未跟踪的文件不算，例如 IDE 生成的 `.idea/`，移到废纸篓也能找回）；导入的已有项目要再输入一次目录名确认（那往往是你自己的代码仓库）。
 pub async fn check_folder_deletable(p: &Project, data_dir: &Path, confirm_dir: &str) -> Result<PathBuf> {
     let dir = Path::new(&p.path).canonicalize().with_context(|| format!("项目目录不存在：{}", p.path))?;
     if p.onboarding != "none" {
@@ -162,9 +162,9 @@ pub async fn check_folder_deletable(p: &Project, data_dir: &Path, confirm_dir: &
     if !dir.join(".git").exists() {
         bail!("目录里没有 .git，拒绝删除：{}", dir.display());
     }
-    let dirty = crate::workspace::git_output(&dir, &["status", "--porcelain"]).await?;
+    let dirty = crate::workspace::git_output(&dir, &["status", "--porcelain", "--untracked-files=no"]).await?;
     if !dirty.trim().is_empty() {
-        bail!("项目文件夹里有未提交的改动，拒绝删除（避免丢掉还没保存的东西）：\n{}", dirty.lines().take(5).collect::<Vec<_>>().join("\n"));
+        bail!("项目文件夹里有已跟踪文件的未提交改动，拒绝删除（避免丢掉还没保存的东西）：\n{}", dirty.lines().take(5).collect::<Vec<_>>().join("\n"));
     }
     Ok(dir)
 }
