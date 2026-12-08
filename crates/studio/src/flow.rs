@@ -174,7 +174,7 @@ pub async fn revise<A: Approver>(
             bail!("现在的状态是“{status}”，批准之后不能在这里修改设计和用例");
         }
         let instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档，并说明改了什么。不要改状态。");
-        let out = step(app, project, id, role, &instruction, false, approver, observer).await?;
+        let out = step(app, project, id, role, &instruction, "revise", approver, observer).await?;
         ensure_committed(&out, role)?;
         if status == APPROVAL {
             record_changes(project, &worktree, id).await?;
@@ -228,21 +228,21 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         match requirement.status.as_str() {
             DESIGN => {
                 let instruction = "整理这个需求：把需求文件里的“目标”“不做”“停止条件”补充清楚，写或修改 docs/技术设计/ 下的设计（按主题分文件），需要时更新技术地图和业务地图。不要写用例和代码，不要拆任务，不要改状态。需求里没说清、你替提出人定下的地方要列出来。";
-                let out = step(app, project, id, Role::Architect, instruction, false, approver, observer).await?;
+                let out = step(app, project, id, Role::Architect, instruction, "design", approver, observer).await?;
                 ensure_committed(&out, Role::Architect)?;
                 ensure_branch_has(project, &branch, "docs/技术设计/", "架构师没有写技术设计", &out).await?;
                 set_status(&worktree, id, REVIEW).await?;
             }
             REVIEW => {
                 let instruction = "复核这个需求的技术设计：能不能实现、有没有矛盾或遗漏。只看不改。逐条列出问题并说明严重程度；没有问题就直接说没有。";
-                let out = step(app, project, id, Role::Developer, instruction, true, approver, observer).await?;
+                let out = step(app, project, id, Role::Developer, instruction, "review", approver, observer).await?;
                 ensure_committed(&out, Role::Developer)?;
                 app.append_event("review", Some(&project.id), json!({"requirement": id, "text": out.result.text}))?;
                 set_status(&worktree, id, CASES).await?;
             }
             CASES => {
                 let instruction = format!("按需求和技术设计，在 docs/用例/ 下写或修改集成用例（业务规则），每条的“需求”写 {id}。只写用例文档，这一步不写测试代码。写不出用例的地方说明原因。");
-                let out = step(app, project, id, Role::Tester, &instruction, false, approver, observer).await?;
+                let out = step(app, project, id, Role::Tester, &instruction, "cases", approver, observer).await?;
                 ensure_committed(&out, Role::Tester)?;
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
                 record_changes(project, &worktree, id).await?;
@@ -254,7 +254,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 if repo.tasks(id)?.is_empty() {
                     let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
                     let instruction = format!("设计和用例已经批准。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过，没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个批准的用例至少被一个任务覆盖。不要改设计和用例。");
-                    let out = step(app, project, id, Role::Architect, &instruction, false, approver, observer).await?;
+                    let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
                     ensure_committed(&out, Role::Architect)?;
                     if repo.tasks(id)?.is_empty() {
                         bail!("架构师没有写出可识别的任务清单。它的回复：{}", out.result.text);
@@ -284,7 +284,7 @@ async fn step<A: Approver>(
     id: &str,
     role: Role,
     instruction: &str,
-    read_only: bool,
+    purpose: &str,
     approver: &A,
     observer: &dyn Observer,
 ) -> Result<Outcome> {
@@ -294,7 +294,8 @@ async fn step<A: Approver>(
         Some(why) => format!("{instruction}\n\n上一次停下的原因，请一并处理：\n{why}"),
         None => instruction.to_string(),
     };
-    let request = Request { project, target: id, role, instruction: &instruction, read_only };
+    // 复核只看不改
+    let request = Request { project, target: id, role, instruction: &instruction, read_only: purpose == "review", purpose };
     session::run(app, &request, approver, &|event| observer.event(role, event)).await
 }
 

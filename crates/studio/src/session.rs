@@ -35,6 +35,8 @@ pub struct Request<'a> {
     pub instruction: &'a str,
     /// 只看不改（复核）：写操作直接拒绝，任何改动都不提交
     pub read_only: bool,
+    /// 用途：design | review | cases | split | revise | manual，用于用量归类
+    pub purpose: &'a str,
 }
 
 #[derive(Debug)]
@@ -58,7 +60,7 @@ pub async fn run<A: Approver>(
     approver: &A,
     on_event: &(dyn Fn(&AgentEvent) + Sync),
 ) -> Result<Outcome> {
-    let Request { project, target, role, instruction, read_only } = *request;
+    let Request { project, target, role, instruction, read_only, purpose } = *request;
     let requirement = target.split('-').next().unwrap_or(target);
     if requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit()) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
@@ -97,10 +99,11 @@ pub async fn run<A: Approver>(
     let system = prompt::system(role, &worktree);
     let record = json!({
         "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
-        "model": config.model, "session_id": session_id, "read_only": read_only,
+        "model": config.model, "session_id": session_id, "read_only": read_only, "purpose": purpose,
     });
     app.append_event("run_started", Some(&project.id), merge(&record, json!({"resumed": resumed, "instruction": instruction})))?;
 
+    let started = std::time::Instant::now();
     let turn = execute(app, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, read_only, approver, on_event).await;
     let result = match turn {
         Ok(result) => result,
@@ -139,7 +142,8 @@ pub async fn run<A: Approver>(
             "is_error": result.is_error, "changed": changed, "forbidden": forbidden, "review": review, "commit": commit,
             "cost_usd": result.cost_usd, "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
             "cache_read_tokens": result.cache_read_tokens, "cache_creation_tokens": result.cache_creation_tokens,
-            "premium_requests": result.premium_requests,
+            "premium_requests": result.premium_requests, "duration_ms": started.elapsed().as_millis() as u64,
+            "ttft_ms": result.ttft_ms, "models": result.models, "used_model": result.model, "subtype": result.subtype,
         })),
     )?;
     Ok(Outcome { result, branch, worktree, changed, forbidden, review, commit, resumed })
@@ -210,6 +214,12 @@ async fn execute<A: Approver>(
                         "decision": if decision == Decision::Allow { "allow" } else { "deny" },
                     })))?;
                     process.respond(request, &decision).await?;
+                }
+                AgentEvent::RateLimit { status, five_hour, seven_day, five_resets_at, seven_resets_at } => {
+                    app.append_event("rate_limit", Some(project_id), json!({
+                        "status": status, "five_hour": five_hour, "seven_day": seven_day,
+                        "five_resets_at": five_resets_at, "seven_resets_at": seven_resets_at,
+                    }))?;
                 }
                 AgentEvent::Result(result) => return Ok(result.clone()),
                 _ => {}

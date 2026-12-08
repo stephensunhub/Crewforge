@@ -156,7 +156,7 @@ function FilterSelect({ label, value, groups, onChange }: { label: string; value
 // ---------- 请求明细 ----------
 type ColId = "time" | "engine" | "employee" | "subject" | "model" | "cost" | "input" | "output" | "cacheRead" | "cacheWrite" | "hit" | "speed" | "ttft" | "dur" | "status";
 const COLS: { id: ColId; label: string; on: boolean; locked?: boolean }[] = [
-  { id: "time", label: "时间", on: true, locked: true }, { id: "engine", label: "引擎", on: true }, { id: "employee", label: "员工", on: true },
+  { id: "time", label: "时间", on: true, locked: true }, { id: "engine", label: "引擎", on: true }, { id: "employee", label: "角色", on: true },
   { id: "subject", label: "用途 / 内容", on: true }, { id: "model", label: "模型", on: true }, { id: "cost", label: "费用", on: true },
   { id: "input", label: "新输入", on: true }, { id: "output", label: "输出", on: true }, { id: "cacheRead", label: "缓存读", on: true },
   { id: "cacheWrite", label: "缓存写", on: false }, { id: "hit", label: "命中率", on: false }, { id: "speed", label: "速度", on: false },
@@ -245,7 +245,7 @@ function Detail({ r, onClose }: { r: CallRec; onClose: () => void }) {
         <div className="page-head"><h3 style={{ margin: 0 }}>请求详情</h3><button className="btn" onClick={onClose}>关闭</button></div>
         <h4 className="group-title">基本信息</h4>
         <table className="cost-table"><tbody>
-          {row("时间", hm(r.ts))}{row("引擎", r.provider === "copilot" ? "GitHub Copilot" : "Claude Code")}{row("员工", r.employee)}
+          {row("时间", hm(r.ts))}{row("引擎", r.provider === "copilot" ? "GitHub Copilot" : "Claude Code")}{row("角色", r.employee)}
           {row("项目", r.project || "—")}{row("用途", r.purpose_label)}{row("内容", r.subject || "—")}{row("模型", modelOf(r))}
           {row("事件 ID", <code>{r.event_id}</code>)}{r.session_id && row("会话", <code>{r.session_id}</code>)}
         </tbody></table>
@@ -379,7 +379,8 @@ function SessionsTable({ refreshKey, onError }: { refreshKey: number; onError: (
   );
 }
 
-const TABS: [Tab, string][] = [["logs", "请求明细"], ["sessions", "员工会话"], ["model", "模型"], ["employee", "员工"], ["project", "项目"], ["purpose", "用途"], ["efficiency", "效率与额度"]];
+// 员工会话和效率分析依赖旧版数据，新流程没有，先不显示
+const TABS: [Tab, string][] = [["logs", "请求明细"], ["model", "模型"], ["employee", "角色"], ["project", "项目"], ["purpose", "用途"]];
 const PURPOSES: [string, string][] = [["task", "开发任务"], ["meeting", "会议发言"], ["minutes", "纪要起草"], ["onboarding", "导入评估"]];
 
 export function UsageView({ events, onError }: { events: EventRow[]; onError: (m: string) => void }) {
@@ -387,7 +388,8 @@ export function UsageView({ events, onError }: { events: EventRow[]; onError: (m
   const [from, setFrom] = useRemembered<string>("usage.from", "");
   const [to, setTo] = useRemembered<string>("usage.to", "");
   const [metric, setMetric] = useRemembered<Metric>("usage.metric", "cost");
-  const [tab, setTab] = useRemembered<Tab>("usage.tab", "logs");
+  const [saved, setTab] = useRemembered<Tab>("usage.tab", "logs");
+  const tab: Tab = TABS.some(([k]) => k === saved) ? saved : "logs";
   const [refreshMs, setRefreshMs] = useRemembered<number>("usage.refresh", 0);
   const [provider, setProvider] = useState<string | null>(null);
   const [employee, setEmployee] = useState<string | null>(null);
@@ -465,7 +467,7 @@ export function UsageView({ events, onError }: { events: EventRow[]; onError: (m
           <button className={provider == null ? "on" : ""} onClick={() => setProvider(null)}>全部引擎</button>
           {ov.providers.map((g) => <button key={g.key} className={provider === g.key ? "on" : ""} onClick={() => setProvider(g.key)}>{g.label} <span className="hint">{g.totals.turns}</span></button>)}
         </div>
-        <FilterSelect label="员工" value={employee} groups={ov.employees} onChange={setEmployee} />
+        <FilterSelect label="角色" value={employee} groups={ov.employees} onChange={setEmployee} />
         <FilterSelect label="模型" value={model} groups={ov.models} onChange={setModel} />
         <FilterSelect label="项目" value={project} groups={ov.projects} onChange={setProject} />
         <select className={`u-pill ${purpose ? "active" : ""}`} value={purpose ?? ""} onChange={(e) => setPurpose(e.target.value || null)} aria-label="用途">
@@ -506,7 +508,7 @@ export function UsageView({ events, onError }: { events: EventRow[]; onError: (m
         {tab === "logs" && <LogTable filter={filter} refreshKey={lastEvent + tick} onOpen={setDetail} />}
         {tab === "sessions" && <SessionsTable refreshKey={lastEvent + tick} onError={onError} />}
         {tab === "model" && <StatsTable groups={stats} nameLabel="模型" />}
-        {tab === "employee" && <StatsTable groups={stats} nameLabel="员工" />}
+        {tab === "employee" && <StatsTable groups={stats} nameLabel="角色" />}
         {tab === "project" && <StatsTable groups={stats} nameLabel="项目" />}
         {tab === "purpose" && <StatsTable groups={stats} nameLabel="用途" />}
         {tab === "efficiency" && <Efficiency days={daysOf(preset)} />}

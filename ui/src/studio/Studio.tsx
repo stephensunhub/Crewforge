@@ -6,6 +6,7 @@ import { api as appApi } from "../api";
 import { Field, Md, Modal, formatApprovalInput } from "../common";
 import { ModelsView } from "../ModelsView";
 import { SettingsView } from "../SettingsView";
+import { useNavHistory } from "../useNav";
 import { UsageView } from "../UsageView";
 import type { SchedStatus } from "../types";
 import { api } from "./api";
@@ -31,7 +32,7 @@ const PAGES: { page: Exclude<Page, "">; icon: string; label: string; title: stri
 /** 这三页的数据和配置还没接到新流程，要让人看得见。 */
 const NOT_WIRED: Record<Exclude<Page, "">, string> = {
   models: "这里的模型和端点配置还没接到新的开发流程。新流程里角色用什么模型，目前写在数据目录的 v2/roles.toml。",
-  usage: "这里是旧版调用的用量。新流程的调用记在数据目录的 v2/events.jsonl，还没接进来。",
+  usage: "",
   settings: "这里的并发、额度、上下文上限和沙箱域名还没接到新的开发流程。防止休眠照常生效。",
 };
 
@@ -40,7 +41,7 @@ const remembered = () => {
 };
 
 export default function Studio() {
-  const [overview, setOverview] = useState<Overview>({ companies: [], projects: [], approvals: [], running: [] });
+  const [overview, setOverview] = useState<Overview>({ companies: [], projects: [], approvals: [], running: [], attention: [], quota: null });
   const [projectId, setProjectId] = useState(remembered);
   const [requirements, setRequirements] = useState<Summary[]>([]);
   const [requirementId, setRequirementId] = useState("");
@@ -97,6 +98,27 @@ export default function Studio() {
     if (page === "settings") appApi.schedulerStatus().then(setSched, fail);
   }, [page]);
 
+  const [inbox, setInbox] = useState(false);
+  // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
+  const nav = useNavHistory(
+    { page, projectId, requirementId },
+    (l) => l.page || `${l.projectId}/${l.requirementId}`,
+    (l) => {
+      setPage(l.page); setInbox(false); setError("");
+      if (l.projectId !== selection.current.projectId) { setRequirements([]); }
+      setDetail(null); setProjectId(l.projectId); setRequirementId(l.requirementId);
+      void reload();
+    },
+    (l) => !!l.page || overview.projects.some((p) => p.id === l.projectId),
+  );
+
+  const openRequirement = (project: string, requirement: string) => {
+    setInbox(false); setPage("");
+    if (project !== projectId) { openProject(project); }
+    setDetail(null); setRequirementId(requirement);
+  };
+  const waiting = overview.approvals.length + overview.attention.length;
+
   const openProject = (id: string) => {
     setPage("");
     try { localStorage.setItem("studio.project", id); } catch { /* 记不住就算了 */ }
@@ -116,9 +138,41 @@ export default function Studio() {
       <header className="topbar">
         <div className="brand"><img src="/logo.png" alt="" /><div><b>Crewforge</b><span>spec 与角色</span></div></div>
         <div className="navbtns">
+          <button className="icon-btn" disabled={!nav.canBack} onClick={nav.back} title="后退（鼠标后退键 / Cmd+[）">‹</button>
+          <button className="icon-btn" disabled={!nav.canForward} onClick={nav.forward} title="前进（鼠标前进键 / Cmd+]）">›</button>
           <button className={`icon-btn ${sideOpen ? "on" : ""}`} onClick={() => setSideOpen((v) => !v)} title={sideOpen ? "收起项目栏" : "展开项目栏"}>☰</button>
         </div>
-        {overview.approvals.length > 0 && <div className="top-right"><span className="badge">等你审批 {overview.approvals.length}</span></div>}
+        <div className="top-right">
+          {overview.quota && (
+            <div className="quota" title={`额度状态：${overview.quota.status}（最近一次执行时 CLI 报告的）`}>
+              {([["5h", overview.quota.five_hour], ["7d", overview.quota.seven_day]] as const).map(([label, v]) => (
+                <div key={label}>{label} {v != null ? `${Math.round(v * 100)}%` : "?"}
+                  <div className="meter"><i className={(v ?? 0) > 0.85 ? "hot" : ""} style={{ width: `${Math.min(100, (v ?? 0) * 100)}%` }} /></div></div>
+              ))}
+            </div>
+          )}
+          <button className={`icon-btn ${inbox ? "on" : ""}`} onClick={() => setInbox((v) => !v)} title="待你处理">
+            🔔{waiting > 0 && <span className="count">{waiting}</span>}
+          </button>
+        </div>
+        {inbox && (
+          <div className="inbox">
+            <b>待你处理</b>
+            {waiting === 0 && <div className="hint" style={{ padding: "10px 0" }}>现在没有需要你处理的事项。</div>}
+            {overview.approvals.map((a) => (
+              <div className="inbox-item" key={a.id}>
+                <div><span className="badge">审批</span> {a.role}请求执行 {a.tool}<span className="hint"> · {nameOf(a.project_id)}</span></div>
+                <div className="btns"><button className="btn primary" onClick={() => openRequirement(a.project_id, a.requirement)}>去处理</button></div>
+              </div>
+            ))}
+            {overview.attention.map((x) => (
+              <div className="inbox-item" key={`${x.project_id}/${x.requirement}`}>
+                <div><span className="badge">{x.kind === "approval" ? "等你批准" : "停下了"}</span> {x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
+                <div className="btns"><button className="btn primary" onClick={() => openRequirement(x.project_id, x.requirement)}>去看看</button></div>
+              </div>
+            ))}
+          </div>
+        )}
       </header>
       {error && <div className="banner"><span style={{ whiteSpace: "pre-wrap" }}>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
       <div className="shell">
@@ -156,7 +210,7 @@ export default function Studio() {
               ))}
             </div>
           )}
-          {page && <div className="banner info"><span>{NOT_WIRED[page]}</span></div>}
+          {page && NOT_WIRED[page] && <div className="banner info"><span>{NOT_WIRED[page]}</span></div>}
           {page === "models" ? <ModelsView onError={setError} />
             : page === "usage" ? <UsageView events={[]} onError={setError} />
             : page === "settings" ? <SettingsView sched={sched} onConcurrency={(n) => void schedAction(() => appApi.setConcurrency(n))} onAction={schedAction} />

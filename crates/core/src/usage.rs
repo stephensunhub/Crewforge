@@ -222,7 +222,22 @@ impl Db {
     pub fn usage_overview(&self, f: &UsageFilter, tz_offset_minutes: i64) -> Result<UsageOverview> {
         let now = now_ms();
         let all = self.load_records(f.since, f.until)?;
-        let recs = Self::filtered(&all, f, "");
+        let heat = self.load_records(Some(now - 371 * 86_400_000), None)?;
+        Ok(overview_of(all, heat, f, tz_offset_minutes, now))
+    }
+    /// 分维度统计：model | employee | project | purpose | provider。
+    pub fn usage_stats(&self, f: &UsageFilter, dim: &str) -> Result<Vec<Group>> {
+        stats_of(self.load_records(f.since, f.until)?, f, dim)
+    }
+    /// 分页的调用明细，最新的在前。
+    pub fn usage_calls(&self, f: &UsageFilter, page: usize, page_size: usize) -> Result<UsagePage> {
+        Ok(calls_of(self.load_records(f.since, f.until)?, f, page, page_size))
+    }
+}
+
+/// 时间范围内的记录（all）和最近 53 周的记录（heat_all）汇总成概览。记录从哪里读由调用方决定。
+pub fn overview_of(all: Vec<CallRec>, heat_all: Vec<CallRec>, f: &UsageFilter, tz_offset_minutes: i64, now: i64) -> UsageOverview {
+        let recs = Db::filtered(&all, f, "");
         let mut summary = Totals::default();
         let mut durations = Vec::new();
         let mut speeds = Vec::new();
@@ -262,8 +277,7 @@ impl Db {
         let series = buckets.into_iter().map(|(ts, totals)| SeriesPoint { label: label(ts), ts, totals }).collect();
 
         // 热力图：最近 53 周，只受非时间筛选影响
-        let heat_all = self.load_records(Some(now - 371 * 86_400_000), None)?;
-        let heat_recs = Self::filtered(&heat_all, &UsageFilter { since: None, until: None, ..f.clone() }, "");
+        let heat_recs = Db::filtered(&heat_all, &UsageFilter { since: None, until: None, ..f.clone() }, "");
         let mut days: BTreeMap<i64, Totals> = BTreeMap::new();
         let day_bucket = |ts: i64| (ts + tz).div_euclid(86_400_000) * 86_400_000 - tz;
         for r in &heat_recs {
@@ -271,43 +285,90 @@ impl Db {
         }
         let heatmap = days.into_iter().map(|(ts, totals)| SeriesPoint { label: days_to_ymd((ts + tz).div_euclid(86_400_000)), ts, totals }).collect();
 
-        let providers = Self::group_by(&Self::filtered(&all, f, "provider"), false, |r| vec![(r.provider.clone(), if r.provider == "copilot" { "GitHub Copilot".into() } else { "Claude Code".into() })]);
-        let models = Self::group_by(&Self::filtered(&all, f, "model"), true, |r| {
+        let providers = Db::group_by(&Db::filtered(&all, f, "provider"), false, |r| vec![(r.provider.clone(), if r.provider == "copilot" { "GitHub Copilot".into() } else { "Claude Code".into() })]);
+        let models = Db::group_by(&Db::filtered(&all, f, "model"), true, |r| {
             let names = r.model_names();
             if names.is_empty() { vec![("unknown".into(), "（未记录模型）".into())] } else { names.into_iter().map(|n| (n.clone(), n)).collect() }
         });
-        let employees = Self::group_by(&Self::filtered(&all, f, "employee"), false, |r| vec![(r.employee_id.clone(), r.employee.clone())]);
-        let projects = Self::group_by(&Self::filtered(&all, f, "project"), false, |r| vec![(r.project_id.clone(), if r.project.is_empty() { "（未归属项目）".into() } else { r.project.clone() })]);
-        Ok(UsageOverview {
+        let employees = Db::group_by(&Db::filtered(&all, f, "employee"), false, |r| vec![(r.employee_id.clone(), r.employee.clone())]);
+        let projects = Db::group_by(&Db::filtered(&all, f, "project"), false, |r| vec![(r.project_id.clone(), if r.project.is_empty() { "（未归属项目）".into() } else { r.project.clone() })]);
+        UsageOverview {
             summary, granularity: if hourly { "hour" } else { "day" }.into(), series, heatmap,
             latency: Latency { p50_ms: pick(0.5), p95_ms: pick(0.95), avg_ttft_ms: (ttft_n > 0).then(|| ttft_sum as f64 / ttft_n as f64), ttft_samples: ttft_n },
             providers, models, employees, projects,
             median_speed: (!speeds.is_empty()).then(|| speeds[speeds.len() / 2]),
-        })
-    }
+        }
+}
 
-    /// 分维度统计：model | employee | project | purpose | provider。
-    pub fn usage_stats(&self, f: &UsageFilter, dim: &str) -> Result<Vec<Group>> {
-        let recs = Self::filtered(&self.load_records(f.since, f.until)?, f, "");
+/// 分维度统计：model | employee | project | purpose | provider。
+pub fn stats_of(records: Vec<CallRec>, f: &UsageFilter, dim: &str) -> Result<Vec<Group>> {
+        let recs = Db::filtered(&records, f, "");
         Ok(match dim {
-            "model" => Self::group_by(&recs, true, |r| {
+            "model" => Db::group_by(&recs, true, |r| {
                 let names = r.model_names();
                 if names.is_empty() { vec![("unknown".into(), "（未记录模型）".into())] } else { names.into_iter().map(|n| (n.clone(), n)).collect() }
             }),
-            "employee" => Self::group_by(&recs, false, |r| vec![(r.employee_id.clone(), r.employee.clone())]),
-            "project" => Self::group_by(&recs, false, |r| vec![(r.project_id.clone(), if r.project.is_empty() { "（未归属项目）".into() } else { r.project.clone() })]),
-            "purpose" => Self::group_by(&recs, false, |r| vec![(r.purpose.clone(), r.purpose_label.clone())]),
-            "provider" => Self::group_by(&recs, false, |r| vec![(r.provider.clone(), if r.provider == "copilot" { "GitHub Copilot".into() } else { "Claude Code".into() })]),
+            "employee" => Db::group_by(&recs, false, |r| vec![(r.employee_id.clone(), r.employee.clone())]),
+            "project" => Db::group_by(&recs, false, |r| vec![(r.project_id.clone(), if r.project.is_empty() { "（未归属项目）".into() } else { r.project.clone() })]),
+            "purpose" => Db::group_by(&recs, false, |r| vec![(r.purpose.clone(), r.purpose_label.clone())]),
+            "provider" => Db::group_by(&recs, false, |r| vec![(r.provider.clone(), if r.provider == "copilot" { "GitHub Copilot".into() } else { "Claude Code".into() })]),
             _ => anyhow::bail!("未知的统计维度：{dim}"),
         })
-    }
+}
 
-    /// 分页的调用明细，最新的在前。
-    pub fn usage_calls(&self, f: &UsageFilter, page: usize, page_size: usize) -> Result<UsagePage> {
-        let recs = Self::filtered(&self.load_records(f.since, f.until)?, f, "");
-        let total = recs.len();
-        Ok(UsagePage { total, rows: recs.into_iter().skip(page * page_size).take(page_size.clamp(1, 200)).collect() })
-    }
+/// 分页的调用明细（records 要已经按时间倒序）。
+pub fn calls_of(records: Vec<CallRec>, f: &UsageFilter, page: usize, page_size: usize) -> UsagePage {
+    let recs = Db::filtered(&records, f, "");
+    let total = recs.len();
+    UsagePage { total, rows: recs.into_iter().skip(page * page_size).take(page_size.clamp(1, 200)).collect() }
+}
+
+/// 新版流程的调用记录：来自应用数据目录的 events.jsonl。员工一栏是角色，任务一栏是需求。最新的在前。
+pub fn records_from_files(events: &[crewforge_store::app::Event], projects: &[crewforge_store::app::Project], since: Option<i64>, until: Option<i64>) -> Vec<CallRec> {
+    let mut out: Vec<CallRec> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e.kind.as_str(), "run_finished" | "run_failed"))
+        .filter(|(_, e)| since.is_none_or(|s| e.at >= s) && until.is_none_or(|u| e.at <= u))
+        .map(|(index, e)| {
+            let d = &e.data;
+            let text = |k: &str| d[k].as_str().map(str::to_string);
+            let number = |k: &str| d[k].as_u64();
+            let project_id = e.project_id.clone().unwrap_or_default();
+            let role = text("role").unwrap_or_default();
+            let purpose = text("purpose").unwrap_or_else(|| "manual".into());
+            let failed = e.kind == "run_failed";
+            CallRec {
+                event_id: index as i64 + 1,
+                ts: e.at,
+                session_id: text("session_id"),
+                employee: match role.as_str() { "architect" => "架构师", "tester" => "测试", "developer" => "开发", _ => "（未知角色）" }.into(),
+                employee_id: role,
+                project: projects.iter().find(|p| p.id == project_id).map(|p| p.name.clone()).unwrap_or_default(),
+                project_id,
+                purpose_label: match purpose.as_str() { "design" => "设计", "review" => "复核", "cases" => "用例", "split" => "拆任务", "revise" => "按意见修改", _ => "手动执行" }.into(),
+                purpose,
+                task_id: None,
+                meeting_id: None,
+                subject: text("target").map(|t| format!("需求 {t}")).unwrap_or_default(),
+                provider: text("engine").unwrap_or_else(|| "claude".into()),
+                models: serde_json::from_value(d["models"].clone()).unwrap_or_default(),
+                model: text("used_model").or_else(|| text("model").filter(|m| !m.is_empty())),
+                cost_usd: d["cost_usd"].as_f64(),
+                input_tokens: number("input_tokens"),
+                output_tokens: number("output_tokens"),
+                cache_read_tokens: number("cache_read_tokens"),
+                cache_creation_tokens: number("cache_creation_tokens"),
+                premium_requests: d["premium_requests"].as_f64(),
+                duration_ms: number("duration_ms"),
+                ttft_ms: number("ttft_ms"),
+                is_error: failed || d["is_error"].as_bool().unwrap_or(false),
+                subtype: text("subtype").or_else(|| text("error")).unwrap_or_default(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| b.ts.cmp(&a.ts).then(b.event_id.cmp(&a.event_id)));
+    out
 }
 
 #[cfg(test)]
@@ -776,5 +837,33 @@ mod activity_link_tests {
         // 在多个项目里又没有记录：不乱猜
         db.append_event("task_started", Some(&lead.id), None, &json!({"prompt": "[整理记忆] ?"})).unwrap();
         assert_eq!(db.activities(&["lead".to_string()]).unwrap()[0].project_id, None);
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    use crewforge_store::app::{Event, Project};
+    use serde_json::json;
+
+    #[test]
+    fn runs_recorded_in_files_become_usage_records() {
+        let project = Project { id: "p".into(), company_id: "c".into(), name: "小店".into(), description: String::new(), path: "/tmp/x".into() };
+        let event = |at, kind: &str, data| Event { at, kind: kind.into(), project_id: Some("p".into()), data };
+        let events = vec![
+            event(1000, "run_started", json!({"role": "architect"})),
+            event(2000, "run_finished", json!({"role": "architect", "target": "001", "purpose": "design", "engine": "claude", "cost_usd": 0.5, "input_tokens": 10, "output_tokens": 20, "duration_ms": 3000})),
+            event(3000, "run_failed", json!({"role": "tester", "target": "001", "error": "CLI 退出"})),
+        ];
+        let records = records_from_files(&events, &[project], None, None);
+        assert_eq!(records.len(), 2, "只有执行结束和失败算一次调用");
+        assert_eq!((records[0].employee.as_str(), records[0].is_error, records[0].cost_usd), ("测试", true, None), "最新的在前，失败没有用量");
+        assert_eq!((records[1].project.as_str(), records[1].purpose_label.as_str(), records[1].subject.as_str()), ("小店", "设计", "需求 001"));
+
+        let overview = overview_of(records.clone(), records.clone(), &UsageFilter::default(), 0, 4000);
+        assert_eq!((overview.summary.turns, overview.summary.errors, overview.summary.cost_usd), (2, 1, 0.5));
+        assert_eq!(stats_of(records.clone(), &UsageFilter::default(), "employee").unwrap().len(), 2);
+        assert_eq!(calls_of(records, &UsageFilter::default(), 0, 1).total, 2);
+        assert!(records_from_files(&events, &[], Some(2500), None).len() == 1);
     }
 }

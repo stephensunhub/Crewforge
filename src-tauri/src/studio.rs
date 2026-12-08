@@ -1,7 +1,9 @@
 //! 新版（文件存储 + 角色会话）的命令：薄封装，业务在 crewforge-studio。
 //! 流程在后台执行，进展通过 `studio://changed` 事件通知界面重新读取。
 
+use crewforge_core::cost::Group;
 use crewforge_core::provider::claude::{AgentEvent, ApprovalRequest, Decision};
+use crewforge_core::usage::{self, CallRec, UsageFilter, UsageOverview, UsagePage};
 use crewforge_store::app::{AppData, Company, Project};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::role::Role;
@@ -163,6 +165,8 @@ pub struct Overview {
     approvals: Vec<Approval>,
     /// 正在执行的 [项目, 需求]
     running: Vec<(String, String)>,
+    attention: Vec<Attention>,
+    quota: Option<Quota>,
 }
 
 #[derive(Serialize)]
@@ -172,15 +176,95 @@ pub struct Detail {
     activity: Vec<String>,
 }
 
+// 用量页沿用原来的命令名和汇总逻辑，数据换成新流程的记录
+fn usage_records(since: Option<i64>, until: Option<i64>) -> Result<Vec<CallRec>> {
+    let app = data()?;
+    let events = app.events().map_err(text)?.events;
+    Ok(usage::records_from_files(&events, &app.projects().map_err(text)?, since, until))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+#[tauri::command]
+pub async fn usage_overview(filter: UsageFilter, tz_offset_minutes: i64) -> Result<UsageOverview> {
+    let now = now_ms();
+    let all = usage_records(filter.since, filter.until)?;
+    let heat = usage_records(Some(now - 371 * 86_400_000), None)?;
+    Ok(usage::overview_of(all, heat, &filter, tz_offset_minutes, now))
+}
+
+#[tauri::command]
+pub async fn usage_stats(filter: UsageFilter, dim: String) -> Result<Vec<Group>> {
+    usage::stats_of(usage_records(filter.since, filter.until)?, &filter, &dim).map_err(text)
+}
+
+#[tauri::command]
+pub async fn usage_calls(filter: UsageFilter, page: usize, page_size: usize) -> Result<UsagePage> {
+    Ok(usage::calls_of(usage_records(filter.since, filter.until)?, &filter, page, page_size))
+}
+
+/// 要人处理的事：待批准的需求和停下的流程（审批请求另外给）。
+#[derive(Serialize)]
+pub struct Attention {
+    project_id: String,
+    requirement: String,
+    name: String,
+    /// approval | stopped
+    kind: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct Quota {
+    status: String,
+    five_hour: Option<f64>,
+    seven_day: Option<f64>,
+    at: i64,
+}
+
+fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, String)>) -> Vec<Attention> {
+    let mut out = Vec::new();
+    for p in projects {
+        // 项目目录被移走等情况不该让整个界面打不开，打开该项目时会看到具体错误
+        let Ok(list) = flow::list(app.root(), p) else { continue };
+        for r in list {
+            if running.contains(&(p.id.clone(), r.id.clone())) || r.status == flow::READY {
+                continue;
+            }
+            let kind = if r.status == flow::APPROVAL { "approval" } else { "stopped" };
+            out.push(Attention { project_id: p.id.clone(), requirement: r.id, name: r.name, kind });
+        }
+    }
+    out
+}
+
+/// 最近一次 CLI 报告的订阅额度。
+fn quota(app: &AppData) -> Option<Quota> {
+    let event = app.events().ok()?.events.into_iter().rev().find(|e| e.kind == "rate_limit")?;
+    Some(Quota {
+        status: event.data["status"].as_str().unwrap_or_default().into(),
+        five_hour: event.data["five_hour"].as_f64(),
+        seven_day: event.data["seven_day"].as_f64(),
+        at: event.at,
+    })
+}
+
 #[tauri::command]
 pub async fn studio_overview(studio: State<'_, Studio>) -> Result<Overview> {
     let app = data()?;
-    let shared = studio.0.lock().unwrap();
+    let (approvals, running) = {
+        let shared = studio.0.lock().unwrap();
+        (shared.approvals.values().map(|(a, _)| a.clone()).collect(), shared.running.clone())
+    };
+    let projects = app.projects().map_err(text)?;
     Ok(Overview {
         companies: app.companies().map_err(text)?,
-        projects: app.projects().map_err(text)?,
-        approvals: shared.approvals.values().map(|(a, _)| a.clone()).collect(),
-        running: shared.running.iter().cloned().collect(),
+        attention: attention(&app, &projects, &running),
+        quota: quota(&app),
+        projects,
+        approvals,
+        running: running.into_iter().collect(),
     })
 }
 

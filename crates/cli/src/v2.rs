@@ -87,7 +87,7 @@ pub async fn main(args: &[String]) -> Result<()> {
         ["run", project, target, role, instruction] => {
             let project = find_project(&app, project)?;
             let role = Role::parse(role)?;
-            let request = Request { project: &project, target, role, instruction, read_only: false };
+            let request = Request { project: &project, target, role, instruction, read_only: false, purpose: "manual" };
             let out = session::run(&mut app, &request, &Terminal, &print_event).await?;
             let _ = std::io::stdout().flush();
             println!("\n分支 {}，工作区 {}", out.branch, out.worktree.display());
