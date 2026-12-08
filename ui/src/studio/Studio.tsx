@@ -1,7 +1,13 @@
-// 新版界面：公司与项目、需求列表、Spec 页（设计 → 复核 → 用例 → 批准 → 任务）。
+// 公司与项目、需求列表、Spec 页（设计 → 复核 → 用例 → 批准 → 任务）。
+// 模型、用量、设置是原来的页面：重写改的是开发流程，它们保留。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { api as appApi } from "../api";
 import { Field, Md, Modal, formatApprovalInput } from "../common";
+import { ModelsView } from "../ModelsView";
+import { SettingsView } from "../SettingsView";
+import { UsageView } from "../UsageView";
+import type { SchedStatus } from "../types";
 import { api } from "./api";
 import type { Approval, Company, Detail, Doc, Overview, Project, Summary } from "./types";
 
@@ -16,6 +22,19 @@ type Dialog =
   | { kind: "standards"; company: Company }
   | { kind: "requirement"; project: Project };
 
+type Page = "" | "models" | "usage" | "settings";
+const PAGES: { page: Exclude<Page, "">; icon: string; label: string; title: string }[] = [
+  { page: "models", icon: "◈", label: "模型", title: "模型：LLM 通道、端点和每个通道里的模型" },
+  { page: "usage", icon: "▤", label: "用量", title: "用量：调用次数、耗时、费用和每个会话的上下文" },
+  { page: "settings", icon: "⚙", label: "设置", title: "设置" },
+];
+/** 这三页的数据和配置还没接到新流程，要让人看得见。 */
+const NOT_WIRED: Record<Exclude<Page, "">, string> = {
+  models: "这里的模型和端点配置还没接到新的开发流程。新流程里角色用什么模型，目前写在数据目录的 v2/roles.toml。",
+  usage: "这里是旧版调用的用量。新流程的调用记在数据目录的 v2/events.jsonl，还没接进来。",
+  settings: "这里的并发、额度、上下文上限和沙箱域名还没接到新的开发流程。防止休眠照常生效。",
+};
+
 const remembered = () => {
   try { return localStorage.getItem("studio.project") ?? ""; } catch { return ""; }
 };
@@ -28,6 +47,9 @@ export default function Studio() {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState("");
+  const [page, setPage] = useState<Page>("");
+  const [sideOpen, setSideOpen] = useState(() => { try { return localStorage.getItem("crewforge.side") !== "0"; } catch { return true; } });
+  const [sched, setSched] = useState<SchedStatus | null>(null);
   const selection = useRef({ projectId, requirementId });
   selection.current = { projectId, requirementId };
 
@@ -66,7 +88,17 @@ export default function Studio() {
     return () => { window.clearTimeout(timer); void off.then((f) => f()); };
   }, [reload]);
 
+  useEffect(() => { try { localStorage.setItem("crewforge.side", sideOpen ? "1" : "0"); } catch { /* 记不住就算了 */ } }, [sideOpen]);
+
+  const schedAction = async (run: () => Promise<unknown>) => {
+    try { await run(); setSched(await appApi.schedulerStatus()); } catch (e) { fail(e); }
+  };
+  useEffect(() => {
+    if (page === "settings") appApi.schedulerStatus().then(setSched, fail);
+  }, [page]);
+
   const openProject = (id: string) => {
+    setPage("");
     try { localStorage.setItem("studio.project", id); } catch { /* 记不住就算了 */ }
     setDetail(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
   };
@@ -83,11 +115,14 @@ export default function Studio() {
     <div className="app">
       <header className="topbar">
         <div className="brand"><img src="/logo.png" alt="" /><div><b>Crewforge</b><span>spec 与角色</span></div></div>
+        <div className="navbtns">
+          <button className={`icon-btn ${sideOpen ? "on" : ""}`} onClick={() => setSideOpen((v) => !v)} title={sideOpen ? "收起项目栏" : "展开项目栏"}>☰</button>
+        </div>
         {overview.approvals.length > 0 && <div className="top-right"><span className="badge">等你审批 {overview.approvals.length}</span></div>}
       </header>
       {error && <div className="banner"><span style={{ whiteSpace: "pre-wrap" }}>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
       <div className="shell">
-        <aside className="projbar">
+        <aside className={`projbar ${sideOpen ? "" : "slim"}`}>
           <div className="projbar-head"><span>公司 · {overview.companies.length}</span></div>
           <div className="projbar-list">
             {overview.companies.map((c) => (
@@ -98,7 +133,7 @@ export default function Studio() {
                   <button className="link" onClick={() => setDialog({ kind: "project", company: c })}>＋项目</button>
                 </div>
                 {overview.projects.filter((p) => p.company_id === c.id).map((p) => (
-                  <button key={p.id} className={`scope company-project ${p.id === projectId ? "on" : ""}`} onClick={() => openProject(p.id)} title={p.path}>
+                  <button key={p.id} className={`scope company-project ${!page && p.id === projectId ? "on" : ""}`} onClick={() => openProject(p.id)} title={p.path}>
                     <span className="scope-name">{p.name}</span>
                     {overview.running.some(([id]) => id === p.id) && <i className="pip" title="执行中" />}
                   </button>
@@ -106,7 +141,12 @@ export default function Studio() {
               </div>
             ))}
           </div>
-          <button className="scope" onClick={() => setDialog({ kind: "company" })}>＋ 创建公司</button>
+          <div className="projbar-foot">
+            <button className="scope" onClick={() => setDialog({ kind: "company" })} title="创建公司"><span className="foot-ico">＋</span><span className="scope-name foot-label">创建公司</span></button>
+            {PAGES.map((x) => (
+              <button key={x.page} className={`scope ${page === x.page ? "on" : ""}`} onClick={() => setPage(x.page)} title={x.title}><span className="foot-ico">{x.icon}</span><span className="scope-name foot-label">{x.label}</span></button>
+            ))}
+          </div>
         </aside>
         <main className="shell-main">
           {overview.approvals.length > 0 && (
@@ -116,7 +156,11 @@ export default function Studio() {
               ))}
             </div>
           )}
-          {!project ? (
+          {page && <div className="banner info"><span>{NOT_WIRED[page]}</span></div>}
+          {page === "models" ? <ModelsView onError={setError} />
+            : page === "usage" ? <UsageView events={[]} onError={setError} />
+            : page === "settings" ? <SettingsView sched={sched} onConcurrency={(n) => void schedAction(() => appApi.setConcurrency(n))} onAction={schedAction} />
+            : !project ? (
             <div className="placeholder">
               <img src="/logo.png" alt="" />
               <h2>{overview.companies.length === 0 ? "先创建一家公司" : "选一个项目"}</h2>

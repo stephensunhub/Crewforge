@@ -1,6 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-// 旧版界面（App.tsx 及各 *View.tsx）暂时保留、不再使用，重写完成后删除
+// 项目和开发流程用新版；模型、用量、设置沿用原页面。旧版外壳 App.tsx 和旧流程页面不再使用
 import Studio from "./studio/Studio";
 import "./styles.css";
 

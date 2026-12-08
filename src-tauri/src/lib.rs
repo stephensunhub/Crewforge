@@ -26,6 +26,8 @@ pub fn run() {
             let db = Arc::new(Db::open(&data_dir)?);
             // 界面已换成新版（studio.rs）。旧版的事件推送、对齐会、卡住检测、定时任务、排期和
             // 自主推进恢复都不再启动：没有界面时它们不应继续调用模型、也不改旧数据。旧代码在重写完成后删除。
+            // 防止休眠是全局设置，和开发流程无关，照常生效
+            crewforge_core::keep_awake::set_enabled(db.keep_awake_setting());
             app.manage(state::AppState::new(db, &data_dir));
             app.manage(studio::Studio::default());
             Ok(())
