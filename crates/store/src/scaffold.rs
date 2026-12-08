@@ -1,0 +1,163 @@
+//! 新项目的目录模板：入口文件、agent-playbook 副本、检查脚本，然后 `git init` 并提交。
+//! 只处理新项目；目录非空时拒绝（接管已有项目是另一套流程）。
+
+use crate::files;
+use anyhow::{Context, Result, bail};
+use std::path::Path;
+use std::process::Command;
+
+/// 内置副本的版本，要和 templates/agent-playbook/CHANGELOG.md 最新一节一致。
+pub const PLAYBOOK_VERSION: &str = "0.9";
+
+macro_rules! playbook {
+    ($($path:literal),* $(,)?) => {
+        &[$((concat!("agent-playbook/", $path), include_str!(concat!("../templates/agent-playbook/", $path)))),*]
+    };
+}
+
+const PLAYBOOK: &[(&str, &str)] = playbook![
+    "core.md",
+    "templates.md",
+    "README.md",
+    "CHANGELOG.md",
+    "playbooks/onboard.md",
+    "playbooks/standards.md",
+    "playbooks/alignment.md",
+    "playbooks/maintain.md",
+    "playbooks/evolve.md",
+    "scripts/check_knowledge.py",
+    "scripts/guard.py",
+    "scripts/check_gates.py",
+    "scripts/test_check_knowledge.py",
+    "scripts/test_quality_gates.py",
+];
+
+macro_rules! template {
+    ($path:literal, $source:literal) => {
+        ($path, include_str!(concat!("../templates/project/", $source)))
+    };
+}
+
+/// (项目里的路径, 内容)。模板源文件改了名，避免本仓库的工具把它们当成自己的配置。
+const PROJECT: &[(&str, &str)] = &[
+    template!("AGENTS.md", "入口.md"),
+    template!("CLAUDE.md", "claude入口.md"),
+    template!("README.md", "说明.md"),
+    template!("docs/范围.md", "范围.md"),
+    template!("docs/接入记录.md", "接入记录.md"),
+    template!("knowledge-map.json", "knowledge-map.json"),
+    template!("quality-gates.json", "quality-gates.json"),
+    template!(".gitignore", "gitignore"),
+];
+
+const EXECUTABLES: &[(&str, &str)] = &[
+    template!("scripts/check", "check"),
+    template!("scripts/verify", "verify"),
+    template!("scripts/e2e", "e2e"),
+    template!("scripts/check_links.py", "check_links.py"),
+    template!("scripts/check_unit_gate.py", "check_unit_gate.py"),
+    template!(".githooks/commit-msg", "commit-msg"),
+];
+
+pub(crate) struct Spec<'a> {
+    pub name: &'a str,
+    pub description: &'a str,
+    pub standards: &'a str,
+}
+
+/// 与 check_knowledge.py 对 rules/ 的预算一致。
+pub(crate) fn check_standards_budget(text: &str) -> Result<()> {
+    let lines = text.lines().count();
+    let chars = text.chars().count();
+    let longest = text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+    if lines > 100 || chars > 5000 || longest > 500 {
+        bail!("公司工程规范超出规则文件预算（最多 100 行、5000 字符、单行 500 字符），现在是 {lines} 行、{chars} 字符、最长行 {longest}");
+    }
+    Ok(())
+}
+
+pub(crate) fn create(root: &Path, spec: &Spec) -> Result<()> {
+    if root.exists() && std::fs::read_dir(root).with_context(|| format!("无法读取 {}", root.display()))?.next().is_some() {
+        bail!("目录不为空：{}。这里只建新项目。", root.display());
+    }
+    // 缺少 git 时在写文件之前就失败
+    Command::new("git").arg("--version").output().context("没有找到 git")?;
+
+    let description = if spec.description.is_empty() { "待补充" } else { spec.description };
+    for (path, content) in PROJECT.iter().chain(EXECUTABLES).chain(PLAYBOOK) {
+        // 框架副本原样复制，不做替换
+        let content = if path.starts_with("agent-playbook/") {
+            (*content).to_string()
+        } else {
+            content
+                .replace("{{框架版本}}", PLAYBOOK_VERSION)
+                .replace("{{项目名}}", spec.name)
+                .replace("{{目标}}", description)
+        };
+        files::write_atomic(&root.join(path), &content)?;
+    }
+    for (path, _) in EXECUTABLES {
+        make_executable(&root.join(path))?;
+    }
+    if !spec.standards.trim().is_empty() {
+        files::write_atomic(&root.join("rules/公司规范.md"), spec.standards)?;
+        link_rules(root)?;
+    }
+
+    git(root, &["init", "-q", "-b", "main"])?;
+    git(root, &["add", "-A"])?;
+    git(
+        root,
+        &[
+            "-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "-c", "commit.gpgsign=false",
+            "commit", "-q", "-m", "建立项目",
+        ],
+    )?;
+    // 首次提交之后再启用，之后的提交都过对齐检查和守卫
+    git(root, &["config", "core.hooksPath", ".githooks"])
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<()> {
+    let out = Command::new("git").current_dir(root).args(args).output().context("无法运行 git")?;
+    if !out.status.success() {
+        bail!("git {} 失败：{}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn make_executable(_: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// 给直接用 Claude Code 的人：.claude/rules 指向 rules/。
+#[cfg(unix)]
+fn link_rules(root: &Path) -> Result<()> {
+    std::fs::create_dir_all(root.join(".claude"))?;
+    std::os::unix::fs::symlink("../rules", root.join(".claude/rules"))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn link_rules(_: &Path) -> Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playbook_version_matches_changelog() {
+        let changelog = PLAYBOOK.iter().find(|(p, _)| p.ends_with("CHANGELOG.md")).unwrap().1;
+        let latest = changelog.lines().find(|l| l.starts_with("## ")).unwrap();
+        assert!(latest.starts_with(&format!("## {PLAYBOOK_VERSION} ")), "{latest}");
+    }
+}

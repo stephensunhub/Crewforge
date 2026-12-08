@@ -1,0 +1,11 @@
+#!/bin/sh
+# 任务收尾和合并前运行。
+set -eu
+cd "$(dirname "$0")/.."
+base="${1:?用法：scripts/verify <基准分支或提交>}"
+
+scripts/check
+python3 agent-playbook/scripts/check_knowledge.py --changed "$base"
+python3 agent-playbook/scripts/guard.py --changed "$base"
+# e2e 接入后把下一行换成 scripts/e2e
+echo "本次未运行 e2e：待定（见 quality-gates.json）"
