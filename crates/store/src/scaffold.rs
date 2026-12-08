@@ -84,12 +84,19 @@ pub(crate) fn create(root: &Path, spec: &Spec) -> Result<()> {
     Command::new("git").arg("--version").output().context("没有找到 git")?;
 
     let description = if spec.description.is_empty() { "待补充" } else { spec.description };
+    // 不是每种工具都会自动加载 rules/，所以入口里要提到
+    let standards_line = if spec.standards.trim().is_empty() {
+        ""
+    } else {
+        "公司工程规范见 [rules/公司规范.md](rules/公司规范.md)，同样要遵守。\n"
+    };
     for (path, content) in PROJECT.iter().chain(EXECUTABLES).chain(PLAYBOOK) {
         // 框架副本原样复制，不做替换
         let content = if path.starts_with("agent-playbook/") {
             (*content).to_string()
         } else {
             content
+                .replace("{{公司规范}}", standards_line)
                 .replace("{{框架版本}}", PLAYBOOK_VERSION)
                 .replace("{{项目名}}", spec.name)
                 .replace("{{目标}}", description)
@@ -113,7 +120,7 @@ pub(crate) fn create(root: &Path, spec: &Spec) -> Result<()> {
             "commit", "-q", "-m", "建立项目",
         ],
     )?;
-    // 首次提交之后再启用，之后的提交都过对齐检查和守卫
+    // 首次提交之后再启用，之后的提交都过规则守卫
     git(root, &["config", "core.hooksPath", ".githooks"])
 }
 
