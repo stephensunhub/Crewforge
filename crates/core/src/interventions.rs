@@ -141,12 +141,17 @@ impl Db {
 
     /// 汇总 `since` 之后的人工介入。`category` 不为空时只要这一类（计数仍是全部类别）。
     pub fn interventions(&self, since: i64, category: Option<&str>, limit: usize) -> Result<InterventionReport> {
+        self.interventions_in(None, since, category, limit)
+    }
+
+    /// 同 `interventions`；指定公司时只算该公司项目的事，加上不属于任何项目的事（白名单、界面报错等）。
+    pub fn interventions_in(&self, company: Option<i64>, since: i64, category: Option<&str>, limit: usize) -> Result<InterventionReport> {
         let rows: Vec<(i64, i64, String, String, Option<String>, Option<String>, Option<String>)> = {
             let conn = self.conn.lock().unwrap();
             let mut st = conn.prepare(
                 "SELECT e.id, e.ts, e.kind, e.payload, e.project_id, p.name, m.name
                  FROM events e LEFT JOIN projects p ON p.id = e.project_id LEFT JOIN employees m ON m.id = e.employee_id
-                 WHERE e.ts >= ?1 AND (
+                 WHERE e.ts >= ?1 AND (?2 IS NULL OR p.id IS NULL OR p.company_id = ?2) AND (
                     (e.kind = 'approval_decided' AND json_extract(e.payload,'$.decided_by') = 'human')
                     OR (e.kind = 'issue_decided' AND json_extract(e.payload,'$.decided_by') = 'human')
                     OR e.kind IN ('sandbox_domain_added','sandbox_domain_removed','plan_approved','plan_goal_decided','plan_goal_proposed',
@@ -155,7 +160,7 @@ impl Db {
                     OR (e.kind = 'autopilot_step' AND (json_extract(e.payload,'$.text') LIKE '%没做成%' OR json_extract(e.payload,'$.text') LIKE '%没有完成%'
                          OR json_extract(e.payload,'$.text') LIKE '%没有自动恢复%' OR json_extract(e.payload,'$.text') LIKE '%被拒绝%')))
                  ORDER BY e.id DESC LIMIT 3000")?;
-            st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<std::result::Result<_, _>>()?
+            st.query_map(rusqlite::params![since, company], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.collect::<std::result::Result<_, _>>()?
         };
         let mut all = Vec::new();
         for (id, ts, kind, payload, project_id, project_name, employee) in rows {

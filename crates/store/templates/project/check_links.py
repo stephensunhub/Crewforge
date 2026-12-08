@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""检查文档之间的链接。只用标准库。
+
+失败：
+  - 用例编号重复定义
+  - 需求、任务、bug、业务地图、技术地图、技术设计里引用了不存在的用例编号
+  - bug 文件头没有写“用例：”
+  - 任务文件没有同编号的需求文件
+  - Markdown 里的相对链接指向不存在的文件
+代码块和行内代码里的内容不检查。退出码：0 通过；1 有问题。
+"""
+import os
+import re
+import sys
+import urllib.parse
+
+CASE_ID = re.compile(r"(?<![A-Za-z0-9])C-\w[\w-]*?-\d{3,}(?!\d)")
+CASE_HEADING = re.compile(r"^##\s+(C-\w[\w-]*?-\d{3,})(?!\d)")
+LINK = re.compile(r"\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^)\s]+)[^)\n]*\)")
+REFERENCING = ("docs/需求/", "docs/任务/", "docs/bug/", "docs/技术设计/", "docs/业务地图.md", "docs/技术地图.md")
+
+
+def markdown_files():
+    found = [name for name in ("README.md", "AGENTS.md") if os.path.isfile(name)]
+    for folder, _, names in os.walk("docs"):
+        found += [os.path.join(folder, n).replace(os.sep, "/") for n in names if n.endswith(".md")]
+    return sorted(found)
+
+
+def prose(path):
+    """逐行给出 (行号, 内容)，去掉代码块和行内代码。"""
+    fence = None
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for number, line in enumerate(fh.read().splitlines(), 1):
+            mark = line.lstrip()[:3]
+            if fence:
+                fence = None if mark == fence else fence
+            elif mark in ("```", "~~~"):
+                fence = mark
+            else:
+                yield number, re.sub(r"`[^`]*`", "", line)
+
+
+def main():
+    os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    files = markdown_files()
+    errors, defined = [], {}
+    for path in files:
+        if path.startswith("docs/用例/"):
+            for number, line in prose(path):
+                found = CASE_HEADING.match(line)
+                if not found:
+                    continue
+                where = f"{path}:{number}"
+                if found.group(1) in defined:
+                    errors.append(f"{where} 用例编号 {found.group(1)} 重复，已定义在 {defined[found.group(1)]}")
+                defined.setdefault(found.group(1), where)
+
+    requirements = {n.split("-")[0] for n in os.listdir("docs/需求")} if os.path.isdir("docs/需求") else set()
+    for path in files:
+        has_case = False
+        for number, line in prose(path):
+            for link in LINK.findall(line):
+                target = link.strip("<>").split("#")[0]
+                if not target or re.match(r"[a-zA-Z][\w+.-]*:", target):
+                    continue
+                target = urllib.parse.unquote(target)
+                base = "." if target.startswith("/") else os.path.dirname(path) or "."
+                if not os.path.exists(os.path.join(base, target.lstrip("/"))):
+                    errors.append(f"{path}:{number} 链接指向不存在的文件：{target}")
+            if path.startswith("docs/bug/") and re.match(r"^用例\s*[:：]", line) and CASE_ID.search(line):
+                has_case = True
+            if path.startswith(REFERENCING):
+                for case in CASE_ID.findall(line):
+                    if case not in defined:
+                        errors.append(f"{path}:{number} 引用的用例不存在：{case}")
+        if path.startswith("docs/bug/") and not has_case:
+            errors.append(f"{path} 没有写它对应的用例（文件头的“用例：C-功能-001”）")
+        task = re.match(r"docs/任务/(\d+)-", path)
+        if task and task.group(1) not in requirements:
+            errors.append(f"{path} 没有编号 {task.group(1)} 的需求文件")
+
+    for error in errors:
+        print(f"✗ {error}")
+    print(f"链接检查：{len(files)} 个文档，{len(defined)} 条用例，问题 {len(errors)} 项。")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

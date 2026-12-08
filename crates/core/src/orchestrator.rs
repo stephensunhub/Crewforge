@@ -101,6 +101,10 @@ impl Orchestrator {
             bail!("项目还在导入阶段：请先完成扫描、测试基线和评估，并确认导入，之后才能给员工派任务");
         }
         let goal = project.as_ref().map(|p| p.goal.trim().to_string()).unwrap_or_default();
+        let conventions = match &project {
+            Some(p) => self.db.company(p.company_id)?.conventions.trim().chars().take(crate::db::CONVENTIONS_CHARS).collect::<String>(),
+            None => String::new(),
+        };
         let project_id = project.map(|p| p.id);
         // 只在新任务开始时注入记忆：继续同一任务时，会话里已经有这些内容，不重复传递
         let (task, fresh) = match self.db.active_task(&employee.id, &repo_key)? {
@@ -121,8 +125,10 @@ impl Orchestrator {
         };
         // 项目的目标与硬性约束（比如“技术栈升级、业务行为不变”）：每个新任务开始时都带上
         let goal_block = if fresh_ctx && !goal.is_empty() { format!("[项目目标与硬性约束]\n{goal}\n\n") } else { String::new() };
-        let injected = !block.is_empty() || !goal_block.is_empty();
-        let full_prompt = if injected { format!("{goal_block}{block}\n{prompt}") } else { prompt.to_string() };
+        // 公司工程规范：和项目目标一样，只在新任务或全新会话时带上
+        let conventions_block = if fresh_ctx && !conventions.is_empty() { format!("[公司工程规范]\n{conventions}\n\n") } else { String::new() };
+        let injected = !block.is_empty() || !goal_block.is_empty() || !conventions_block.is_empty();
+        let full_prompt = if injected { format!("{conventions_block}{goal_block}{block}\n{prompt}") } else { prompt.to_string() };
 
         let cfg = TurnConfig {
             project_path: PathBuf::from(&task.worktree_path),

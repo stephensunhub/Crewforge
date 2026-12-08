@@ -63,6 +63,8 @@ async fn setup() -> Env {
     db.add_memory(crewforge_core::memory::NewMemory { layer: "project".into(), project_id: Some(project.id.clone()), title: "约定".into(), content: "用 4 空格缩进".into(), source_kind: "human".into(), created_by: "human".into(), ..Default::default() }).unwrap();
     db.create_meeting(&project.id, "retro", "复盘", None, None, &[], 5).unwrap();
     db.create_plan_item(&project.id, &crewforge_core::plan::NewPlanItem { title: "A".into(), kind: "migrate".into(), ..Default::default() }, None).unwrap();
+    // 项目级自主推进设置：改过设置的项目，彻底删除曾因这一行撞上外键而失败
+    db.set_autopilot_config(&project.id, &crewforge_core::autopilot::AutopilotConfig { max_calls: 10, ..Default::default() }).unwrap();
     Env { _d: d, root, repo, data, db, orch, pid: project.id }
 }
 
@@ -114,6 +116,7 @@ async fn discard_needs_the_exact_name_removes_worktrees_and_records_but_keeps_th
     assert!(e.db.list_tasks(&e.repo.to_string_lossy()).unwrap().is_empty());
     assert!(e.db.list_sessions().unwrap().is_empty(), "员工在这个项目里的会话记录被清理");
     assert!(e.db.list_ended_projects().unwrap().is_empty());
+    assert_eq!(e.db.autopilot_config(&e.pid).unwrap().max_calls, crewforge_core::autopilot::AutopilotConfig::default().max_calls, "项目级设置也被清理");
     assert!(e.db.employee_by_name("alice").unwrap().is_some(), "员工本身（公司的人）不受影响");
     // 用量记录保留（那是真实花掉的额度）
     assert!(e.db.recent_events(200).unwrap().iter().any(|x| x.kind == "turn_result"));
@@ -129,12 +132,12 @@ async fn deleting_the_folder_is_limited_to_clean_new_projects_and_goes_to_the_tr
     std::fs::create_dir_all(&home).unwrap();
     unsafe { std::env::set_var("HOME", &home); }
 
-    // 有未提交的改动 → 拒绝，并且什么都没删
-    std::fs::write(e.repo.join("scratch.txt"), "未保存").unwrap();
+    // 已跟踪的文件有未提交的改动 → 拒绝，并且什么都没删
+    std::fs::write(e.repo.join("README.md"), "改了没提交\n").unwrap();
     let err = e.orch.discard_project(&e.pid, "Shop", true, "").await.unwrap_err().to_string();
-    assert!(err.contains("未提交") && err.contains("scratch.txt"), "{err}");
+    assert!(err.contains("未提交") && err.contains("README.md"), "{err}");
     assert!(e.db.get_project(&e.pid).unwrap().is_some() && e.repo.exists());
-    std::fs::remove_file(e.repo.join("scratch.txt")).unwrap();
+    sh(&e.repo, &["checkout", "--", "README.md"]);
 
     // 导入的已有项目 → 要再输入一次目录名；不输入或输错都拒绝，什么都没删
     e.db.set_onboarding(&e.pid, "confirmed").unwrap();
@@ -143,11 +146,11 @@ async fn deleting_the_folder_is_limited_to_clean_new_projects_and_goes_to_the_tr
         assert!(err.contains("目录名「proj」"), "{err}");
         assert!(e.repo.exists() && e.db.get_project(&e.pid).unwrap().is_some());
     }
-    // 输对目录名但目录不干净 → 仍然拒绝
-    std::fs::write(e.repo.join("scratch.txt"), "未保存").unwrap();
+    // 输对目录名但已跟踪的文件有改动 → 仍然拒绝
+    std::fs::write(e.repo.join("README.md"), "改了没提交\n").unwrap();
     let err = e.orch.discard_project(&e.pid, "Shop", true, "proj").await.unwrap_err().to_string();
     assert!(err.contains("未提交"), "{err}");
-    std::fs::remove_file(e.repo.join("scratch.txt")).unwrap();
+    sh(&e.repo, &["checkout", "--", "README.md"]);
 
     // 导入的项目输对了目录名、目录又干净 → 移到废纸篓；新建的项目不需要目录名（下面的情形）
     let r = e.orch.discard_project(&e.pid, "Shop", true, "proj").await.unwrap();
@@ -161,10 +164,13 @@ async fn a_new_project_folder_goes_to_the_trash_without_the_directory_name() {
     let home = e.root.join("fakehome2");
     std::fs::create_dir_all(&home).unwrap();
     unsafe { std::env::set_var("HOME", &home); }
-    // 干净的新项目 → 文件夹移到废纸篓，数据目录之外的东西没被删
+    // 未跟踪的文件（例如 IDE 生成的 .idea/）不挡删除，跟着文件夹一起进废纸篓
+    std::fs::create_dir_all(e.repo.join(".idea")).unwrap();
+    std::fs::write(e.repo.join(".idea/workspace.xml"), "<project/>").unwrap();
+    // 新项目 → 文件夹移到废纸篓，数据目录之外的东西没被删
     let r = e.orch.discard_project(&e.pid, "Shop", true, "").await.unwrap();
     let trashed = PathBuf::from(r.folder_trashed.unwrap());
-    assert!(!e.repo.exists() && trashed.join("README.md").exists() && trashed.parent().unwrap().ends_with(".Trash"));
+    assert!(!e.repo.exists() && trashed.join("README.md").exists() && trashed.join(".idea/workspace.xml").exists() && trashed.parent().unwrap().ends_with(".Trash"));
     assert!(e.data.exists(), "数据目录还在");
     assert!(e.db.get_project(&e.pid).unwrap().is_none());
 }

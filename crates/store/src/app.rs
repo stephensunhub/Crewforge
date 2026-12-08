@@ -1,0 +1,208 @@
+//! 应用数据目录：公司与项目清单（TOML，可手改）、公司工程规范（Markdown）、事件（JSONL 追加写）。
+//! 这里的东西丢了，项目仓库照样能继续。只有应用主进程写这些文件。
+//!
+//! 局限：程序改写清单时不保留手写的注释和未知字段。
+
+use crate::{files, scaffold};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Company {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// Unix 毫秒
+    pub at: i64,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
+#[derive(Debug, Default)]
+pub struct Events {
+    pub events: Vec<Event>,
+    /// 读不出的行数（写入中途退出，或手改坏了）
+    pub skipped: usize,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Companies {
+    #[serde(default)]
+    company: Vec<Company>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Projects {
+    #[serde(default)]
+    project: Vec<Project>,
+}
+
+pub struct AppData {
+    root: PathBuf,
+}
+
+impl AppData {
+    /// 默认位置：旧版数据目录下的 v2/（同样受 CREWFORGE_HOME 控制），不读不改旧数据库。
+    pub fn default_root() -> Result<PathBuf> {
+        let base = match std::env::var_os("CREWFORGE_HOME") {
+            Some(home) => PathBuf::from(home),
+            None => PathBuf::from(std::env::var_os("HOME").context("找不到用户主目录")?)
+                .join("Library/Application Support/Crewforge"),
+        };
+        Ok(base.join("v2"))
+    }
+
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
+        let root = root.into();
+        std::fs::create_dir_all(&root).with_context(|| format!("无法创建数据目录 {}", root.display()))?;
+        Ok(Self { root })
+    }
+
+    pub fn companies(&self) -> Result<Vec<Company>> {
+        Ok(self.load::<Companies>("companies.toml")?.company)
+    }
+
+    pub fn projects(&self) -> Result<Vec<Project>> {
+        Ok(self.load::<Projects>("projects.toml")?.project)
+    }
+
+    pub fn create_company(&mut self, name: &str, description: &str) -> Result<Company> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("公司名称不能为空");
+        }
+        let mut all = self.load::<Companies>("companies.toml")?;
+        if all.company.iter().any(|c| c.name == name) {
+            bail!("已有同名公司：{name}");
+        }
+        let company = Company { id: new_id(), name: name.into(), description: description.trim().into() };
+        all.company.push(company.clone());
+        self.save("companies.toml", &all)?;
+        self.append_event("company_created", None, serde_json::json!({ "company_id": company.id, "name": company.name }))?;
+        Ok(company)
+    }
+
+    fn company(&self, id: &str) -> Result<Company> {
+        self.companies()?.into_iter().find(|c| c.id == id).with_context(|| format!("公司不存在：{id}"))
+    }
+
+    /// 公司工程规范；没写过返回空串。
+    pub fn standards(&self, company_id: &str) -> Result<String> {
+        self.company(company_id)?;
+        Ok(files::read_optional(&self.standards_path(company_id))?.unwrap_or_default())
+    }
+
+    /// 规范会成为项目里的规则文件，超出规则文件预算会让项目检查失败，所以在这里就拒绝。
+    pub fn set_standards(&mut self, company_id: &str, text: &str) -> Result<()> {
+        self.company(company_id)?;
+        scaffold::check_standards_budget(text)?;
+        files::write_atomic(&self.standards_path(company_id), text)
+    }
+
+    fn standards_path(&self, company_id: &str) -> PathBuf {
+        self.root.join("companies").join(company_id).join("工程规范.md")
+    }
+
+    /// 在 path 建项目仓库（目录须不存在或为空）并登记。
+    pub fn create_project(&mut self, company_id: &str, name: &str, description: &str, path: &Path) -> Result<Project> {
+        let name = name.trim();
+        if name.is_empty() || name.contains('\n') {
+            bail!("项目名称不能为空，也不能换行");
+        }
+        if !path.is_absolute() {
+            bail!("项目路径要用绝对路径：{}", path.display());
+        }
+        // 手改过的 TOML 有错时，在动磁盘之前就失败
+        let mut all = self.load::<Projects>("projects.toml")?;
+        if all.project.iter().any(|p| p.path == path) {
+            bail!("这个路径已经登记过项目：{}", path.display());
+        }
+        let standards = self.standards(company_id)?;
+        scaffold::check_standards_budget(&standards)?;
+        scaffold::create(path, &scaffold::Spec { name, description: description.trim(), standards: &standards })?;
+        let project = Project {
+            id: new_id(),
+            company_id: company_id.into(),
+            name: name.into(),
+            description: description.trim().into(),
+            path: path.into(),
+        };
+        all.project.push(project.clone());
+        self.save("projects.toml", &all)?;
+        self.append_event("project_created", Some(&project.id), serde_json::json!({ "path": project.path }))?;
+        Ok(project)
+    }
+
+    pub fn append_event(&mut self, kind: &str, project_id: Option<&str>, data: serde_json::Value) -> Result<()> {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+        let event = Event { at, kind: kind.into(), project_id: project_id.map(str::to_string), data };
+        let path = self.root.join("events.jsonl");
+        let mut file = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&path)?;
+        let mut line = serde_json::to_string(&event)?;
+        line.push('\n');
+        // 上次写到一半就退出时，另起一行，避免新记录接在残行后面
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0u8];
+            file.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                line.insert(0, '\n');
+            }
+        }
+        file.write_all(line.as_bytes()).with_context(|| format!("无法写入 {}", path.display()))
+    }
+
+    pub fn events(&self) -> Result<Events> {
+        let path = self.root.join("events.jsonl");
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Events::default()),
+            Err(e) => return Err(e).with_context(|| format!("无法读取 {}", path.display())),
+        };
+        let mut result = Events::default();
+        // 按字节分行：残行可能断在一个汉字中间
+        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            match serde_json::from_slice(line) {
+                Ok(event) => result.events.push(event),
+                Err(_) => result.skipped += 1,
+            }
+        }
+        Ok(result)
+    }
+
+    fn load<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+        let path = self.root.join(name);
+        match files::read_optional(&path)? {
+            Some(text) => toml::from_str(&text).with_context(|| format!("{} 格式有误", path.display())),
+            None => Ok(T::default()),
+        }
+    }
+
+    fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        files::write_atomic(&self.root.join(name), &toml::to_string_pretty(value)?)
+    }
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}

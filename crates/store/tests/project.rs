@@ -1,0 +1,216 @@
+//! 第 1 步的完成标准：不用数据库建公司和项目；新项目的检查能运行；改代码不改文档会失败。
+//! 用真实的 git 和 python3。
+
+use crewforge_store::app::AppData;
+use crewforge_store::repo::{Case, CaseKind, NewRequirement, NewTask, Repo, TaskState, Verify};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct Fixture {
+    _tmp: tempfile::TempDir,
+    data: PathBuf,
+    project: PathBuf,
+}
+
+fn new_project(standards: &str) -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let project = tmp.path().join("shop");
+    let mut app = AppData::open(&data).unwrap();
+    let company = app.create_company("示例公司", "做演示").unwrap();
+    if !standards.is_empty() {
+        app.set_standards(&company.id, standards).unwrap();
+    }
+    app.create_project(&company.id, "商店", "卖东西的小程序", &project).unwrap();
+    Fixture { _tmp: tmp, data, project }
+}
+
+/// 返回 (是否成功, 输出)。不读本机的 git 配置，避免个人设置影响结果。
+fn run(dir: &Path, program: &str, args: &[&str]) -> (bool, String) {
+    let out = Command::new(program)
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "t")
+        .env("GIT_AUTHOR_EMAIL", "t@example.test")
+        .env("GIT_COMMITTER_NAME", "t")
+        .env("GIT_COMMITTER_EMAIL", "t@example.test")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+#[track_caller]
+fn ok(dir: &Path, program: &str, args: &[&str]) -> String {
+    let (success, text) = run(dir, program, args);
+    assert!(success, "{program} {args:?} 失败：\n{text}");
+    text
+}
+
+#[track_caller]
+fn fails(dir: &Path, program: &str, args: &[&str], expect: &str) {
+    let (success, text) = run(dir, program, args);
+    assert!(!success, "{program} {args:?} 本应失败：\n{text}");
+    assert!(text.contains(expect), "输出里没有“{expect}”：\n{text}");
+}
+
+fn write(dir: &Path, path: &str, content: &str) {
+    let path = dir.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+#[test]
+fn company_and_project_live_in_plain_files() {
+    let f = new_project("# 公司规范\n\n- 提交信息用中文。\n");
+    let app = AppData::open(&f.data).unwrap();
+    assert_eq!(app.companies().unwrap()[0].name, "示例公司");
+    assert_eq!(app.projects().unwrap()[0].path, f.project);
+    let kinds: Vec<String> = app.events().unwrap().events.into_iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, ["company_created", "project_created"]);
+    assert!(std::fs::read_dir(&f.data).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".db")));
+
+    // 手改清单后重新读取
+    let toml = f.data.join("companies.toml");
+    let text = std::fs::read_to_string(&toml).unwrap().replace("示例公司", "改名公司");
+    std::fs::write(&toml, text).unwrap();
+    assert_eq!(app.companies().unwrap()[0].name, "改名公司");
+
+    for path in [
+        "AGENTS.md", "CLAUDE.md", "docs/范围.md", "docs/接入记录.md", "agent-playbook/core.md",
+        "agent-playbook/scripts/check_knowledge.py", "scripts/check", "scripts/check_links.py", "rules/公司规范.md",
+    ] {
+        assert!(f.project.join(path).is_file(), "缺少 {path}");
+    }
+    assert!(f.project.join(".claude/rules/公司规范.md").is_file(), "软链应指向 rules/");
+    assert!(!f.project.join("docs/需求").exists(), "没有内容的目录不创建");
+    assert_eq!(ok(&f.project, "git", &["status", "--porcelain"]), "");
+    assert_eq!(ok(&f.project, "git", &["config", "core.hooksPath"]).trim(), ".githooks");
+}
+
+#[test]
+fn bad_input_is_refused() {
+    let f = new_project("");
+    assert!(!f.project.join("rules").exists());
+    let mut app = AppData::open(&f.data).unwrap();
+    let company = app.companies().unwrap().remove(0);
+    assert!(app.create_company("示例公司", "").is_err());
+    assert!(app.create_project(&company.id, "又一个", "", &f.project).is_err(), "路径已登记");
+    let occupied = f.data.parent().unwrap().join("occupied");
+    write(&occupied, "keep.txt", "原有内容");
+    assert!(app.create_project(&company.id, "又一个", "", &occupied).is_err(), "目录非空");
+    assert!(!occupied.join("AGENTS.md").exists());
+    assert!(app.set_standards(&company.id, &"一行\n".repeat(101)).is_err(), "超出规则文件预算");
+    assert_eq!(app.projects().unwrap().len(), 1);
+}
+
+#[test]
+fn half_written_event_line_is_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = AppData::open(tmp.path()).unwrap();
+    app.append_event("a", None, serde_json::Value::Null).unwrap();
+    // 残行断在汉字中间
+    let path = tmp.path().join("events.jsonl");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.extend_from_slice(b"{\"at\":1,\"kind\":\"\xe4\xb8");
+    std::fs::write(&path, bytes).unwrap();
+    app.append_event("b", None, serde_json::Value::Null).unwrap();
+    let read = app.events().unwrap();
+    assert_eq!(read.events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert_eq!(read.skipped, 1);
+}
+
+#[test]
+fn new_project_check_runs() {
+    let f = new_project("# 公司规范\n\n- 提交信息用中文。\n");
+    let out = ok(&f.project, "scripts/check", &[]);
+    assert!(out.contains("链接检查"), "{out}");
+    ok(&f.project, "scripts/verify", &["HEAD"]);
+}
+
+#[test]
+fn framework_copy_passes_its_own_tests() {
+    let f = new_project("");
+    ok(&f.project, "python3", &["-B", "-m", "unittest", "discover", "-s", "agent-playbook/scripts"]);
+}
+
+#[test]
+fn code_without_unit_gate_fails_check() {
+    let f = new_project("");
+    write(&f.project, "src/pay.py", "def pay():\n    return 1\n");
+    fails(&f.project, "scripts/check", &[], "单元测试门禁还是待定");
+}
+
+#[test]
+fn changing_mapped_code_without_docs_fails_alignment() {
+    let f = new_project("");
+    let root = &f.project;
+    write(root, "src/pay.py", "LIMIT_DAYS = 7\n");
+    write(root, "docs/技术设计/支付.md", "# 支付\n\n超过 7 天不可退款。\n");
+    let map = std::fs::read_to_string(root.join("knowledge-map.json")).unwrap().replacen(
+        "\"map\": [",
+        "\"map\": [\n    { \"name\": \"支付\", \"code\": [\"src/*\"], \"docs\": [\"docs/技术设计/支付.md\"] },",
+        1,
+    );
+    write(root, "knowledge-map.json", &map);
+    ok(root, "git", &["add", "-A"]);
+    ok(root, "git", &["commit", "-q", "-m", "加支付"]);
+
+    write(root, "src/pay.py", "LIMIT_DAYS = 30\n");
+    let align = ["agent-playbook/scripts/check_knowledge.py", "--changed", "HEAD"];
+    fails(root, "python3", &align, "对应文档未改");
+    // commit-msg hook 同样拦住
+    ok(root, "git", &["add", "-A"]);
+    fails(root, "git", &["commit", "-q", "-m", "改期限"], "对应文档未改");
+
+    write(root, "docs/技术设计/支付.md", "# 支付\n\n超过 30 天不可退款。\n");
+    ok(root, "python3", &align);
+    ok(root, "git", &["add", "-A"]);
+    ok(root, "git", &["commit", "-q", "-m", "改期限"]);
+}
+
+/// Rust 写出的文件要能过项目里的链接检查。
+#[test]
+fn written_documents_pass_link_check_and_broken_links_fail() {
+    let f = new_project("");
+    let root = &f.project;
+    let repo = Repo::open(root).unwrap();
+    let case = Case {
+        id: repo.next_case_id("退款").unwrap(),
+        title: "7 天内可退款".into(),
+        kind: CaseKind::Integration,
+        verify: Verify::Auto,
+        requirements: vec!["001".into()],
+        body: "当订单支付不超过 7 天时，系统应当允许申请退款。".into(),
+    };
+    repo.save_case("退款", &case).unwrap();
+    repo.create_requirement(&NewRequirement { name: "退款".into(), level: "M".into(), ..Default::default() }).unwrap();
+    repo.set_requirement_changes("001", &[], std::slice::from_ref(&case.id)).unwrap();
+    repo.create_tasks("001", &[NewTask { title: "申请退款".into(), cases: vec![case.id.clone()], depends: vec![] }])
+        .unwrap();
+    repo.set_task_state("001-1", TaskState::Done, None).unwrap();
+    repo.create_bug("超期仍可退款", &case.id, "第 8 天还能申请。").unwrap();
+    write(root, "docs/业务地图.md", "# 业务地图\n\n- 订单\n  - 退款 → [用例](用例/退款.md)\n\n`[示例](不存在.md)`\n");
+    ok(root, "scripts/check", &[]);
+
+    let links = ["scripts/check_links.py"];
+    write(root, "docs/业务地图.md", "# 业务地图\n\n- 退款 → [用例](用例/没有.md)\n");
+    fails(root, "python3", &links, "链接指向不存在的文件");
+    write(root, "docs/业务地图.md", "# 业务地图\n\n- 退款 C-退款-009 的规则\n");
+    fails(root, "python3", &links, "引用的用例不存在：C-退款-009");
+    std::fs::remove_file(root.join("docs/业务地图.md")).unwrap();
+
+    write(root, "docs/bug/B002-没写用例.md", "# B002 没写用例\n状态：未修复\n");
+    fails(root, "python3", &links, "没有写它对应的用例");
+    std::fs::remove_file(root.join("docs/bug/B002-没写用例.md")).unwrap();
+
+    write(root, "docs/任务/007-孤儿.md", "# 007 孤儿\n");
+    fails(root, "python3", &links, "没有编号 007 的需求文件");
+    std::fs::remove_file(root.join("docs/任务/007-孤儿.md")).unwrap();
+
+    write(root, "docs/用例/重复.md", &format!("# 重复\n\n## {} 又一条\n类型：单元　验证：人工\n", case.id));
+    fails(root, "python3", &links, "重复");
+    assert!(repo.cases().is_err());
+}

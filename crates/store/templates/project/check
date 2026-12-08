@@ -1,0 +1,11 @@
+#!/bin/sh
+# 每次改动后运行。接入测试、静态检查、构建时把命令加在这里，并更新 quality-gates.json。
+set -eu
+cd "$(dirname "$0")/.."
+
+python3 agent-playbook/scripts/guard.py
+python3 agent-playbook/scripts/check_knowledge.py
+python3 agent-playbook/scripts/check_gates.py
+python3 scripts/check_links.py
+# 有代码而单元测试还没接入时失败，避免空跑通过
+python3 scripts/check_unit_gate.py

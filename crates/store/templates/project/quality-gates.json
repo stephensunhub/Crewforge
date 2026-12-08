@@ -1,0 +1,14 @@
+{
+  "gates": {
+    "unit": { "status": "待定", "due": "第一段业务逻辑完成时" },
+    "arch": { "status": "待定", "due": "第一条可机检的架构约束确定时" },
+    "guard": { "status": "待定", "due": "接入完成前" },
+    "e2e": { "status": "待定", "due": "第一个完整用户流程交付前" },
+    "ci": { "status": "待定", "due": "有远程仓库后、首次合并前" }
+  },
+  "skips": [],
+  "protected": [],
+  "test_paths": [],
+  "skip_markers": [],
+  "guard_ignore": []
+}

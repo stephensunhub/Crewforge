@@ -25,7 +25,7 @@ npm run tauri dev                                    # 开发运行（beforeDevC
 
 ## 架构
 
-三个 crate + 前端：`crates/core`（全部业务逻辑，SQLite 用 rusqlite bundled）、`crates/cli`（`crewforge` 命令行，同时提供员工用的 `mcp-serve` 子命令）、`src-tauri`（Tauri 命令薄封装 + 后台定时器）、`ui/`（React，`api.ts` 是 `invoke` 封装，`types.ts` 是后端结构的镜像）。加一个功能通常要同时改四处：core 的函数、`src-tauri/src/commands.rs` 的命令、`lib.rs` 里的 `generate_handler!` 注册、`ui/src/api.ts` 与 `types.ts`。
+四个 crate + 前端（其中 `crates/store` 是按 `docs/design-spec-vibe.md` 重写的文件存储，不依赖 SQLite 和 core，现有应用还没用它）。其余三个：`crates/core`（全部业务逻辑，SQLite 用 rusqlite bundled）、`crates/cli`（`crewforge` 命令行，同时提供员工用的 `mcp-serve` 子命令）、`src-tauri`（Tauri 命令薄封装 + 后台定时器）、`ui/`（React，`api.ts` 是 `invoke` 封装，`types.ts` 是后端结构的镜像）。加一个功能通常要同时改四处：core 的函数、`src-tauri/src/commands.rs` 的命令、`lib.rs` 里的 `generate_handler!` 注册、`ui/src/api.ts` 与 `types.ts`。
 
 **事件表是主干。** 几乎所有动作都 `append_event`（`events` 表，同时写 `events.jsonl`）。`src-tauri/src/lib.rs` 里一个线程每 300ms 读新事件推给界面。工作日志、"正在做什么"、人工介入中心、卡住检测、计划页的等待原因都是从事件**读取时汇总**出来的，不是各自存表。系统发起的调用（裁决、整理、会议）事件里 `project_id` 为空、只有 `attr_project`（成本归属），任务开始事件里的 `origin`（空=人 / `autopilot` / `system`）决定群聊里显示"你 →"还是"自主推进 →"。
 
@@ -43,7 +43,7 @@ npm run tauri dev                                    # 开发运行（beforeDevC
 
 ## 约定
 
-- 数据库迁移：各模块导出 `MIGRATION_N` 常量，在 `db.rs` 的 `MIGRATIONS` 数组里按顺序登记（现在到 27）。只追加，不改已有的。
+- 数据库迁移：各模块导出 `MIGRATION_N` 常量，在 `db.rs` 的 `MIGRATIONS` 数组里按顺序登记（现在到 28）。只追加，不改已有的。
 - 测试用 shell 脚本当假 CLI（输出 stream-json），见 `crates/core/tests/` 里的 `fake_cli` 等；审批用 `Deny` 之类的假 `Approver`。检查点、合并等用真实 git 仓库（`tempfile`）。靠时间判断的测试要给足余量，机器忙时会偶发失败。
 - 默认数据目录 `~/Library/Application Support/Crewforge`，环境变量 `CREWFORGE_HOME` 可改。调试时先复制 `crewforge.db`（连同 `-wal`、`-shm`）再用 `sqlite3 -readonly` 查。
 - 提交信息用中文，结尾加 `Co-Authored-By` 署名行；一个提交一件事。

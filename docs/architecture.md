@@ -7,6 +7,7 @@ ui/ (React + TS)  ──invoke──▶  src-tauri (Tauri 2 外壳)  ──▶  
                                    │  300ms 推送新事件          │  SQLite（rusqlite, bundled）
                                    ▼                           ├── git（worktree、合并、检查点）
                               后台定时器                        └── 员工 CLI 子进程（claude / copilot）
+crates/store: 新版文件存储（design-spec-vibe.md 第 1 步），应用尚未使用
 crates/cli: crewforge 命令行 + `mcp-serve`（员工用的团队协作工具 MCP 服务器）
 ```
 

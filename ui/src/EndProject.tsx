@@ -68,7 +68,7 @@ export function EndProjectModal({ summary, onClose, onDone, onError }: {
             同时把项目文件夹移到废纸篓
           </label>
           <div className="hint">
-            文件夹：<code>{p.path}</code>。目录必须是干净的 Git 仓库（没有未提交改动）；移到废纸篓，不是永久删除。
+            文件夹：<code>{p.path}</code>。目录必须是 Git 仓库，已跟踪的文件没有未提交的改动（未跟踪的文件会一起移走）；移到废纸篓，不是永久删除。
           </div>
           {imported && folder && (
             <>
@@ -95,10 +95,11 @@ export function EndProjectModal({ summary, onClose, onDone, onError }: {
 const KIND_LABEL: Record<string, string> = { completed: "已完成", archived: "已归档" };
 
 /** 已结束的项目：可以恢复。 */
-export function EndedProjects({ refreshKey, onRestored, onError }: { refreshKey: number; onRestored: () => void; onError: (m: string) => void }) {
-  const [list, setList] = useState<EndedProject[]>([]);
+export function EndedProjects({ companyId, refreshKey, onRestored, onError }: { companyId: number; refreshKey: number; onRestored: () => void; onError: (m: string) => void }) {
+  const [all, setList] = useState<EndedProject[]>([]);
   const [open, setOpen] = useState(false);
   useEffect(() => { void api.endedProjects().then(setList).catch((e) => onError(String(e))); }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const list = all.filter((x) => x.project.company_id === companyId);
   if (list.length === 0) return null;
   return (
     <div style={{ marginTop: 24 }}>

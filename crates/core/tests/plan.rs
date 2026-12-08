@@ -186,3 +186,21 @@ async fn a_rotated_session_on_a_continuing_task_gets_the_goal_again_but_a_live_s
     e.orch.assign(&alice, &e.repo, "再改一点", &Deny, &NoopObserver).await.unwrap();
     assert!(!std::fs::read_to_string(&log3).unwrap().contains("[项目目标与硬性约束]"), "没换会话不重复注入");
 }
+
+#[tokio::test]
+async fn new_task_gets_its_own_companys_conventions_only() {
+    let mut e = setup().await;
+    let alice = e.db.add_employee("alice", "全栈", "p").unwrap();
+    e.db.add_member(&e.pid, &alice.id, "developer").unwrap();
+    e.db.update_company(1, "本公司", "", "本公司规范：提交前跑测试").unwrap();
+    let other = e.db.create_company("别家").unwrap();
+    e.db.update_company(other.id, "别家", "", "别家规范：不写测试").unwrap();
+    let (program, log) = cli(&e.tools, "work", "out.txt");
+    e.orch.program = program;
+    e.orch.assign(&alice, &e.repo, "做第一件事", &Deny, &NoopObserver).await.unwrap();
+    e.orch.assign(&alice, &e.repo, "接着做", &Deny, &NoopObserver).await.unwrap();
+    let lines: Vec<String> = std::fs::read_to_string(&log).unwrap().lines().map(String::from).collect();
+    assert!(lines[0].contains("[公司工程规范]") && lines[0].contains("提交前跑测试"), "{}", lines[0]);
+    assert!(!lines[0].contains("别家规范"));
+    assert!(!lines[1].contains("提交前跑测试"), "同一任务的追问不重复发送");
+}

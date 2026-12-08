@@ -88,7 +88,7 @@ impl Db {
     pub fn handover_candidates(&self, from_id: &str) -> Result<Vec<Employee>> {
         let from = self.employee_by_id(from_id)?.context("原员工不存在")?;
         let g = role_group(&from.role);
-        Ok(self.list_employees()?.into_iter().filter(|e| e.id != from_id && !e.archived && e.role != "guest" && role_group(&e.role) == g).collect())
+        Ok(self.list_employees()?.into_iter().filter(|e| e.id != from_id && !e.archived && e.role != "guest" && e.company_id == from.company_id && role_group(&e.role) == g).collect())
     }
 
     /// 交接前的检查：返回（原员工，新员工）。
@@ -99,6 +99,7 @@ impl Db {
         if from_id == to_id { bail!("不能交接给自己"); }
         let from = self.employee_by_id(from_id)?.context("原员工不存在")?;
         let to = self.employee_by_id(to_id)?.context("新员工不存在")?;
+        if to.company_id != project.company_id { bail!("{} 属于另一家公司，不能接手这个项目", to.name); }
         if to.archived || to.role == "guest" { bail!("{} 已归档或是顾问，不能接任角色", to.name); }
         if role_group(&to.role) != role_group(&from.role) {
             bail!("{} 的岗位是「{}」，和 {}（{}）不是同一类，角色只能交接给同岗位的人", to.name, to.role, from.name, from.role);

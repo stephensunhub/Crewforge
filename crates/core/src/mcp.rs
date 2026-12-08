@@ -488,7 +488,7 @@ impl McpServer {
             bail!("这次任务/会议里你已经提议了 {MAX_PER_ORIGIN} 条经验，够了");
         }
         let dup: i64 = self.db.conn.lock().unwrap().query_row(
-            "SELECT COUNT(*) FROM memories WHERE status != 'expired' AND content = ?1 AND (project_id = ?2 OR layer = 'company')",
+            "SELECT COUNT(*) FROM memories WHERE status != 'expired' AND content = ?1 AND (project_id = ?2 OR (layer = 'company' AND company_id = (SELECT company_id FROM projects WHERE id = ?2)))",
             rusqlite::params![content, self.ctx.project_id], |r| r.get(0))?;
         if dup > 0 {
             bail!("已经有完全相同的记忆了");

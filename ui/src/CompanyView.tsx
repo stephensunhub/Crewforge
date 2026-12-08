@@ -2,7 +2,7 @@ import { EndedProjects } from "./EndProject";
 import { AlignOverview } from "./AlignBox";
 import { useEffect, useState } from "react";
 import { api } from "./api";
-import { ActivityLine, Avatar, Field, Modal, Placeholder, basename } from "./common";
+import { ActivityLine, Avatar, Field, Modal, basename } from "./common";
 import { MemoryView } from "./MemoryView";
 import { endpointOfSrc, endpointToInput, providerOfSrc, replaceName, srcOf } from "./llm";
 import { EmployeeLog } from "./EmployeeLog";
@@ -11,9 +11,9 @@ import { InterventionsView } from "./InterventionsView";
 import type { ProjectTab } from "./ProjectView";
 import type { Activity, Company, Endpoint, EmployeeCard, EventRow, ModelsOverview, ProjectSummary } from "./types";
 
-export type CompanyTab = "overview" | "employees" | "projects" | "interventions" | "memory" | "docs" | "manage";
+export type CompanyTab = "overview" | "employees" | "projects" | "interventions" | "memory" | "manage";
 export const COMPANY_TABS: [CompanyTab, string][] = [
-  ["overview", "总览"], ["employees", "员工"], ["projects", "项目"], ["interventions", "人工介入"], ["memory", "记忆"], ["docs", "文档"], ["manage", "管理"],
+  ["overview", "总览"], ["employees", "员工"], ["projects", "项目"], ["interventions", "人工介入"], ["memory", "记忆"], ["manage", "管理"],
 ];
 
 const ROLES = ["全栈工程师", "QA 测试工程师", "架构师 / CTO", "其他"];
@@ -194,7 +194,7 @@ export function CompanyView({
   tab: CompanyTab;
   cards: EmployeeCard[];
   projects: ProjectSummary[];
-  company: Company | null;
+  company: Company;
   running: string[];
   activities: Activity[];
   onOpenWork: (a: Activity) => void;
@@ -294,7 +294,7 @@ export function CompanyView({
             </div>
           </section>
         ))}
-        {modal === "new-emp" && <EmployeeForm onError={onError} onClose={() => setModal(null)} onSubmit={async (n, r, p, pv, md, ep, lc) => { if (await guard(async () => { const e = await api.addEmployee(n, r, p, pv, ep ? "" : md); if (ep) await api.setEmployeeEndpoint(e.id, ep, md); if (lc) await api.setEmployeeLevelCap(e.id, lc); })) setModal(null); }} />}
+        {modal === "new-emp" && <EmployeeForm onError={onError} onClose={() => setModal(null)} onSubmit={async (n, r, p, pv, md, ep, lc) => { if (await guard(async () => { const e = await api.addEmployee(company.id, n, r, p, pv, ep ? "" : md); if (ep) await api.setEmployeeEndpoint(e.id, ep, md); if (lc) await api.setEmployeeLevelCap(e.id, lc); })) setModal(null); }} />}
         {modal && typeof modal === "object" && "log" in modal && (
           <EmployeeLog id={modal.log.employee.id} name={modal.log.employee.name} running={running.includes(modal.log.employee.name)} onClose={() => setModal(null)} />
         )}
@@ -309,7 +309,7 @@ export function CompanyView({
           return (
             <EmployeeForm onError={onError} onClose={() => setModal(null)}
               prefill={{ from: src.name, name: newName, role: src.role, persona: src.persona.split(src.name).join(newName), provider: src.provider, model: src.model, endpointId: src.endpoint_id, levelCap: src.level_cap }}
-              onSubmit={async (n, r, p, pv, md, ep, lc) => { if (await guard(async () => { const e = await api.addEmployee(n, r, p, pv, ep ? "" : md); if (ep) await api.setEmployeeEndpoint(e.id, ep, md); if (lc) await api.setEmployeeLevelCap(e.id, lc); })) setModal(null); }} />
+              onSubmit={async (n, r, p, pv, md, ep, lc) => { if (await guard(async () => { const e = await api.addEmployee(company.id, n, r, p, pv, ep ? "" : md); if (ep) await api.setEmployeeEndpoint(e.id, ep, md); if (lc) await api.setEmployeeLevelCap(e.id, lc); })) setModal(null); }} />
           );
         })()}
         {modal && typeof modal === "object" && "edit" in modal && (
@@ -337,7 +337,7 @@ export function CompanyView({
     );
   }
 
-  if (tab === "overview") return <OverviewView running={running} events={events} onOpenProject={(id, t) => onOpenProject(id, t as ProjectTab)} onError={onError} />;
+  if (tab === "overview") return <OverviewView projectIds={projects.map((p) => p.project.id)} running={running} events={events} onOpenProject={(id, t) => onOpenProject(id, t as ProjectTab)} onError={onError} />;
 
   if (tab === "projects") {
     return (
@@ -364,11 +364,11 @@ export function CompanyView({
             </div>
           ))}
         </div>
-        <AlignOverview refreshKey={projects.length} onOpenProject={(id) => onOpenProject(id)} onError={onError} />
-        <EndedProjects refreshKey={projects.length} onRestored={onChanged} onError={onError} />
+        <AlignOverview projectIds={projects.map((p) => p.project.id)} refreshKey={projects.length} onOpenProject={(id) => onOpenProject(id)} onError={onError} />
+        <EndedProjects companyId={company.id} refreshKey={projects.length} onRestored={onChanged} onError={onError} />
         {modal === "new-proj" && (
           <ProjectForm onClose={() => setModal(null)} onSubmit={async (n, d, p, i, imp) => {
-            const ok = await guard(() => api.createProject(n, d, p, i, imp));
+            const ok = await guard(() => api.createProject(company.id, n, d, p, i, imp));
             if (ok) setModal(null);
           }} />
         )}
@@ -376,33 +376,32 @@ export function CompanyView({
     );
   }
 
-  if (tab === "interventions") return <InterventionsView projects={projects} employees={cards.map((c) => c.employee)} running={running} events={events} onOpenWork={(pid, t) => onOpenProject(pid, t as ProjectTab)} onGoScope={onGoScope} onError={onError} />;
-  if (tab === "manage") return <CompanyManage company={company} onSaved={onChanged} onError={onError} />;
-  if (tab === "memory") return <MemoryView scope={{ layer: "company" }} events={events} onError={onError} />;
-  return <Placeholder title="公司文档">公司级工程规范、技术选型原则、通用流程。存放在数据目录，供所有项目引用。</Placeholder>;
+  if (tab === "interventions") return <InterventionsView companyId={company.id} projects={projects} employees={cards.map((c) => c.employee)} running={running} events={events} onOpenWork={(pid, t) => onOpenProject(pid, t as ProjectTab)} onGoScope={onGoScope} onError={onError} />;
+  if (tab === "memory") return <MemoryView scope={{ layer: "company", companyId: company.id }} events={events} onError={onError} />;
+  return <CompanyManage company={company} onSaved={onChanged} onError={onError} />;
 }
 
-function CompanyManage({ company, onSaved, onError }: { company: Company | null; onSaved: () => void; onError: (m: string) => void }) {
+function CompanyManage({ company, onSaved, onError }: { company: Company; onSaved: () => void; onError: (m: string) => void }) {
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [conv, setConv] = useState("");
   const [saved, setSaved] = useState(false);
-  useEffect(() => {
-    if (company) { setName(company.name); setDesc(company.description); setConv(company.conventions); }
-  }, [company]);
+  useEffect(() => { setName(company.name); setDesc(company.description); setConv(company.conventions); }, [company]);
   return (
     <div className="page narrow">
-      <div className="page-head"><div><h2>公司管理</h2><div className="hint">这些设置对所有项目生效。</div></div></div>
+      <div className="page-head">
+        <div><h2>公司管理</h2><div className="hint">每家公司有自己的员工、项目、记忆和工程规范；模型端点和设置所有公司共用。下面的内容只对「{company.name}」生效。</div></div>
+      </div>
       <div className="form">
         <Field label="公司名称"><input value={name} onChange={(e) => { setName(e.target.value); setSaved(false); }} /></Field>
         <Field label="简介"><textarea rows={3} value={desc} onChange={(e) => { setDesc(e.target.value); setSaved(false); }} /></Field>
-        <Field label="公司级工程规范" hint="例如代码风格、测试要求、提交规范。后续会随任务注入给员工（尚未接入）。">
+        <Field label="公司级工程规范" hint="例如代码风格、测试要求、提交规范。员工开始新任务和第一次在会议里发言时会带上，超过 1500 字的部分不带。">
           <textarea rows={8} value={conv} onChange={(e) => { setConv(e.target.value); setSaved(false); }} />
         </Field>
         <div className="form-btns">
           {saved && <span className="hint">已保存</span>}
           <button className="btn primary" disabled={!name.trim()} onClick={async () => {
-            try { await api.updateCompany(name, desc, conv); setSaved(true); onSaved(); } catch (e) { onError(String(e)); }
+            try { await api.updateCompany(company.id, name, desc, conv); setSaved(true); onSaved(); } catch (e) { onError(String(e)); }
           }}>保存</button>
         </div>
       </div>

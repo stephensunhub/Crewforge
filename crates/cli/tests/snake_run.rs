@@ -301,7 +301,7 @@ async fn build_snake_with_a_real_team() {
 
     ws.ensure_ready(&dir, true).await.unwrap();
     let repo = ws.repo_info(&dir).await.unwrap().root;
-    if !resume { let _ = db.update_company("贪吃蛇工作室", "一个 2 全栈 + 1 质检的小团队", "代码要有测试；提交信息说明做了什么；不提交构建产物."); }
+    if !resume { let _ = db.update_company(1, "贪吃蛇工作室", "一个 2 全栈 + 1 质检的小团队", "代码要有测试；提交信息说明做了什么；不提交构建产物."); }
     let mk = |n: &str, role: &str, persona: &str| db.employee_by_name(n).unwrap().unwrap_or_else(|| db.add_employee(n, role, persona).unwrap());
     let alice = mk("alice", "全栈工程师", "你是 Alice，资深全栈工程师，偏 Rust 与 WebAssembly：游戏逻辑与 wasm 绑定。先写测试，函数小而纯，沟通简洁，先给结论再给理由。");
     let bob = mk("bob", "全栈工程师", "你是 Bob，全栈工程师，偏 TypeScript 与前端：Vite、canvas 渲染、键盘输入、界面与手感。沟通简洁，改动小步提交。");

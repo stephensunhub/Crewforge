@@ -85,36 +85,9 @@ impl Db {
         // 语句里要同时用到项目 id 和路径，而 rusqlite 要求参数个数完全一致，所以把两个值转义后直接放进语句
         let q = |v: &str| format!("'{}'", v.replace('\'', "''"));
         let (pid_q, path_q) = (q(id), q(&p.path));
-        let tids = "SELECT id FROM tasks WHERE repo_path = ?2";
-        let mids = "SELECT id FROM meetings WHERE project_id = ?1 OR task_id IN (SELECT id FROM tasks WHERE repo_path = ?2)";
-        let iids = "SELECT id FROM issues WHERE project_id = ?1";
-        let pids = "SELECT id FROM plan_items WHERE project_id = ?1";
         let removed: i64 = conn.query_row("SELECT COUNT(*) FROM tasks WHERE repo_path = ?1", [&p.path], |r| r.get(0))?;
         conn.execute_batch("BEGIN; PRAGMA defer_foreign_keys = ON;")?;
-        let steps = [
-            format!("DELETE FROM task_checks WHERE task_id IN ({tids}) OR baseline_id IN (SELECT id FROM baselines WHERE project_id = ?1)"),
-            format!("DELETE FROM plan_deps WHERE item_id IN ({pids}) OR depends_on IN ({pids})"),
-            format!("DELETE FROM plan_items WHERE project_id = ?1"),
-            format!("DELETE FROM action_items WHERE project_id = ?1 OR task_id IN ({tids}) OR work_task_id IN ({tids})"),
-            format!("DELETE FROM meeting_messages WHERE meeting_id IN ({mids})"),
-            format!("DELETE FROM meeting_participants WHERE meeting_id IN ({mids})"),
-            format!("DELETE FROM meeting_guests WHERE meeting_id IN ({mids})"),
-            format!("DELETE FROM meeting_issues WHERE meeting_id IN ({mids}) OR issue_id IN ({iids})"),
-            format!("DELETE FROM meetings WHERE id IN ({mids})"),
-            format!("DELETE FROM issue_options WHERE issue_id IN ({iids})"),
-            format!("DELETE FROM issues WHERE project_id = ?1"),
-            format!("DELETE FROM memory_uses WHERE memory_id IN (SELECT id FROM memories WHERE project_id = ?1 OR task_id IN ({tids}))"),
-            format!("DELETE FROM memories WHERE project_id = ?1 OR task_id IN ({tids})"),
-            "DELETE FROM onboarding_reports WHERE project_id = ?1".to_string(),
-            "DELETE FROM project_scans WHERE project_id = ?1".to_string(),
-            "DELETE FROM baselines WHERE project_id = ?1".to_string(),
-            "DELETE FROM autopilot_runs WHERE project_id = ?1".to_string(),
-            "DELETE FROM project_members WHERE project_id = ?1".to_string(),
-            "DELETE FROM sessions WHERE project_path = ?2 OR project_path IN (SELECT worktree_path FROM tasks WHERE repo_path = ?2)".to_string(),
-            "DELETE FROM events WHERE project_id = ?1 AND kind != 'turn_result'".to_string(),
-            "DELETE FROM tasks WHERE repo_path = ?2".to_string(),
-            "DELETE FROM projects WHERE id = ?1".to_string(),
-        ];
+        let steps = purge_statements();
         for sql in &steps {
             let sql = sql.replace("?1", &pid_q).replace("?2", &path_q);
             if let Err(e) = conn.execute(&sql, []) {
@@ -130,7 +103,47 @@ impl Db {
     }
 }
 
-/// 项目文件夹能不能被整个移走：目录必须是干净的 Git 仓库；导入的已有项目要再输入一次目录名确认（那往往是你自己的代码仓库）。
+/// 彻底删除一个项目要执行的语句，按顺序（先删引用别人的行）。`?1` 是项目 id，`?2` 是项目路径。
+/// 新增带 `project_id` 的表时要在这里加一行；测试 `purge_covers_every_project_table` 会按数据库结构核对。
+fn purge_statements() -> Vec<String> {
+    let tids = "SELECT id FROM tasks WHERE repo_path = ?2";
+    let mids = "SELECT id FROM meetings WHERE project_id = ?1 OR task_id IN (SELECT id FROM tasks WHERE repo_path = ?2)";
+    let iids = "SELECT id FROM issues WHERE project_id = ?1";
+    let pids = "SELECT id FROM plan_items WHERE project_id = ?1";
+    vec![
+        format!("DELETE FROM task_checks WHERE task_id IN ({tids}) OR baseline_id IN (SELECT id FROM baselines WHERE project_id = ?1)"),
+        format!("DELETE FROM plan_deps WHERE item_id IN ({pids}) OR depends_on IN ({pids})"),
+        format!("DELETE FROM plan_items WHERE project_id = ?1"),
+        format!("DELETE FROM action_items WHERE project_id = ?1 OR task_id IN ({tids}) OR work_task_id IN ({tids})"),
+        format!("DELETE FROM meeting_messages WHERE meeting_id IN ({mids})"),
+        format!("DELETE FROM meeting_participants WHERE meeting_id IN ({mids})"),
+        format!("DELETE FROM meeting_guests WHERE meeting_id IN ({mids})"),
+        format!("DELETE FROM meeting_issues WHERE meeting_id IN ({mids}) OR issue_id IN ({iids})"),
+        format!("DELETE FROM meetings WHERE id IN ({mids})"),
+        format!("DELETE FROM issue_options WHERE issue_id IN ({iids})"),
+        format!("DELETE FROM issues WHERE project_id = ?1"),
+        format!("DELETE FROM memory_uses WHERE memory_id IN (SELECT id FROM memories WHERE project_id = ?1 OR task_id IN ({tids}))"),
+        format!("DELETE FROM memories WHERE project_id = ?1 OR task_id IN ({tids})"),
+        "DELETE FROM onboarding_reports WHERE project_id = ?1".to_string(),
+        "DELETE FROM project_scans WHERE project_id = ?1".to_string(),
+        "DELETE FROM baselines WHERE project_id = ?1".to_string(),
+        "DELETE FROM autopilot_runs WHERE project_id = ?1".to_string(),
+        "DELETE FROM project_members WHERE project_id = ?1".to_string(),
+        "DELETE FROM autopilot_config WHERE project_id = ?1".to_string(),
+        "DELETE FROM align_config WHERE project_id = ?1".to_string(),
+        "DELETE FROM goal_proposals WHERE project_id = ?1".to_string(),
+        "DELETE FROM requirements WHERE project_id = ?1".to_string(),
+        "DELETE FROM bugs WHERE project_id = ?1".to_string(),
+        "DELETE FROM schedules WHERE project_id = ?1".to_string(),
+        "DELETE FROM schedule_entries WHERE project_id = ?1".to_string(),
+        "DELETE FROM sessions WHERE project_path = ?2 OR project_path IN (SELECT worktree_path FROM tasks WHERE repo_path = ?2)".to_string(),
+        "DELETE FROM events WHERE project_id = ?1 AND kind != 'turn_result'".to_string(),
+        "DELETE FROM tasks WHERE repo_path = ?2".to_string(),
+        "DELETE FROM projects WHERE id = ?1".to_string(),
+    ]
+}
+
+/// 项目文件夹能不能被整个移走：目录必须是 Git 仓库，已跟踪的文件没有未提交的改动（未跟踪的文件不算，例如 IDE 生成的 `.idea/`，移到废纸篓也能找回）；导入的已有项目要再输入一次目录名确认（那往往是你自己的代码仓库）。
 pub async fn check_folder_deletable(p: &Project, data_dir: &Path, confirm_dir: &str) -> Result<PathBuf> {
     let dir = Path::new(&p.path).canonicalize().with_context(|| format!("项目目录不存在：{}", p.path))?;
     if p.onboarding != "none" {
@@ -149,9 +162,9 @@ pub async fn check_folder_deletable(p: &Project, data_dir: &Path, confirm_dir: &
     if !dir.join(".git").exists() {
         bail!("目录里没有 .git，拒绝删除：{}", dir.display());
     }
-    let dirty = crate::workspace::git_output(&dir, &["status", "--porcelain"]).await?;
+    let dirty = crate::workspace::git_output(&dir, &["status", "--porcelain", "--untracked-files=no"]).await?;
     if !dirty.trim().is_empty() {
-        bail!("项目文件夹里有未提交的改动，拒绝删除（避免丢掉还没保存的东西）：\n{}", dirty.lines().take(5).collect::<Vec<_>>().join("\n"));
+        bail!("项目文件夹里有已跟踪文件的未提交改动，拒绝删除（避免丢掉还没保存的东西）：\n{}", dirty.lines().take(5).collect::<Vec<_>>().join("\n"));
     }
     Ok(dir)
 }
@@ -236,5 +249,26 @@ impl Orchestrator {
         };
         self.db.append_event("project_discarded", None, None, &json!({"text": format!("项目「{}」已彻底删除{}", p.name, if folder_trashed.is_some() { "（文件夹已移到废纸篓）" } else { "" })}))?;
         Ok(DiscardReport { tasks_removed, folder_trashed })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 按当前数据库结构核对：每张带 `project_id` 列的表，彻底删除时都要清理，否则外键或孤儿数据会留下来。
+    #[test]
+    fn purge_covers_every_project_table() {
+        let d = tempfile::tempdir().unwrap();
+        let db = Db::open(d.path()).unwrap();
+        let tables: Vec<String> = {
+            let conn = db.conn.lock().unwrap();
+            let mut st = conn.prepare("SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name = 'project_id' ORDER BY 1").unwrap();
+            st.query_map([], |r| r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+        };
+        assert!(tables.len() > 10, "没读到表结构：{tables:?}");
+        let stmts = purge_statements();
+        let missing: Vec<_> = tables.iter().filter(|t| !stmts.iter().any(|s| s.starts_with(&format!("DELETE FROM {t} ")))).collect();
+        assert!(missing.is_empty(), "彻底删除项目时没有清理这些表，请在 purge_statements 里补上：{missing:?}");
     }
 }

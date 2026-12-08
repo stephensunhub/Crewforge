@@ -6,11 +6,13 @@ import { SettingsView } from "./SettingsView";
 import { ModelsView } from "./ModelsView";
 import { UsageView } from "./UsageView";
 import { useNavHistory } from "./useNav";
-import { formatApprovalInput, hhmm, short } from "./common";
+import { Field, Modal, formatApprovalInput, hhmm, short } from "./common";
 import type { Activity, BlockedMerge, StuckItem, ApprovalReq, Company, EmployeeCard, EventRow, PendingDecision, ProjectSummary, SchedStatus } from "./types";
 
 const MAX_EVENTS = 2000;
 const SCOPE_KEY = "crewforge.scope";
+const COMPANY_KEY = "crewforge.company";
+const FOLDED_KEY = "crewforge.foldedCompanies";
 
 type Scope = { kind: "company" } | { kind: "project"; id: string } | { kind: "cost" } | { kind: "models" } | { kind: "settings" };
 
@@ -35,7 +37,10 @@ function SchedChip({ s, onSettings, onAction }: { s: SchedStatus; onSettings: ()
 }
 
 export default function App() {
-  const [company, setCompany] = useState<Company | null>(null);
+  const [companies, setCompanies] = useState<Company[]>([]);
+  // 当前在看哪家公司：只决定界面上列什么，后台工作和待办收件箱不分公司
+  const [companyId, setCompanyId] = useState<number>(() => { try { return Number(localStorage.getItem(COMPANY_KEY)) || 1; } catch { return 1; } });
+  useEffect(() => { try { localStorage.setItem(COMPANY_KEY, String(companyId)); } catch { /* 忽略 */ } }, [companyId]);
   const [cards, setCards] = useState<EmployeeCard[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -68,12 +73,19 @@ export default function App() {
   const [meetingFocus, setMeetingFocus] = useState<string | null>(null);
 
   const employees = useMemo(() => cards.map((c) => c.employee), [cards]);
+  const company = companies.find((c) => c.id === companyId) ?? companies[0] ?? null;
+  // 左侧公司列表里哪些公司收起来了
+  const [folded, setFolded] = useState<number[]>(() => { try { const v = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]"); return Array.isArray(v) ? v : []; } catch { return []; } });
+  useEffect(() => { try { localStorage.setItem(FOLDED_KEY, JSON.stringify(folded)); } catch { /* 忽略 */ } }, [folded]);
+  const [newCompany, setNewCompany] = useState<string | null>(null);
+  const companyCards = useMemo(() => cards.filter((c) => c.employee.company_id === company?.id), [cards, company?.id]);
+  const companyProjects = useMemo(() => projects.filter((p) => p.project.company_id === company?.id), [projects, company?.id]);
   const nameById = useMemo(() => new Map(employees.map((e) => [e.id, e.name])), [employees]);
 
   const reloadStatic = useCallback(async () => {
     try {
-      const [c, cs, ps] = await Promise.all([api.company(), api.employeeCards(), api.projects()]);
-      setCompany(c); setCards(cs); setProjects(ps);
+      const [c, cs, ps] = await Promise.all([api.companies(), api.employeeCards(), api.projects()]);
+      setCompanies(c); setCards(cs); setProjects(ps);
     } catch (e) { setError(String(e)); }
   }, []);
 
@@ -131,6 +143,25 @@ export default function App() {
 
   // 当前项目被归档或不存在时，回到公司页
   const currentProject = scope.kind === "project" ? projects.find((p) => p.project.id === scope.id) : undefined;
+  // 从待办收件箱、前进后退进到别的公司的项目时，当前公司跟着切过去
+  const projectCompany = currentProject?.project.company_id;
+  useEffect(() => {
+    if (!projectCompany) return;
+    setCompanyId(projectCompany);
+    setFolded((f) => f.filter((id) => id !== projectCompany));
+  }, [projectCompany]);
+  const openCompany = (id: number) => { setCompanyId(id); setScope({ kind: "company" }); };
+  const toggleCompany = (id: number) => setFolded((f) => (f.includes(id) ? f.filter((x) => x !== id) : [...f, id]));
+  async function createCompany() {
+    if (!newCompany?.trim()) return;
+    try {
+      const c = await api.createCompany(newCompany);
+      setNewCompany(null);
+      await reloadStatic();
+      openCompany(c.id);
+    } catch (e) { setError(String(e)); }
+  }
+  const projKeyword = projQuery.trim().toLowerCase();
   useEffect(() => {
     if (ready && scope.kind === "project" && !currentProject) setScope({ kind: "company" });
   }, [ready, scope, currentProject]);
@@ -354,19 +385,36 @@ export default function App() {
 
       <div className="shell">
       <aside className={`projbar ${sideOpen ? "" : "slim"}`}>
-          <button className={`scope ${scope.kind === "company" ? "on" : ""}`} onClick={() => setScope({ kind: "company" })} title={company?.name ?? "公司"}><span className="scope-name">{company?.name ?? "公司"}</span></button>
-          <div className="projbar-head"><span>项目 · {projects.length}</span></div>
+          <div className="projbar-head"><span>公司 · {companies.length}</span></div>
           {projects.length > 6 && <input className="projbar-search" placeholder="搜索项目" value={projQuery} onChange={(e) => setProjQuery(e.target.value)} />}
           <div className="projbar-list">
-            {projects.filter((p) => !projQuery.trim() || p.project.name.toLowerCase().includes(projQuery.trim().toLowerCase())).map((p) => (
-              <button key={p.project.id} className={`scope ${scope.kind === "project" && scope.id === p.project.id ? "on" : ""}`} onClick={() => openProject(p.project.id)} title={p.project.name}>
-                <span className="scope-name">{p.project.name}</span>{p.active_tasks > 0 && <i className="pip" title={`${p.active_tasks} 个进行中任务`} />}
-              </button>
-            ))}
-            {projects.length > 0 && projQuery.trim() && !projects.some((p) => p.project.name.toLowerCase().includes(projQuery.trim().toLowerCase())) && <div className="hint" style={{ padding: "6px 10px" }}>没有匹配的项目</div>}
-            {projects.length === 0 && <div className="hint" style={{ padding: "6px 10px" }}>还没有项目</div>}
+            {companies.map((c) => {
+              const own = projects.filter((p) => p.project.company_id === c.id);
+              const shown = own.filter((p) => !projKeyword || p.project.name.toLowerCase().includes(projKeyword));
+              if (projKeyword && shown.length === 0) return null;
+              // 搜索时一律展开，免得匹配到的项目藏在收起的公司里
+              const open = !!projKeyword || !folded.includes(c.id);
+              return (
+                <div className="company-group" key={c.id}>
+                  <div className="company-row">
+                    <button className="company-fold" onClick={() => toggleCompany(c.id)} title={open ? "收起" : "展开"} aria-expanded={open}>{open ? "▾" : "▸"}</button>
+                    <button className={`scope ${scope.kind === "company" && company?.id === c.id ? "on" : ""}`} onClick={() => openCompany(c.id)} title={c.name}>
+                      <span className="scope-name">{c.name}</span>{!open && own.some((p) => p.active_tasks > 0) && <i className="pip" title="有进行中的任务" />}
+                    </button>
+                  </div>
+                  {open && shown.map((p) => (
+                    <button key={p.project.id} className={`scope company-project ${scope.kind === "project" && scope.id === p.project.id ? "on" : ""}`} onClick={() => openProject(p.project.id)} title={p.project.name}>
+                      <span className="scope-name">{p.project.name}</span>{p.active_tasks > 0 && <i className="pip" title={`${p.active_tasks} 个进行中任务`} />}
+                    </button>
+                  ))}
+                  {open && own.length === 0 && <div className="hint company-empty">还没有项目</div>}
+                </div>
+              );
+            })}
+            {projKeyword && !projects.some((p) => p.project.name.toLowerCase().includes(projKeyword)) && <div className="hint" style={{ padding: "6px 10px" }}>没有匹配的项目</div>}
           </div>
         <div className="projbar-foot">
+          <button className="scope" onClick={() => setNewCompany("")} title="创建公司"><span className="foot-ico">＋</span><span className="scope-name foot-label">创建公司</span></button>
           <button className={`scope ${scope.kind === "models" ? "on" : ""}`} onClick={() => setScope({ kind: "models" })} title="模型：LLM 通道、端点和每个通道里的模型"><span className="foot-ico">◈</span><span className="scope-name foot-label">模型</span></button>
           <button className={`scope ${scope.kind === "cost" ? "on" : ""}`} onClick={() => setScope({ kind: "cost" })} title="用量：调用次数、耗时、费用和每个会话的上下文"><span className="foot-ico">▤</span><span className="scope-name foot-label">用量</span></button>
           <button className={`scope ${scope.kind === "settings" ? "on" : ""}`} onClick={() => setScope({ kind: "settings" })} title="设置"><span className="foot-ico">⚙</span><span className="scope-name foot-label">设置</span></button>
@@ -385,12 +433,12 @@ export default function App() {
       {error && <div className="banner"><span>{error}</span><button onClick={() => setError("")}>✕</button></div>}
 
       <main className="content">
-        {scope.kind === "company" && (
-          <CompanyView tab={companyTab} cards={cards} projects={projects} company={company} running={running} activities={activities} onOpenWork={openWork} events={events}
+        {scope.kind === "company" && company && (
+          <CompanyView key={company.id} tab={companyTab} cards={companyCards} projects={companyProjects} company={company} running={running} activities={activities} onOpenWork={openWork} events={events}
             onOpenProject={openProject} onGoScope={(k) => { setScope({ kind: k }); setInbox(false); }} onChanged={() => void reloadStatic()} onError={setError} />
         )}
         {scope.kind === "project" && currentProject && (
-          <ProjectView key={currentProject.project.id} tab={projectTab} summary={currentProject} employees={employees} events={events}
+          <ProjectView key={currentProject.project.id} tab={projectTab} summary={currentProject} employees={employees.filter((e) => e.company_id === currentProject.project.company_id)} events={events}
             nameById={nameById} running={running} activities={activities} approvals={approvals} concurrency={concurrency}
             meetingFocus={meetingFocus} onFocusHandled={() => setMeetingFocus(null)} onOpenMeeting={(id) => { setProjectTab("meetings"); setMeetingFocus(id); }} onGoOnboarding={() => setProjectTab("onboarding")} onGoTab={(t) => setProjectTab(t)}
             onDecide={(a, allow) => void decide(a, allow)} onChanged={() => void reloadStatic()} onError={setError}
@@ -402,6 +450,16 @@ export default function App() {
       </main>
       </div>
       </div>
+      {newCompany !== null && (
+        <Modal title="创建公司" onClose={() => setNewCompany(null)} width={420}>
+          <div className="form">
+            <Field label="公司名称" hint="新公司从空白开始。员工只能属于一家公司，员工名称在所有公司之间不能重复。">
+              <input autoFocus value={newCompany} onChange={(e) => setNewCompany(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void createCompany(); }} />
+            </Field>
+            <div className="form-btns"><button className="btn primary" disabled={!newCompany.trim()} onClick={() => void createCompany()}>创建</button></div>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
