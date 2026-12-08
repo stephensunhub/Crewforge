@@ -6,7 +6,7 @@ use crewforge_store::repo::{NewRequirement, NewTask, Repo, TaskState};
 use crewforge_studio::flow::{self, Observer};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
-use crewforge_studio::{implement, maps, prepare};
+use crewforge_studio::{auto, implement, maps, prepare};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -312,4 +312,47 @@ async fn waivers_with_unknown_names_do_not_block_the_task() {
     f.fake(WRITE_TEST, IMPLEMENT, "文档无需更新（代码）：只是内部实现，行为没变");
     f.run().await.unwrap();
     assert_eq!(f.view().waivers, ["文档无需更新（代码）：只是内部实现，行为没变"]);
+}
+
+struct AutoHost;
+impl auto::Hosts for AutoHost {
+    type Host = Both;
+    fn begin(&self, _: &str) -> Option<Both> {
+        Some(Both)
+    }
+    fn end(&self, _: &str, _: Both) {}
+}
+struct Both;
+impl Approver for Both {
+    async fn ask(&self, role: Role, request: &ApprovalRequest, reason: &str) -> Decision {
+        Deny.ask(role, request, reason).await
+    }
+}
+impl Observer for Both {
+    fn event(&self, _: Role, _: &AgentEvent) {}
+    fn changed(&self) {}
+}
+
+/// 批准过的需求自动做到完成；调用上限停在任务中途时，已写好的测试不重写。
+#[tokio::test]
+async fn auto_implements_an_approved_requirement_across_the_call_limit() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    let switch = |f: &Fixture, max_calls| auto::set_config(f.app.root(), &f.project.id, auto::Config { enabled: true, max_calls }).unwrap();
+    switch(&f, 1);
+    let stop = auto::run(&mut f.app, &f.project, &AutoHost).await.unwrap();
+    assert!(stop.reason.contains("1 次调用用完了"), "{}", stop.reason);
+    assert_eq!((f.runs("tester"), f.runs("developer")), (1, 0));
+
+    // 人点“继续实施”接着做
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "完成");
+    assert_eq!((f.runs("tester"), f.runs("developer")), (1, 1), "测试没有重写");
+
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    switch(&f, 0);
+    let stop = auto::run(&mut f.app, &f.project, &AutoHost).await.unwrap();
+    assert_eq!((stop.reason.as_str(), stop.calls), ("没有未完成的需求", 3));
+    assert!(f.main_has("src/a.py"));
 }

@@ -508,5 +508,6 @@ async fn execute<A: Approver>(
 ) -> Result<Outcome> {
     observer.changed();
     let request = Request { project: work.project, target, role, instruction, mode, purpose };
+    observer.allow_call()?;
     session::run(app, &request, approver, &|event| observer.event(role, event)).await
 }

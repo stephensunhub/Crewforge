@@ -8,7 +8,7 @@ import { SettingsView } from "../SettingsView";
 import { useNavHistory } from "../useNav";
 import { UsageView } from "../UsageView";
 import { api } from "./api";
-import type { Approval, ChatDetail, Company, MapNode, Maps, Detail, Doc, Overview, PreparationDetail, Project, Summary } from "./types";
+import type { Approval, AutoDetail, ChatDetail, Company, MapNode, Maps, Detail, Doc, Overview, PreparationDetail, Project, Summary } from "./types";
 
 const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
 const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成" };
@@ -45,6 +45,7 @@ export default function Studio() {
   const [preparation, setPreparation] = useState<PreparationDetail | null>(null);
   const [chat, setChat] = useState<ChatDetail | null>(null);
   const [maps, setMaps] = useState<Maps | null>(null);
+  const [autoState, setAutoState] = useState<AutoDetail | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
@@ -65,6 +66,7 @@ export default function Studio() {
       }
       const list = await api.requirements(projectId);
       const prepared = await api.preparation(projectId);
+      const pushing = await api.auto(projectId);
       const id = requirementId === CHAT || requirementId === MAPS || list.some((r) => r.id === requirementId) ? requirementId : list[list.length - 1]?.id ?? "";
       const found = id && id !== CHAT && id !== MAPS ? await api.requirement(projectId, id) : null;
       const drawn = id === MAPS ? await api.maps(projectId) : null;
@@ -77,6 +79,7 @@ export default function Studio() {
       setDetail(found);
       setChat(talk);
       setMaps(drawn);
+      setAutoState(pushing);
     } catch (e) {
       fail(e);
     }
@@ -102,7 +105,7 @@ export default function Studio() {
     (l) => l.page || `${l.projectId}/${l.requirementId}`,
     (l) => {
       setPage(l.page); setInbox(false); setError("");
-      if (l.projectId !== selection.current.projectId) { setRequirements([]); setChat(null); setMaps(null); }
+      if (l.projectId !== selection.current.projectId) { setRequirements([]); setChat(null); setMaps(null); setAutoState(null); }
       setDetail(null); setProjectId(l.projectId); setRequirementId(l.requirementId);
       void reload();
     },
@@ -119,7 +122,7 @@ export default function Studio() {
   const openProject = (id: string) => {
     setPage("");
     try { localStorage.setItem("studio.project", id); } catch { /* 记不住就算了 */ }
-    setDetail(null); setChat(null); setMaps(null); setPreparation(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
+    setDetail(null); setChat(null); setMaps(null); setAutoState(null); setPreparation(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
   };
 
   const act = async (run: () => Promise<unknown>) => {
@@ -222,6 +225,9 @@ export default function Studio() {
                 <div><h2>{project.name}</h2><div className="hint path-line">{project.path}</div></div>
                 <button className="btn primary" onClick={() => setDialog({ kind: "requirement", project })}>新需求</button>
               </div>
+              {autoState && (
+                <AutoBar key={project.id} detail={autoState} onChange={(enabled, maxCalls) => act(() => api.setAuto(project.id, enabled, maxCalls))} />
+              )}
               {preparation && (!preparation.state.documented || preparation.running) && (
                 <Prepare
                   key={project.id}
@@ -328,6 +334,29 @@ function Prepare({ detail, onSend, onConfirm }: { detail: PreparationDetail; onS
           <button className="btn" disabled={detail.running || !answered} onClick={onConfirm}>确认，写进文档</button>
         </div>
       </>}
+    </div>
+  );
+}
+
+function AutoBar({ detail, onChange }: { detail: AutoDetail; onChange: (enabled: boolean, maxCalls: number) => void }) {
+  const { config, running, last } = detail;
+  const [limit, setLimit] = useState(String(config.max_calls));
+  const parsed = Math.max(0, Math.floor(Number(limit) || 0));
+  return (
+    <div className="studio-auto">
+      <label title="需求按编号一个接一个往下走：批准后自动实施。待批准、待看改动、阻塞或出错时停下等你。">
+        <input type="checkbox" checked={config.enabled} onChange={(e) => onChange(e.target.checked, parsed)} /> 自动推进
+      </label>
+      <label className="hint">每次最多调用
+        <input type="number" min={0} value={limit} onChange={(e) => setLimit(e.target.value)} onBlur={() => { if (parsed !== config.max_calls) onChange(config.enabled, parsed); }} aria-label="每次最多调用次数" />
+        次（0 不限）
+      </label>
+      <span className="hint">
+        {!config.enabled ? "关着：每一步由你点。"
+          : running ? "正在推进…"
+          : last ? `停下了${last.requirement ? `（需求 ${last.requirement}）` : ""}：${last.reason}${last.calls > 0 ? `，这次调用了 ${last.calls} 次` : ""}`
+          : "开着。"}
+      </span>
     </div>
   );
 }

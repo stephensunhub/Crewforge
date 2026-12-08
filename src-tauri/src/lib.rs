@@ -15,7 +15,9 @@ pub fn run() {
             let data_dir = root.parent().unwrap_or(&root);
             std::fs::create_dir_all(data_dir)?;
             let _reaped = crewforge_engine::proc_registry::init(data_dir);
-            tauri::Manager::manage(app, studio::Studio::default());
+            let shared = studio::Studio::default();
+            tauri::Manager::manage(app, shared.clone());
+            studio::resume_auto(app.handle(), &shared);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -27,6 +29,8 @@ pub fn run() {
             studio::studio_discuss,
             studio::studio_confirm,
             studio::studio_maps,
+            studio::studio_auto,
+            studio::studio_set_auto,
             studio::studio_chat,
             studio::studio_chat_send,
             studio::studio_chat_accept,

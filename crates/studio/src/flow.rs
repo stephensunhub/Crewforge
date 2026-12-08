@@ -29,6 +29,10 @@ pub trait Observer: Sync {
     fn event(&self, role: Role, event: &AgentEvent);
     /// 状态或文件有变化，可以重新读取。
     fn changed(&self);
+    /// 启动一次模型调用前问一下；自动推进用它限制次数。
+    fn allow_call(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -355,6 +359,7 @@ async fn step<A: Approver>(
     // 复核只看不改
     let mode = if purpose == "review" { Mode::ReadOnly } else { Mode::Normal };
     let request = Request { project, target: id, role, instruction: &instruction, mode, purpose };
+    observer.allow_call().map_err(NotRun)?;
     session::run(app, &request, approver, &|event| observer.event(role, event)).await.map_err(|e| NotRun(e).into())
 }
 

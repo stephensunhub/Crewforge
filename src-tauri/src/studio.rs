@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::prepare::{self, Preparation};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::{implement, maps, session::PREPARE, vibe};
+use crewforge_studio::{auto, implement, maps, session::PREPARE, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use serde::Serialize;
@@ -41,6 +41,8 @@ struct Shared {
     running: HashSet<(String, String)>,
     activity: HashMap<(String, String), Vec<String>>,
     approvals: HashMap<String, (Approval, oneshot::Sender<bool>)>,
+    /// 正在自动推进的项目
+    auto: HashSet<String>,
 }
 
 #[derive(Default, Clone)]
@@ -150,6 +152,8 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
     if !studio.0.lock().unwrap().running.insert(key.clone()) {
         return Err("正在执行中，等它结束".into());
     }
+    // 需求上的操作做成了，开着自动推进的项目接着往下走
+    let moves_on = matches!(action, Action::Advance | Action::Approve | Action::Revise(..) | Action::Implement | Action::Accept | Action::Unblock(..));
     let host = Host { studio, handle, project_id, requirement };
     host.notify();
     let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
@@ -171,16 +175,94 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ChatAccept => vibe::accept(&mut app, &target, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
+        let succeeded = result.is_ok();
         if let Err(e) = result {
             host.note(format!("停下了：{e:#}"));
         }
-        let mut shared = host.studio.0.lock().unwrap();
-        shared.running.remove(&key);
-        shared.approvals.retain(|_, (a, _)| (a.project_id.clone(), a.requirement.clone()) != key);
-        drop(shared);
-        host.notify();
+        host.finish(&key);
+        if moves_on && succeeded {
+            push_on(host.handle.clone(), host.studio.clone(), target);
+        }
     });
     Ok(())
+}
+
+impl Host {
+    /// 这次执行结束：腾出“正在执行”，丢掉没人回应的审批。
+    fn finish(&self, key: &(String, String)) {
+        let mut shared = self.studio.0.lock().unwrap();
+        shared.running.remove(key);
+        shared.approvals.retain(|_, (a, _)| (a.project_id.clone(), a.requirement.clone()) != *key);
+        drop(shared);
+        self.notify();
+    }
+}
+
+struct AutoHosts {
+    studio: Studio,
+    handle: AppHandle,
+    project_id: String,
+}
+
+impl auto::Hosts for AutoHosts {
+    type Host = Host;
+
+    fn begin(&self, requirement: &str) -> Option<Host> {
+        if !self.studio.0.lock().unwrap().running.insert((self.project_id.clone(), requirement.to_string())) {
+            return None;
+        }
+        let host = Host { studio: self.studio.clone(), handle: self.handle.clone(), project_id: self.project_id.clone(), requirement: requirement.to_string() };
+        host.notify();
+        Some(host)
+    }
+
+    fn end(&self, _: &str, host: Host) {
+        host.finish(&host.key());
+    }
+}
+
+/// 项目开着自动推进时在后台推进；同一项目同时只有一个。
+fn push_on(handle: AppHandle, studio: Studio, target: Project) {
+    let enabled = data().and_then(|app| auto::config(app.root(), &target.id).map_err(text)).is_ok_and(|c| c.enabled);
+    if !enabled || !studio.0.lock().unwrap().auto.insert(target.id.clone()) {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let hosts = AutoHosts { studio, handle, project_id: target.id.clone() };
+        let outcome = async {
+            let mut app = data()?;
+            keep_awake::set_enabled(settings::load(app.root()).map_err(text)?.keep_awake);
+            let _awake = keep_awake::hold();
+            auto::run(&mut app, &target, &hosts).await.map_err(text)
+        }
+        .await;
+        hosts.studio.0.lock().unwrap().auto.remove(&target.id);
+        let _ = hosts.handle.emit("studio://changed", ());
+        match outcome {
+            // 这次真的干了活才打扰人
+            Ok(stop) if stop.calls > 0 => {
+                let place = if stop.requirement.is_empty() { String::new() } else { format!("需求 {}：", stop.requirement) };
+                system_notification(&target.name, &format!("{place}{}", stop.reason)).await;
+            }
+            Ok(_) => {}
+            Err(e) => system_notification(&target.name, &format!("自动推进出错：{e}")).await,
+        }
+    });
+}
+
+async fn system_notification(project: &str, body: &str) {
+    let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ").chars().take(200).collect::<String>();
+    let script = format!("display notification \"{}\" with title \"Crewforge：{}\"", quote(body), quote(project));
+    // 通知发不出去不影响流程，页面和“待你处理”里仍能看到
+    let _ = tokio::process::Command::new("osascript").args(["-e", &script]).output().await;
+}
+
+/// 应用启动时：开着开关的项目接着做。
+pub fn resume_auto(handle: &AppHandle, studio: &Studio) {
+    let Ok(projects) = data().and_then(|app| auto::enabled_projects(&app).map_err(text)) else { return };
+    for p in projects {
+        push_on(handle.clone(), studio.clone(), p);
+    }
 }
 
 #[derive(Serialize)]
@@ -750,4 +832,31 @@ pub async fn studio_chat_convert(handle: AppHandle, studio: State<'_, Studio>, p
 pub async fn studio_maps(project_id: String) -> Result<maps::View> {
     let app = data()?;
     maps::view(&project(&app, &project_id)?).await.map_err(text)
+}
+
+#[derive(Serialize)]
+pub struct AutoDetail {
+    config: auto::Config,
+    running: bool,
+    last: Option<auto::Stop>,
+}
+
+#[tauri::command]
+pub async fn studio_auto(studio: State<'_, Studio>, project_id: String) -> Result<AutoDetail> {
+    let app = data()?;
+    Ok(AutoDetail {
+        config: auto::config(app.root(), &project_id).map_err(text)?,
+        last: auto::last_stop(&app, &project_id).map_err(text)?,
+        running: studio.0.lock().unwrap().auto.contains(&project_id),
+    })
+}
+
+#[tauri::command]
+pub async fn studio_set_auto(handle: AppHandle, studio: State<'_, Studio>, project_id: String, enabled: bool, max_calls: u32) -> Result<()> {
+    let app = data()?;
+    let target = project(&app, &project_id)?;
+    auto::set_config(app.root(), &project_id, auto::Config { enabled, max_calls }).map_err(text)?;
+    push_on(handle.clone(), studio.inner().clone(), target);
+    let _ = handle.emit("studio://changed", ());
+    Ok(())
 }
