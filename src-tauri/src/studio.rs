@@ -107,8 +107,17 @@ impl Approver for Host {
             input: request.input.clone(),
             reason: reason.to_string(),
         };
-        self.studio.0.lock().unwrap().approvals.insert(approval.id.clone(), (approval, sender));
+        let unattended = {
+            let mut shared = self.studio.0.lock().unwrap();
+            shared.approvals.insert(approval.id.clone(), (approval, sender));
+            shared.auto.contains(&self.project_id)
+        };
         self.notify();
+        // 自动推进时人多半没在看，不提醒的话会一直停在这里
+        if unattended {
+            let name = data().ok().and_then(|app| project(&app, &self.project_id).ok()).map(|p| p.name).unwrap_or_default();
+            system_notification(&name, &format!("{}有一条命令等你批准", role.name())).await;
+        }
         // 发送端被丢掉（应用在退出）按拒绝处理
         match receiver.await {
             Ok(true) => Decision::Allow,
