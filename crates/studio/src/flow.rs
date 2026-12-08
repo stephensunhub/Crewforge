@@ -4,7 +4,7 @@
 //! 拆完任务后任务清单也合进主分支。系统自动接着往下走，只在“待批准”停下。
 
 use crate::role::Role;
-use crate::session::{self, Approver, Outcome, Request, git, prepare_worktree};
+use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
 use crewforge_engine::provider::claude::AgentEvent;
 use crewforge_engine::workspace::WorkspaceManager;
@@ -20,6 +20,9 @@ pub const CASES: &str = "用例";
 pub const APPROVAL: &str = "待批准";
 pub const SPLIT: &str = "拆任务";
 pub const READY: &str = "待实施";
+pub const BUILDING: &str = "实施中";
+pub const MERGE_REVIEW: &str = "待审";
+pub const DONE: &str = "完成";
 
 /// 宿主（界面）看进度用。
 pub trait Observer: Sync {
@@ -50,6 +53,10 @@ pub struct TaskItem {
     pub state: String,
     pub cases: Vec<String>,
     pub depends: Vec<String>,
+    /// 进行中时：写测试 | 实现
+    pub phase: String,
+    /// 阻塞原因
+    pub blocked: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -64,6 +71,10 @@ pub struct View {
     /// 最近一次停下的原因；之后又开始执行就清掉
     pub error: String,
     pub branch: String,
+    /// 等人看过再合并时的改动内容
+    pub diff: String,
+    /// 本需求里用过的“文档无需更新”豁免，给人复核
+    pub waivers: Vec<String>,
 }
 
 /// 建需求并提交到项目当前分支（会话的需求分支从这里拉出）。
@@ -128,15 +139,36 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         requirement: doc(&requirement.path)?,
         designs: in_dir("docs/技术设计", &requirement.designs)?,
         cases: in_dir("docs/用例", &requirement.cases)?,
-        tasks: repo.tasks(id)?.into_iter().map(task_item).collect(),
+        tasks: {
+            let events = app.events()?.events;
+            repo.tasks(id)?
+                .into_iter()
+                .map(|t| {
+                    let phase = events
+                        .iter()
+                        .rev()
+                        .find(|e| e.kind == "task_phase" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["task"] == t.id.as_str())
+                        .and_then(|e| e.data["phase"].as_str());
+                    task_item(t, phase)
+                })
+                .collect()
+        },
         review,
         error,
         branch: format!("req/{id}"),
+        diff: String::new(),
+        waivers: app
+            .events()?
+            .events
+            .into_iter()
+            .filter(|e| e.kind == "waiver" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
+            .filter_map(|e| e.data["text"].as_str().map(str::to_string))
+            .collect(),
     })
 }
 
 /// 最近一次停下的原因；之后又开始执行过就没有。
-fn stopped_because(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
+pub(crate) fn stopped_because(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
     Ok(app
         .events()?
         .events
@@ -295,11 +327,12 @@ async fn step<A: Approver>(
         None => instruction.to_string(),
     };
     // 复核只看不改
-    let request = Request { project, target: id, role, instruction: &instruction, read_only: purpose == "review", purpose };
+    let mode = if purpose == "review" { Mode::ReadOnly } else { Mode::Normal };
+    let request = Request { project, target: id, role, instruction: &instruction, mode, purpose };
     session::run(app, &request, approver, &|event| observer.event(role, event)).await
 }
 
-fn record(app: &mut AppData, project: &Project, id: &str, result: Result<()>, observer: &dyn Observer) -> Result<()> {
+pub(crate) fn record(app: &mut AppData, project: &Project, id: &str, result: Result<()>, observer: &dyn Observer) -> Result<()> {
     if let Err(e) = &result {
         app.append_event("flow_failed", Some(&project.id), json!({"requirement": id, "error": format!("{e:#}")}))?;
     }
@@ -344,14 +377,14 @@ async fn record_changes(project: &Project, worktree: &Path, id: &str) -> Result<
     commit_file(worktree, &path, &format!("需求 {id}：记下改动的设计和用例")).await
 }
 
-async fn set_status(worktree: &Path, id: &str, status: &str) -> Result<()> {
+pub(crate) async fn set_status(worktree: &Path, id: &str, status: &str) -> Result<()> {
     ensure_clean(worktree).await?;
     let repo = Repo::open(worktree)?;
     repo.set_requirement_status(id, status)?;
     commit_file(worktree, &repo.requirement(id)?.path, &format!("需求 {id}：进入{status}")).await
 }
 
-async fn ensure_clean(worktree: &Path) -> Result<()> {
+pub(crate) async fn ensure_clean(worktree: &Path) -> Result<()> {
     let dirty = git(worktree, &["status", "--porcelain"]).await?;
     if !dirty.is_empty() {
         bail!("工作区 {} 有未提交的改动：\n{dirty}", worktree.display());
@@ -360,7 +393,7 @@ async fn ensure_clean(worktree: &Path) -> Result<()> {
 }
 
 /// 只提交这一个文件；没有变化时什么都不做。
-async fn commit_file(dir: &Path, file: &Path, title: &str) -> Result<()> {
+pub(crate) async fn commit_file(dir: &Path, file: &Path, title: &str) -> Result<()> {
     let file = file.to_string_lossy().into_owned();
     if git(dir, &["status", "--porcelain", "--", &file]).await?.is_empty() {
         return Ok(());
@@ -371,7 +404,7 @@ async fn commit_file(dir: &Path, file: &Path, title: &str) -> Result<()> {
 }
 
 /// 把需求分支合进项目当前分支（保留历史，之后同一分支还能再合）。分支没有新提交时什么都不做。
-async fn merge(project: &Project, branch: &str, title: &str) -> Result<()> {
+pub(crate) async fn merge(project: &Project, branch: &str, title: &str) -> Result<()> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;
     let repo = &project.path;
@@ -394,7 +427,7 @@ async fn merge(project: &Project, branch: &str, title: &str) -> Result<()> {
 }
 
 /// 需求分支的工作区；还没开始时是项目目录本身。
-fn current_dir(data_root: &Path, project: &Project, id: &str) -> PathBuf {
+pub(crate) fn current_dir(data_root: &Path, project: &Project, id: &str) -> PathBuf {
     let worktree = WorkspaceManager::new(data_root).worktree_path(&project.path, id);
     if worktree.join(".git").exists() { worktree } else { project.path.clone() }
 }
@@ -420,7 +453,13 @@ fn summary(r: &Requirement) -> Summary {
     Summary { id: r.id.clone(), name: r.name.clone(), level: r.level.clone(), status: r.status.clone() }
 }
 
-fn task_item(t: Task) -> TaskItem {
+fn task_item(t: Task, phase: Option<&str>) -> TaskItem {
+    let phase = match (t.state, phase) {
+        (TaskState::InProgress, Some("test")) => "写测试",
+        (TaskState::InProgress, Some("implement")) => "实现",
+        _ => "",
+    };
+    let blocked = t.blocked.clone().unwrap_or_default();
     let state = match t.state {
         TaskState::Pending => "待开始",
         TaskState::InProgress => "进行中",
@@ -428,5 +467,5 @@ fn task_item(t: Task) -> TaskItem {
         TaskState::Blocked => "阻塞",
         TaskState::Cancelled => "取消",
     };
-    TaskItem { id: t.id, title: t.title, state: state.into(), cases: t.cases, depends: t.depends }
+    TaskItem { id: t.id, title: t.title, state: state.into(), cases: t.cases, depends: t.depends, phase: phase.into(), blocked }
 }

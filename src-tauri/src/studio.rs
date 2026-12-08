@@ -7,6 +7,8 @@ use crewforge_core::usage::{self, CallRec, UsageFilter, UsageOverview, UsagePage
 use crewforge_store::app::{AppData, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
+use crewforge_studio::prepare::{self, Preparation};
+use crewforge_studio::{implement, session::PREPARE};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use serde::Serialize;
@@ -113,6 +115,11 @@ enum Action {
     Advance,
     Approve,
     Revise(Role, String),
+    Implement,
+    Accept,
+    Unblock(Role, String),
+    Discuss(String),
+    Confirm,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -149,6 +156,11 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Advance => flow::advance(&mut app, &target, &id, &host, &host).await,
             Action::Approve => flow::approve(&mut app, &target, &id, &host, &host).await,
             Action::Revise(role, comment) => flow::revise(&mut app, &target, &id, role, &comment, &host, &host).await,
+            Action::Implement => implement::run(&mut app, &target, &id, &host, &host).await,
+            Action::Accept => implement::accept(&mut app, &target, &id, &host, &host).await,
+            Action::Unblock(role, comment) => implement::unblock(&mut app, &target, &id, role, &comment, &host, &host).await,
+            Action::Discuss(message) => prepare::discuss(&mut app, &target, &message, &host, &host).await,
+            Action::Confirm => prepare::confirm(&mut app, &target, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         if let Err(e) = result {
@@ -216,7 +228,7 @@ pub struct Attention {
     project_id: String,
     requirement: String,
     name: String,
-    /// approval | stopped
+    /// approval | review | stopped
     kind: &'static str,
 }
 
@@ -234,10 +246,14 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
         // 项目目录被移走等情况不该让整个界面打不开，打开该项目时会看到具体错误
         let Ok(list) = flow::list(app.root(), p) else { continue };
         for r in list {
-            if running.contains(&(p.id.clone(), r.id.clone())) || r.status == flow::READY {
+            if running.contains(&(p.id.clone(), r.id.clone())) || r.status == flow::READY || r.status == flow::DONE {
                 continue;
             }
-            let kind = if r.status == flow::APPROVAL { "approval" } else { "stopped" };
+            let kind = match r.status.as_str() {
+                flow::APPROVAL => "approval",
+                flow::MERGE_REVIEW => "review",
+                _ => "stopped",
+            };
             out.push(Attention { project_id: p.id.clone(), requirement: r.id, name: r.name, kind });
         }
     }
@@ -302,7 +318,11 @@ pub async fn studio_requirements(project_id: String) -> Result<Vec<Summary>> {
 #[tauri::command]
 pub async fn studio_requirement(studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<Detail> {
     let app = data()?;
-    let view = flow::view(&app, &project(&app, &project_id)?, &requirement).map_err(text)?;
+    let target = project(&app, &project_id)?;
+    let mut view = flow::view(&app, &target, &requirement).map_err(text)?;
+    if view.summary.status == flow::MERGE_REVIEW {
+        view.diff = implement::diff(&app, &target, &requirement).await.map_err(text)?;
+    }
     let key = (project_id, requirement);
     let shared = studio.0.lock().unwrap();
     Ok(Detail { view, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default() })
@@ -620,4 +640,56 @@ pub async fn studio_remove_domain(domain: String) -> Result<()> {
         s.sandbox_domains.retain(|d| *d != domain);
         Ok(())
     })
+}
+
+// ---- 实施与项目准备 ----
+
+#[tauri::command]
+pub async fn studio_implement(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Implement)
+}
+
+#[tauri::command]
+pub async fn studio_accept(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Accept)
+}
+
+#[tauri::command]
+pub async fn studio_unblock(
+    handle: AppHandle,
+    studio: State<'_, Studio>,
+    project_id: String,
+    requirement: String,
+    role: String,
+    comment: String,
+) -> Result<()> {
+    let role = Role::parse(&role).map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Unblock(role, comment))
+}
+
+#[derive(Serialize)]
+pub struct PreparationDetail {
+    state: Preparation,
+    running: bool,
+}
+
+#[tauri::command]
+pub async fn studio_preparation(studio: State<'_, Studio>, project_id: String) -> Result<PreparationDetail> {
+    let app = data()?;
+    let state = prepare::state(&app, &project(&app, &project_id)?).map_err(text)?;
+    let running = studio.0.lock().unwrap().running.contains(&(project_id, PREPARE.to_string()));
+    Ok(PreparationDetail { state, running })
+}
+
+#[tauri::command]
+pub async fn studio_discuss(handle: AppHandle, studio: State<'_, Studio>, project_id: String, message: String) -> Result<()> {
+    if message.trim().is_empty() {
+        return Err("请写下要说的话".into());
+    }
+    start(handle, studio.inner().clone(), project_id, PREPARE.to_string(), Action::Discuss(message))
+}
+
+#[tauri::command]
+pub async fn studio_confirm(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, PREPARE.to_string(), Action::Confirm)
 }

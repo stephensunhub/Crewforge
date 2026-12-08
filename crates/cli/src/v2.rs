@@ -7,7 +7,7 @@ use crewforge_core::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::{NewRequirement, Repo};
 use crewforge_studio::role::Role;
-use crewforge_studio::session::{self, Approver, Request};
+use crewforge_studio::session::{self, Approver, Mode, Request};
 use std::io::Write;
 use std::path::Path;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -87,7 +87,7 @@ pub async fn main(args: &[String]) -> Result<()> {
         ["run", project, target, role, instruction] => {
             let project = find_project(&app, project)?;
             let role = Role::parse(role)?;
-            let request = Request { project: &project, target, role, instruction, read_only: false, purpose: "manual" };
+            let request = Request { project: &project, target, role, instruction, mode: Mode::Normal, purpose: "manual" };
             let out = session::run(&mut app, &request, &Terminal, &print_event).await?;
             let _ = std::io::stdout().flush();
             println!("\n分支 {}，工作区 {}", out.branch, out.worktree.display());

@@ -37,6 +37,12 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             studio::studio_overview,
+            studio::studio_implement,
+            studio::studio_accept,
+            studio::studio_unblock,
+            studio::studio_preparation,
+            studio::studio_discuss,
+            studio::studio_confirm,
             studio::studio_models,
             studio::studio_set_role,
             studio::studio_set_engine_enabled,

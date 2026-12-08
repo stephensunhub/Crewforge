@@ -346,7 +346,7 @@ pub fn records_from_files(events: &[crewforge_store::app::Event], projects: &[cr
                 employee_id: role,
                 project: projects.iter().find(|p| p.id == project_id).map(|p| p.name.clone()).unwrap_or_default(),
                 project_id,
-                purpose_label: match purpose.as_str() { "design" => "设计", "review" => "复核", "cases" => "用例", "split" => "拆任务", "revise" => "按意见修改", _ => "手动执行" }.into(),
+                purpose_label: match purpose.as_str() { "design" => "设计", "review" => "复核", "cases" => "用例", "split" => "拆任务", "revise" => "按意见修改", "discuss" => "项目准备", "setup" => "搭测试框架", "test" => "写测试", "implement" => "实现", _ => "手动执行" }.into(),
                 purpose,
                 task_id: None,
                 meeting_id: None,

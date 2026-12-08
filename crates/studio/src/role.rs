@@ -83,13 +83,13 @@ impl Role {
     }
 }
 
-fn is_protected(path: &str) -> bool {
+pub(crate) fn is_protected(path: &str) -> bool {
     matches!(path, "knowledge-map.json" | "knowledge-baseline.json" | "quality-gates.json")
         || ["agent-playbook/", "scripts/", ".githooks/", ".github/", "rules/"].iter().any(|p| path.starts_with(p))
 }
 
 /// 和 agent-playbook 的 guard.py 认测试文件的方式大体一致（按目录和文件名）。
-fn is_test(path: &str) -> bool {
+pub(crate) fn is_test(path: &str) -> bool {
     if path.ends_with(".md") {
         return false;
     }

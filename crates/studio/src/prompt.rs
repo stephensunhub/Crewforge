@@ -27,9 +27,9 @@ fn section(text: &str, name: &str) -> Option<String> {
 }
 
 /// 新会话的第一条消息：项目背景、本次需求与任务、相关文档路径，最后是指示。
-pub fn first_message(workdir: &Path, requirement_file: &Path, task_line: Option<&str>, instruction: &str) -> String {
+pub fn first_message(workdir: &Path, requirement_file: Option<&Path>, task_line: Option<&str>, instruction: &str) -> String {
     let mut parts = Vec::new();
-    let relative = requirement_file.strip_prefix(workdir).unwrap_or(requirement_file).to_string_lossy().into_owned();
+    let relative = requirement_file.map(|f| f.strip_prefix(workdir).unwrap_or(f).to_string_lossy().into_owned()).unwrap_or_default();
     for (title, path) in [
         ("项目目标与边界", "docs/范围.md"),
         ("公司工程规范", "rules/公司规范.md"),

@@ -8,12 +8,12 @@ import { SettingsView } from "../SettingsView";
 import { useNavHistory } from "../useNav";
 import { UsageView } from "../UsageView";
 import { api } from "./api";
-import type { Approval, Company, Detail, Doc, Overview, Project, Summary } from "./types";
+import type { Approval, Company, Detail, Doc, Overview, PreparationDetail, Project, Summary } from "./types";
 
-const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施"];
-const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪" };
-type Tab = "需求" | "设计" | "复核意见" | "用例" | "任务" | "动态";
-const TABS: Tab[] = ["需求", "设计", "复核意见", "用例", "任务", "动态"];
+const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
+const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成" };
+type Tab = "需求" | "设计" | "复核意见" | "用例" | "任务" | "改动" | "动态";
+const TABS: Tab[] = ["需求", "设计", "复核意见", "用例", "任务", "改动", "动态"];
 
 type Dialog =
   | { kind: "company" }
@@ -37,6 +37,7 @@ export default function Studio() {
   const [requirements, setRequirements] = useState<Summary[]>([]);
   const [requirementId, setRequirementId] = useState("");
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [preparation, setPreparation] = useState<PreparationDetail | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
@@ -56,11 +57,13 @@ export default function Studio() {
         return;
       }
       const list = await api.requirements(projectId);
+      const prepared = await api.preparation(projectId);
       const id = list.some((r) => r.id === requirementId) ? requirementId : list[list.length - 1]?.id ?? "";
       const found = id ? await api.requirement(projectId, id) : null;
       // 读取期间换了项目或需求就丢掉这次结果
       if (selection.current.projectId !== projectId || selection.current.requirementId !== requirementId) return;
       setRequirements(list);
+      setPreparation(prepared);
       setRequirementId(id);
       setDetail(found);
     } catch (e) {
@@ -105,7 +108,7 @@ export default function Studio() {
   const openProject = (id: string) => {
     setPage("");
     try { localStorage.setItem("studio.project", id); } catch { /* 记不住就算了 */ }
-    setDetail(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
+    setDetail(null); setPreparation(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
   };
 
   const act = async (run: () => Promise<unknown>) => {
@@ -150,7 +153,7 @@ export default function Studio() {
             ))}
             {overview.attention.map((x) => (
               <div className="inbox-item" key={`${x.project_id}/${x.requirement}`}>
-                <div><span className="badge">{x.kind === "approval" ? "等你批准" : "停下了"}</span> {x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
+                <div><span className="badge">{x.kind === "approval" ? "等你批准" : x.kind === "review" ? "等你看改动" : "停下了"}</span> {x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
                 <div className="btns"><button className="btn primary" onClick={() => openRequirement(x.project_id, x.requirement)}>去看看</button></div>
               </div>
             ))}
@@ -208,6 +211,14 @@ export default function Studio() {
                 <div><h2>{project.name}</h2><div className="hint path-line">{project.path}</div></div>
                 <button className="btn primary" onClick={() => setDialog({ kind: "requirement", project })}>新需求</button>
               </div>
+              {preparation && (!preparation.state.documented || preparation.running) && (
+                <Prepare
+                  key={project.id}
+                  detail={preparation}
+                  onSend={(message) => act(() => api.discuss(project.id, message))}
+                  onConfirm={() => act(() => api.confirm(project.id))}
+                />
+              )}
               <div className="studio-spec">
                 <div className="studio-list">
                   {requirements.length === 0 && <div className="hint">还没有需求。用一句话提一个。</div>}
@@ -225,6 +236,9 @@ export default function Studio() {
                     onAdvance={() => act(() => api.advance(project.id, detail.view.summary.id))}
                     onApprove={() => act(() => api.approve(project.id, detail.view.summary.id))}
                     onRevise={(role, comment) => act(() => api.revise(project.id, detail.view.summary.id, role, comment))}
+                    onImplement={() => act(() => api.implement(project.id, detail.view.summary.id))}
+                    onAccept={() => act(() => api.accept(project.id, detail.view.summary.id))}
+                    onUnblock={(role, comment) => act(() => api.unblock(project.id, detail.view.summary.id, role, comment))}
                   />
                 )}
               </div>
@@ -259,7 +273,39 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
   );
 }
 
-function Spec({ detail, onAdvance, onApprove, onRevise }: {
+function Prepare({ detail, onSend, onConfirm }: { detail: PreparationDetail; onSend: (message: string) => Promise<void> | void; onConfirm: () => void }) {
+  const [message, setMessage] = useState("");
+  const [open, setOpen] = useState(detail.state.messages.length > 0);
+  const answered = detail.state.messages.some((m) => m.from === "架构师");
+  return (
+    <div className="studio-prepare">
+      <div className="studio-actions">
+        <b>项目准备</b>
+        <span className="hint">还没有技术地图。可以先和架构师定下技术栈和架构；仓库 docs/ 里已经有设计文档、或想直接提需求时可以跳过。</span>
+        <button className="btn" style={{ marginLeft: "auto" }} onClick={() => setOpen((v) => !v)}>{open ? "收起" : "和架构师讨论"}</button>
+      </div>
+      {open && <>
+        {detail.state.messages.map((m, i) => (
+          <div key={i} className={`studio-message ${m.from === "人" ? "me" : ""}`}>
+            <div className="hint">{m.from === "人" ? "你" : m.from}</div>
+            <div className="md"><Md text={m.text} compact /></div>
+          </div>
+        ))}
+        {detail.running && <span className="status run">架构师正在回复…</span>}
+        <div className="row">
+          <textarea value={message} onChange={(e) => setMessage(e.target.value)} placeholder={answered ? "回答它的问题，或提出修改" : "说说想做什么、有什么技术偏好"} />
+          <button className="btn primary" disabled={detail.running || !message.trim()} onClick={async () => { await onSend(message); setMessage(""); }}>发给架构师</button>
+          <button className="btn" disabled={detail.running || !answered} onClick={onConfirm}>确认，写进文档</button>
+        </div>
+      </>}
+    </div>
+  );
+}
+
+function Spec({ detail, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock }: {
+  onImplement: () => void;
+  onAccept: () => void;
+  onUnblock: (role: string, comment: string) => Promise<void> | void;
   detail: Detail;
   onAdvance: () => void;
   onApprove: () => void;
@@ -267,9 +313,11 @@ function Spec({ detail, onAdvance, onApprove, onRevise }: {
 }) {
   const { view, running, activity } = detail;
   const status = view.summary.status;
-  const step = STEPS.indexOf(status);
+  const step = STEPS.indexOf(status === "待审" ? "实施中" : status);
+  const blocked = view.tasks.find((t) => t.state === "阻塞");
   const [tab, setTab] = useState<Tab>("需求");
   const [role, setRole] = useState("架构师");
+  const [handler, setHandler] = useState("开发");
   const [comment, setComment] = useState("");
   const beforeApproval = step >= 0 && step <= STEPS.indexOf("待批准");
 
@@ -285,7 +333,7 @@ function Spec({ detail, onAdvance, onApprove, onRevise }: {
     <div className="studio-detail">
       <div className="studio-steps">
         {STEPS.map((s, i) => (
-          <span key={s} className={`studio-step ${i < step || status === "待实施" ? "done" : i === step ? "now" : ""}`}>{STEP_LABEL[s]}</span>
+          <span key={s} className={`studio-step ${i < step || status === "完成" ? "done" : i === step ? "now" : ""}`}>{STEP_LABEL[status === "待审" && s === "实施中" ? "待审" : s]}</span>
         ))}
       </div>
       {view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
@@ -295,7 +343,12 @@ function Spec({ detail, onAdvance, onApprove, onRevise }: {
             <button className="btn primary" onClick={onApprove}>批准设计和用例</button>
             <span className="hint">批准后设计和用例合进主分支，然后拆任务。先看一下“复核意见”。</span>
           </>
-          : status === "待实施" ? <span className="hint">任务清单已合进主分支。实现和测试是下一步功能，这里还不能执行。</span>
+          : status === "待实施" ? <><button className="btn primary" onClick={onImplement}>开始实施</button><span className="hint">按依赖顺序逐个任务：写测试 → 实现 → 检查通过后合并。会消耗模型额度。</span></>
+          : status === "待审" ? <><button className="btn primary" onClick={onAccept}>看过了，合并并继续</button><span className="hint">改动在“改动”页。检查配置有变化或需求是高风险，所以要你看一眼。</span></>
+          : status === "实施中" ? (blocked
+            ? <span className="hint">任务 {blocked.id} 阻塞了，在下面决定让谁处理。</span>
+            : <><button className="btn primary" onClick={onImplement}>继续实施</button><span className="hint">从当前任务接着做</span></>)
+          : status === "完成" ? <span className="hint">全部任务已实现并合进主分支。</span>
           : <><button className="btn primary" onClick={onAdvance}>继续</button><span className="hint">从当前这一步接着执行</span></>}
         <span className="hint" style={{ marginLeft: "auto" }}>分支 {view.branch}</span>
       </div>
@@ -309,12 +362,27 @@ function Spec({ detail, onAdvance, onApprove, onRevise }: {
         {tab === "用例" && docs(view.cases, "还没有用例。")}
         {tab === "任务" && (view.tasks.length === 0 ? <div className="hint">批准之后由架构师拆任务。</div> : view.tasks.map((t) => (
           <div key={t.id} className="studio-task">
-            <span className="badge">{t.state}</span> <b>{t.id}</b> {t.title}
+            <span className="badge">{t.phase || t.state}</span> <b>{t.id}</b> {t.title}
+            {t.blocked && <div className="note bad">{t.blocked}</div>}
             <div className="hint">{t.cases.length > 0 && `用例 ${t.cases.join("、")}`}{t.depends.length > 0 && ` · 依赖 ${t.depends.join("、")}`}</div>
           </div>
         )))}
+        {tab === "改动" && (view.diff ? <>
+          {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
+          <pre className="diff">{view.diff.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>
+        </> : <div className="hint">只有需要你看过才能合并时，这里才有内容。</div>)}
         {tab === "动态" && (activity.length === 0 ? <div className="hint">本次打开应用后还没有执行记录。</div> : activity.map((line, i) => <div key={i} className="mono studio-line">{line}</div>))}
       </div>
+      {status === "实施中" && blocked && !running && (
+        <div className="studio-revise">
+          <select value={handler} onChange={(e) => setHandler(e.target.value)} aria-label="让谁处理阻塞">
+            <option>开发</option>
+            <option>测试</option>
+          </select>
+          <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="你的决定和意见" />
+          <button className="btn primary" disabled={!comment.trim()} onClick={async () => { await onUnblock(handler, comment); setComment(""); }}>交给它处理</button>
+        </div>
+      )}
       {beforeApproval && !running && (
         <div className="studio-revise">
           <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="让谁修改">

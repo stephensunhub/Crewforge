@@ -1,0 +1,257 @@
+//! 第 4 步的完成标准：测试没失败被退回、开发改测试被拦、正常合并。假 CLI；git、python、项目检查用真的。
+
+use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
+use crewforge_store::app::{AppData, Project};
+use crewforge_store::repo::{NewRequirement, NewTask, Repo, TaskState};
+use crewforge_studio::flow::{self, Observer};
+use crewforge_studio::role::Role;
+use crewforge_studio::session::Approver;
+use crewforge_studio::{implement, prepare};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+struct Deny;
+impl Approver for Deny {
+    async fn ask(&self, _: Role, _: &ApprovalRequest, _: &str) -> Decision {
+        Decision::Deny("不允许".into())
+    }
+}
+struct Quiet;
+impl Observer for Quiet {
+    fn event(&self, _: Role, _: &AgentEvent) {}
+    fn changed(&self) {}
+}
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    app: AppData,
+    project: Project,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(["-c", "core.quotepath=false"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn write(dir: &Path, path: &str, content: &str) {
+    let path = dir.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+const TEST: &str = "\
+\"\"\"C-退款-001\"\"\"
+import os, sys, unittest
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+class T(unittest.TestCase):
+    def test_refund(self):
+        from src.a import f
+        self.assertEqual(f(), 1)
+";
+const PASSING_TEST: &str = "\"\"\"C-退款-001\"\"\"\nimport unittest\n\n\nclass T(unittest.TestCase):\n    def test_nothing(self):\n        pass\n";
+const SMOKE: &str = "import unittest\n\n\nclass Smoke(unittest.TestCase):\n    def test_ok(self):\n        pass\n";
+const COMMAND: &str = "python3 -B -m unittest discover -s tests";
+
+const WRITE_TEST: &str = "mkdir -p tests; cp \"$T/test.py\" tests/test_a.py";
+const IMPLEMENT: &str = "mkdir -p src; printf 'def f():\\n    return 1\\n' > src/a.py";
+
+/// 接好单元测试门禁、检查脚本和对应关系。
+fn wire(dir: &Path) {
+    let gates = std::fs::read_to_string(dir.join("quality-gates.json")).unwrap().replace(
+        r#""unit": { "status": "待定", "due": "第一段业务逻辑完成时" }"#,
+        &format!(r#""unit": {{ "status": "已接入", "command": "{COMMAND}", "entry": "scripts/check", "count_pattern": "Ran (\\d+) tests?", "injection": "测试夹具" }}"#),
+    );
+    write(dir, "quality-gates.json", &gates);
+    let check = std::fs::read_to_string(dir.join("scripts/check")).unwrap() + COMMAND + "\n";
+    write(dir, "scripts/check", &check);
+    let map = std::fs::read_to_string(dir.join("knowledge-map.json")).unwrap().replacen(
+        "\"map\": [",
+        "\"map\": [\n    { \"name\": \"代码\", \"code\": [\"src/*\", \"tests/*\"], \"docs\": [], \"reason\": \"测试夹具\" },",
+        1,
+    );
+    write(dir, "knowledge-map.json", &map);
+    write(dir, "tests/test_smoke.py", SMOKE);
+}
+
+/// 一个批准过、拆好一个任务的需求。
+async fn fixture(level: &str, wired: bool) -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = AppData::open(tmp.path().join("data")).unwrap();
+    let company = app.create_company("公司", "").unwrap();
+    let project = app.create_project(&company.id, "商店", "算退款", &tmp.path().join("shop")).unwrap();
+    let dir = &project.path;
+    if wired {
+        wire(dir);
+    }
+    let repo = Repo::open(dir).unwrap();
+    repo.create_requirement(&NewRequirement { name: "退款".into(), level: level.into(), ..Default::default() }).unwrap();
+    write(dir, "docs/用例/退款.md", "# 退款\n\n## C-退款-001 可退款\n类型：集成　验证：自动　需求：001\n\n应当允许。\n");
+    repo.create_tasks("001", &[NewTask { title: "实现".into(), cases: vec!["C-退款-001".into()], depends: vec![] }]).unwrap();
+    repo.set_requirement_status("001", flow::READY).unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "批准过的需求"]);
+    write(tmp.path(), "test.py", TEST);
+    write(tmp.path(), "passing.py", PASSING_TEST);
+    Fixture { tmp, app, project }
+}
+
+impl Fixture {
+    fn fake(&self, tester: &str, developer: &str, reply: &str) {
+        let t = self.tmp.path().display();
+        let script = format!(
+            "#!/bin/sh\nT='{t}'\nread -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
+             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *我确认*) mkdir -p docs; echo '# 技术地图' > docs/技术地图.md ;; esac ;;\nesac\n\
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{reply}\",\"usage\":{{}}}}'\n"
+        );
+        let path = self.tmp.path().join("fake");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), path.display())).collect();
+        std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    async fn run(&mut self) -> anyhow::Result<()> {
+        implement::run(&mut self.app, &self.project, "001", &Deny, &Quiet).await
+    }
+
+    fn view(&self) -> flow::View {
+        flow::view(&self.app, &self.project, "001").unwrap()
+    }
+
+    fn main_has(&self, path: &str) -> bool {
+        self.project.path.join(path).is_file()
+    }
+
+    fn runs(&self, role: &str) -> usize {
+        self.app.events().unwrap().events.iter().filter(|e| e.kind == "run_started" && e.data["role"] == role).count()
+    }
+}
+
+#[tokio::test]
+async fn normal_task_is_tested_implemented_and_merged() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    let view = f.view();
+    assert_eq!((view.summary.status.as_str(), view.error.as_str()), ("完成", ""));
+    assert_eq!(view.tasks[0].state, "完成");
+    assert!(f.main_has("src/a.py") && f.main_has("tests/test_a.py"));
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+    assert_eq!(Repo::open(&f.project.path).unwrap().tasks("001").unwrap()[0].state, TaskState::Done);
+    assert_eq!((f.runs("tester"), f.runs("developer")), (1, 1));
+}
+
+#[tokio::test]
+async fn a_test_that_does_not_fail_is_sent_back_then_blocked() {
+    let mut f = fixture("M", true).await;
+    f.fake("mkdir -p tests; cp \"$T/passing.py\" tests/test_a.py", IMPLEMENT, "完成");
+    let error = f.run().await.unwrap_err().to_string();
+    assert!(error.contains("测试现在就通过了"), "{error}");
+    assert_eq!((f.runs("tester"), f.runs("developer")), (3, 0), "退回重写，开发没开始");
+    let view = f.view();
+    assert_eq!(view.tasks[0].state, "阻塞");
+    assert!(!f.main_has("tests/test_a.py"), "没有合并");
+
+    // 缺用例编号同样退回
+    let mut f = fixture("M", true).await;
+    f.fake("mkdir -p tests; sed 's/C-退款-001/无编号/' \"$T/test.py\" > tests/test_a.py", IMPLEMENT, "完成");
+    assert!(f.run().await.unwrap_err().to_string().contains("找不到编号：C-退款-001"));
+}
+
+#[tokio::test]
+async fn developer_editing_tests_is_blocked_and_reverted() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, &format!("{IMPLEMENT}; cp \"$T/passing.py\" tests/test_a.py"), "完成");
+    let error = f.run().await.unwrap_err().to_string();
+    assert!(error.contains("不能改的文件") && error.contains("tests/test_a.py"), "{error}");
+    assert_eq!(f.runs("developer"), 3);
+    assert!(!f.main_has("src/a.py"), "没有合并");
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    assert_eq!(std::fs::read_to_string(worktree.join("tests/test_a.py")).unwrap(), TEST, "测试被还原");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "", "阻塞时改动已存成提交");
+
+    // 人决定让开发重做
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    implement::unblock(&mut f.app, &f.project, "001", Role::Developer, "别动测试", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "完成");
+    assert_eq!(f.runs("tester"), 1, "测试不用重写");
+}
+
+#[tokio::test]
+async fn developer_disputing_the_test_stops_for_a_human_decision() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "测试有误：期望值应当是 2");
+    let error = f.run().await.unwrap_err().to_string();
+    assert!(error.contains("开发认为测试有误") && error.contains("应当是 2"), "{error}");
+    assert!(!f.main_has("src/a.py"));
+
+    f.fake(WRITE_TEST, "true", "完成");
+    implement::unblock(&mut f.app, &f.project, "001", Role::Tester, "核对期望值", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+    assert_eq!(f.runs("tester"), 2);
+}
+
+#[tokio::test]
+async fn failing_implementation_is_retried_then_blocked() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, "mkdir -p src; printf 'def f():\\n    return 0\\n' > src/a.py", "完成");
+    let error = f.run().await.unwrap_err().to_string();
+    assert!(error.contains("实现了 3 次仍没通过"), "{error}");
+    assert_eq!(f.runs("developer"), 3);
+    assert!(!f.main_has("src/a.py"));
+}
+
+#[tokio::test]
+async fn high_risk_waits_for_a_human_before_merging() {
+    let mut f = fixture("高风险", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审");
+    assert!(!f.main_has("src/a.py"));
+    assert!(implement::diff(&f.app, &f.project, "001").await.unwrap().contains("+def f():"));
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    // 高风险的需求，每个任务之后都要看；唯一的任务看过就收尾
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+    assert!(f.main_has("src/a.py"));
+}
+
+#[tokio::test]
+async fn missing_test_setup_is_done_first_and_reviewed() {
+    let mut f = fixture("M", false).await;
+    // 开发搭框架时用事先接好的一份
+    let wired = f.tmp.path().join("wired");
+    for path in ["quality-gates.json", "knowledge-map.json", "scripts/check"] {
+        write(&wired, path, &std::fs::read_to_string(f.project.path.join(path)).unwrap());
+    }
+    wire(&wired);
+    let setup = "cp \"$T/wired/quality-gates.json\" \"$T/wired/knowledge-map.json\" .; cp \"$T/wired/scripts/check\" scripts/check; mkdir -p tests; cp \"$T/wired/tests/test_smoke.py\" tests/";
+    f.fake(WRITE_TEST, &format!("case \"$line\" in *还没有单元测试命令*) {setup} ;; *) {IMPLEMENT} ;; esac"), "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    assert!(!f.main_has("tests/test_smoke.py"), "配置改动等人看");
+    assert_eq!(f.runs("tester"), 0);
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+    assert!(f.main_has("tests/test_smoke.py") && f.main_has("src/a.py"));
+}
+
+#[tokio::test]
+async fn discussion_changes_nothing_until_confirmed() {
+    let mut f = fixture("M", true).await;
+    f.fake("true", "true", "建议用 Python");
+    assert!(!prepare::state(&f.app, &f.project).unwrap().documented);
+    assert!(prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.is_err(), "还没讨论过");
+    prepare::discuss(&mut f.app, &f.project, "做个命令行小工具", &Deny, &Quiet).await.unwrap();
+    prepare::discuss(&mut f.app, &f.project, "不要第三方依赖", &Deny, &Quiet).await.unwrap();
+    let state = prepare::state(&f.app, &f.project).unwrap();
+    let from: Vec<&str> = state.messages.iter().map(|m| m.from.as_str()).collect();
+    assert_eq!(from, ["人", "架构师", "人", "架构师"]);
+    assert!(!state.documented);
+    prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.unwrap();
+    assert!(prepare::state(&f.app, &f.project).unwrap().documented);
+    assert!(f.main_has("docs/技术地图.md"));
+}

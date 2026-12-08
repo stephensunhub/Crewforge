@@ -80,14 +80,42 @@ pub trait Approver {
     fn ask(&self, role: Role, request: &ApprovalRequest, reason: &str) -> impl Future<Output = Decision> + Send;
 }
 
+/// 这次执行能改什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// 按角色
+    Normal,
+    /// 只看不改（复核、讨论）：写操作直接拒绝，任何改动都不提交
+    ReadOnly,
+    /// 搭测试框架：开发这一次可以新增测试文件
+    Setup,
+    /// 写测试：测试角色可以加让它能编译的空实现，这些改动单独列出
+    Stubs,
+}
+
+impl Mode {
+    fn access(self, role: Role, path: &str) -> Access {
+        let usual = role.access(path);
+        let cases_or_bugs = path.starts_with("docs/用例/") || path.starts_with("docs/bug/");
+        match self {
+            Mode::ReadOnly => Access::Forbidden,
+            Mode::Setup if usual == Access::Forbidden && !cases_or_bugs => Access::Allowed,
+            Mode::Stubs if usual == Access::Forbidden && !path.ends_with(".md") => Access::NeedsReview,
+            _ => usual,
+        }
+    }
+}
+
+/// 项目准备阶段的执行对象：不属于任何需求。
+pub const PREPARE: &str = "prepare";
+
 pub struct Request<'a> {
     pub project: &'a Project,
-    /// 需求编号（001）或任务编号（001-2）
+    /// 需求编号（001）、任务编号（001-2），或 [`PREPARE`]
     pub target: &'a str,
     pub role: Role,
     pub instruction: &'a str,
-    /// 只看不改（复核）：写操作直接拒绝，任何改动都不提交
-    pub read_only: bool,
+    pub mode: Mode,
     /// 用途：design | review | cases | split | revise | manual，用于用量归类
     pub purpose: &'a str,
 }
@@ -113,9 +141,10 @@ pub async fn run<A: Approver>(
     approver: &A,
     on_event: &(dyn Fn(&AgentEvent) + Sync),
 ) -> Result<Outcome> {
-    let Request { project, target, role, instruction, read_only, purpose } = *request;
+    let Request { project, target, role, instruction, mode, purpose } = *request;
+    let read_only = mode == Mode::ReadOnly;
     let requirement = target.split('-').next().unwrap_or(target);
-    if requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit()) {
+    if target != PREPARE && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
     let mut config = role::load_config(app.root(), role)?;
@@ -128,9 +157,11 @@ pub async fn run<A: Approver>(
     let (worktree, branch) = prepare_worktree(app.root(), &project.path, requirement).await?;
 
     let repo = Repo::open(&worktree)?;
-    let found = repo
-        .requirement(requirement)
-        .with_context(|| format!("分支 {branch} 里没有需求 {requirement}。需求文件要先提交到项目仓库"))?;
+    let found = if target == PREPARE {
+        None
+    } else {
+        Some(repo.requirement(requirement).with_context(|| format!("分支 {branch} 里没有需求 {requirement}。需求文件要先提交到项目仓库"))?)
+    };
     let task_line = if target == requirement {
         None
     } else {
@@ -153,7 +184,7 @@ pub async fn run<A: Approver>(
     let message = if resumed {
         instruction.to_string()
     } else {
-        prompt::first_message(&worktree, &found.path, task_line.as_deref(), instruction)
+        prompt::first_message(&worktree, found.as_ref().map(|r| r.path.as_path()), task_line.as_deref(), instruction)
     };
     let system = prompt::system(role, &worktree);
     let record = json!({
@@ -173,8 +204,8 @@ pub async fn run<A: Approver>(
     };
 
     let changed = changed_files(&worktree, &base).await?;
-    let pick = |want: Access| changed.iter().filter(|p| role.access(p) == want).cloned().collect::<Vec<_>>();
-    let (forbidden, review) = if read_only { (changed.clone(), Vec::new()) } else { (pick(Access::Forbidden), pick(Access::NeedsReview)) };
+    let pick = |want: Access| changed.iter().filter(|p| mode.access(role, p) == want).cloned().collect::<Vec<_>>();
+    let (forbidden, review) = (pick(Access::Forbidden), pick(Access::NeedsReview));
     let mut commit = None;
     if !forbidden.is_empty() {
         // 会话自己提交过的话退回到改动状态，文件内容保留
@@ -309,7 +340,7 @@ async fn execute<A: Approver>(
 pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement: &str) -> Result<(PathBuf, String)> {
     let manager = WorkspaceManager::new(data_root);
     let worktree = manager.worktree_path(repo, requirement);
-    let branch = format!("req/{requirement}");
+    let branch = if requirement == PREPARE { PREPARE.to_string() } else { format!("req/{requirement}") };
     if worktree.join(".git").exists() {
         let current = git(&worktree, &["branch", "--show-current"]).await?;
         if current != branch {

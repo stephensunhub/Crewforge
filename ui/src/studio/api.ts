@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Company, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary } from "./types";
+import type { Company, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -17,6 +17,13 @@ export const api = {
   approve: (projectId: string, requirement: string) => invoke<void>("studio_approve", { projectId, requirement }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),
+  implement: (projectId: string, requirement: string) => invoke<void>("studio_implement", { projectId, requirement }),
+  accept: (projectId: string, requirement: string) => invoke<void>("studio_accept", { projectId, requirement }),
+  unblock: (projectId: string, requirement: string, role: string, comment: string) =>
+    invoke<void>("studio_unblock", { projectId, requirement, role, comment }),
+  preparation: (projectId: string) => invoke<PreparationDetail>("studio_preparation", { projectId }),
+  discuss: (projectId: string, message: string) => invoke<void>("studio_discuss", { projectId, message }),
+  confirm: (projectId: string) => invoke<void>("studio_confirm", { projectId }),
   respondApproval: (id: string, allow: boolean) => invoke<void>("studio_respond_approval", { id, allow }),
   models: () => invoke<ModelsPage>("studio_models"),
   setRole: (role: string, engine: string, model: string) => invoke<void>("studio_set_role", { role, engine, model }),

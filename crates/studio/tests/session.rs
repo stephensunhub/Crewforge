@@ -4,7 +4,7 @@ use crewforge_engine::provider::claude::{ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::{NewRequirement, NewTask, Repo};
 use crewforge_studio::role::Role;
-use crewforge_studio::session::{self, Approver, Outcome, Request};
+use crewforge_studio::session::{self, Approver, Mode, Outcome, Request};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -67,7 +67,7 @@ impl Fixture {
     }
 
     async fn run(&mut self, target: &str, role: Role, instruction: &str, approver: &Deny) -> anyhow::Result<Outcome> {
-        let request = Request { project: &self.project, target, role, instruction, read_only: false, purpose: "manual" };
+        let request = Request { project: &self.project, target, role, instruction, mode: Mode::Normal, purpose: "manual" };
         session::run(&mut self.app, &request, approver, &|_| {}).await
     }
 
