@@ -336,7 +336,9 @@ async fn check_red(work: &Work<'_>, task: &Task, may_pass: bool) -> Result<Optio
 async fn missing_cases(work: &Work<'_>, task: &Task) -> Result<Vec<String>> {
     let manual: Vec<String> = work.repo()?.cases()?.into_iter().filter(|c| c.verify == Verify::Manual).map(|c| c.id).collect();
     let files = git(&work.worktree, &["ls-files"]).await?;
-    let tests: String = files.lines().filter(|f| role::is_test(f)).filter_map(|f| std::fs::read_to_string(work.worktree.join(f)).ok()).collect();
+    // 框架副本的自测里也有示例用例编号，不能算项目的测试
+    let own = |f: &&str| role::is_test(f) && !f.starts_with("agent-playbook/");
+    let tests: String = files.lines().filter(own).filter_map(|f| std::fs::read_to_string(work.worktree.join(f)).ok()).collect();
     Ok(task
         .cases
         .iter()

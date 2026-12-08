@@ -80,7 +80,7 @@ fn company_and_project_live_in_plain_files() {
 
     for path in [
         "AGENTS.md", "CLAUDE.md", "docs/范围.md", "docs/接入记录.md", "agent-playbook/core.md",
-        "agent-playbook/scripts/check_knowledge.py", "scripts/check", "scripts/check_links.py", "rules/公司规范.md",
+        "agent-playbook/scripts/check_knowledge.py", "scripts/check", "agent-playbook/scripts/check_links.py", "agent-playbook/playbooks/spec.md", "rules/公司规范.md",
     ] {
         assert!(f.project.join(path).is_file(), "缺少 {path}");
     }
@@ -154,8 +154,8 @@ fn changing_mapped_code_without_docs_fails_alignment() {
     write(root, "src/pay.py", "LIMIT_DAYS = 7\n");
     write(root, "docs/技术设计/支付.md", "# 支付\n\n超过 7 天不可退款。\n");
     let map = std::fs::read_to_string(root.join("knowledge-map.json")).unwrap().replacen(
-        "\"map\": [",
-        "\"map\": [\n    { \"name\": \"支付\", \"code\": [\"src/*\"], \"docs\": [\"docs/技术设计/支付.md\"] },",
+        "\"map\": []",
+        "\"map\": [\n    { \"name\": \"支付\", \"code\": [\"src/*\"], \"docs\": [\"docs/技术设计/支付.md\"] }]",
         1,
     );
     write(root, "knowledge-map.json", &map);
@@ -182,8 +182,8 @@ fn design_committed_before_code_needs_no_waiver() {
     let f = new_project("");
     let root = &f.project;
     let map = std::fs::read_to_string(root.join("knowledge-map.json")).unwrap().replacen(
-        "\"map\": [",
-        "\"map\": [\n    { \"name\": \"支付\", \"code\": [\"src/*\"], \"docs\": [\"docs/技术设计/支付.md\"] },",
+        "\"map\": []",
+        "\"map\": [\n    { \"name\": \"支付\", \"code\": [\"src/*\"], \"docs\": [\"docs/技术设计/支付.md\"] }]",
         1,
     );
     write(root, "knowledge-map.json", &map);
@@ -237,7 +237,7 @@ fn written_documents_pass_link_check_and_broken_links_fail() {
     write(root, "docs/业务地图.md", "# 业务地图\n\n## 功能\n\n- 订单\n  - 退款 → [用例](用例/退款.md)\n\n`[示例](不存在.md)`\n");
     ok(root, "scripts/check", &[]);
 
-    let links = ["scripts/check_links.py"];
+    let links = ["agent-playbook/scripts/check_links.py"];
     write(root, "docs/业务地图.md", "# 业务地图\n\n- 退款 → [用例](用例/没有.md)\n");
     fails(root, "python3", &links, "链接指向不存在的文件");
     write(root, "docs/业务地图.md", "# 业务地图\n\n- 退款 C-退款-009 的规则\n");

@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
-"""单元测试门禁还是“待定”时，仓库里一旦有代码就失败。没有代码的新项目通过。
+"""单元测试门禁还是“待定”时，仓库里一旦有代码就失败。还没有代码的新项目通过。只用标准库，需要 git。
 
-代码的识别方式沿用 agent-playbook 的 check_knowledge.py（扩展名和 ignore_code）。
+给从空仓库起步的项目用：入口脚本不必默认失败，也不会在有了代码后空跑通过。
+代码的识别方式沿用 check_knowledge.py（扩展名、extra_code_extensions、ignore_code），不算 agent-playbook/ 里的文件。
 退出码：0 通过；1 失败；2 配置无法读取。
 """
 import os
 import sys
 
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "agent-playbook", "scripts"))
 from check_knowledge import git, is_code, load  # noqa: E402
-
-OWN = {"scripts/check_links.py", "scripts/check_unit_gate.py"}
 
 
 def main():
@@ -22,7 +19,8 @@ def main():
         return 0
     config = load("knowledge-map.json", {})
     files = set(git("ls-files")) | set(git("ls-files", "--others", "--exclude-standard"))
-    code = sorted(f for f in files - OWN if os.path.isfile(f) and is_code(f, config))
+    code = sorted(f for f in files
+                  if not f.startswith("agent-playbook/") and os.path.isfile(f) and is_code(f, config))
     if not code:
         print("单元测试门禁待定：仓库里还没有代码。")
         return 0

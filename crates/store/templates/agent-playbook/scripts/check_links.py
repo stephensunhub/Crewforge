@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""检查文档之间的链接。只用标准库。
+"""检查 spec 结构项目里文档之间的链接（见 playbooks/spec.md）。只用标准库，需要 git。
 
 失败：
   - 用例编号重复定义，或标题下一行不是“类型：集成|单元　验证：自动|人工”
@@ -7,13 +7,16 @@
   - bug 文件头没有写“用例：”
   - 任务文件没有同编号的需求文件
   - Markdown 里的相对链接指向不存在的文件
-  - 业务地图缺“## 功能”一节，或技术地图缺“模块 | 负责 | 不负责 | 允许依赖”表（有这两个文件时）
+  - 业务地图缺“## 功能”一节，或技术地图缺“模块 | 负责 | 不负责 | 允许依赖”表（有这两个文件且有内容时）
 代码块和行内代码里的内容不检查。退出码：0 通过；1 有问题。
 """
 import os
 import re
 import sys
 import urllib.parse
+
+sys.dont_write_bytecode = True
+from check_knowledge import git  # noqa: E402
 
 CASE_ID = re.compile(r"(?<![A-Za-z0-9])C-\w[\w-]*?-\d{3,}(?!\d)")
 CASE_HEADING = re.compile(r"^##\s+(C-\w[\w-]*?-\d{3,})(?!\d)")
@@ -48,7 +51,7 @@ def prose(path):
 
 
 def main():
-    os.chdir(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    os.chdir(git("rev-parse", "--show-toplevel")[0])
     files = markdown_files()
     errors, defined = [], {}
     for path in files:

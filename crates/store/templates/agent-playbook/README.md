@@ -13,6 +13,7 @@
 | `core.md` | agent | 每个会话常驻（相当于 system prompt） |
 | `playbooks/onboard.md` | agent 和人 | 项目第一次接入时 |
 | `playbooks/standards.md` | agent 和人 | 接入、体检时；新建文档或测试时读对应章节 |
+| `playbooks/spec.md` | agent 和人 | 可选结构（试用）：接入时选了它才读 |
 | `playbooks/alignment.md` | agent 和人 | 配置对齐检查、写豁免、做对齐审查时 |
 | `playbooks/maintain.md` | agent | 要写入或修改知识、规则、脚本时；定期巡检时 |
 | `playbooks/evolve.md` | 人和 agent | 复盘框架、换模型、换工具时 |
@@ -20,6 +21,8 @@
 | `scripts/check_knowledge.py` | 机器 | 知识检查和文档对齐：本地、提交时、CI |
 | `scripts/guard.py` | 机器 | 规则守卫：本地、提交时、CI |
 | `scripts/check_gates.py` | 机器 | 核对五类门禁的接入和执行 |
+| `scripts/check_links.py` | 机器 | spec 结构的用例编号和链接检查 |
+| `scripts/check_unit_gate.py` | 机器 | 空仓库起步时：有代码而单测未接入就失败 |
 
 ## 怎么用
 

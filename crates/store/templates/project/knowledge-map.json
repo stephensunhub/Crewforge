@@ -1,12 +1,5 @@
 {
-  "map": [
-    {
-      "name": "检查脚本",
-      "code": ["scripts/check_links.py", "scripts/check_unit_gate.py"],
-      "docs": [],
-      "reason": "脚本开头的说明就是文档"
-    }
-  ],
+  "map": [],
   "ignore_code": [],
   "extra_code_extensions": [],
   "ignore": ["docs/决策记录/*"],

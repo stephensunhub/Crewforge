@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// 内置副本的版本，要和 templates/agent-playbook/CHANGELOG.md 最新一节一致。
-pub const PLAYBOOK_VERSION: &str = "0.9";
+pub const PLAYBOOK_VERSION: &str = "0.11";
 
 macro_rules! playbook {
     ($($path:literal),* $(,)?) => {
@@ -25,11 +25,15 @@ const PLAYBOOK: &[(&str, &str)] = playbook![
     "playbooks/alignment.md",
     "playbooks/maintain.md",
     "playbooks/evolve.md",
+    "playbooks/spec.md",
     "scripts/check_knowledge.py",
     "scripts/guard.py",
     "scripts/check_gates.py",
+    "scripts/check_links.py",
+    "scripts/check_unit_gate.py",
     "scripts/test_check_knowledge.py",
     "scripts/test_quality_gates.py",
+    "scripts/test_spec_checks.py",
 ];
 
 macro_rules! template {
@@ -54,8 +58,6 @@ const EXECUTABLES: &[(&str, &str)] = &[
     template!("scripts/check", "check"),
     template!("scripts/verify", "verify"),
     template!("scripts/e2e", "e2e"),
-    template!("scripts/check_links.py", "check_links.py"),
-    template!("scripts/check_unit_gate.py", "check_unit_gate.py"),
     template!(".githooks/commit-msg", "commit-msg"),
 ];
 

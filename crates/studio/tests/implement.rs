@@ -69,8 +69,8 @@ fn wire(dir: &Path) {
     let check = std::fs::read_to_string(dir.join("scripts/check")).unwrap() + COMMAND + "\n";
     write(dir, "scripts/check", &check);
     let map = std::fs::read_to_string(dir.join("knowledge-map.json")).unwrap().replacen(
-        "\"map\": [",
-        "\"map\": [\n    { \"name\": \"代码\", \"code\": [\"src/*\", \"tests/*\"], \"docs\": [], \"reason\": \"测试夹具\" },",
+        "\"map\": []",
+        "\"map\": [\n    { \"name\": \"代码\", \"code\": [\"src/*\", \"tests/*\"], \"docs\": [], \"reason\": \"测试夹具\" }]",
         1,
     );
     write(dir, "knowledge-map.json", &map);
