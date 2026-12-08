@@ -20,7 +20,7 @@ export interface View {
   diff: string;
   waivers: string[];
 }
-export interface Detail { view: View; running: boolean; activity: string[] }
+export interface Detail { view: View; maps: Record<string, MapNode>; running: boolean; activity: string[] }
 export interface PreparationDetail { state: { documented: boolean; messages: { from: string; text: string }[] }; running: boolean }
 export interface ChatView {
   id: string;
@@ -35,15 +35,9 @@ export interface ChatView {
   diff: string;
 }
 export interface ChatDetail { view: ChatView; running: boolean; activity: string[] }
-export interface MapModule { path: string; duty: string; excludes: string; depends: string[] }
-export interface MapNode { name: string; cases: string; children: MapNode[] }
-export interface Maps {
-  tech: { raw: string; parsed: { modules: MapModule[] }; problem: string };
-  business: { raw: string; parsed: { nodes: MapNode[]; links: string[] }; problem: string };
-  cases: Record<string, string>;
-  missing: MapModule[];
-  unlisted: string[];
-}
+export interface MapNode { label: string; detail: string; note: string; children: MapNode[] }
+export interface DocFile { path: string; group: string; content: string; map: MapNode }
+export interface Docs { project: MapNode; files: DocFile[] }
 export interface Model { provider: string; model_id: string; label: string; note: string; enabled: boolean; builtin: boolean }
 export interface Engine { provider: string; label: string; enabled: boolean; installed: boolean; version: string; program: string }
 export interface RoleSetting { key: string; name: string; engine: string; model: string }

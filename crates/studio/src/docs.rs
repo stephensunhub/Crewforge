@@ -165,6 +165,11 @@ fn modules(tech: &maps::View) -> Vec<Node> {
         .collect()
 }
 
+/// 一篇文档按标题层级成图（需求页里看分支上的设计和用例时用）。
+pub fn doc_map(path: &str, content: &str) -> Node {
+    node(title_of(path, content), content, outline(content))
+}
+
 pub async fn view(app: &AppData, project: &Project) -> Result<View> {
     let root = &project.path;
     let mut paths = Vec::new();

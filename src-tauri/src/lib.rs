@@ -28,7 +28,7 @@ pub fn run() {
             studio::studio_preparation,
             studio::studio_discuss,
             studio::studio_confirm,
-            studio::studio_maps,
+            studio::studio_docs,
             studio::studio_auto,
             studio::studio_set_auto,
             studio::studio_chat,

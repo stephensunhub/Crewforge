@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::prepare::{self, Preparation};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::{auto, implement, maps, session::PREPARE, vibe};
+use crewforge_studio::{auto, docs, implement, session::PREPARE, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use serde::Serialize;
@@ -288,6 +288,8 @@ pub struct Overview {
 #[derive(Serialize)]
 pub struct Detail {
     view: View,
+    /// 需求页里各篇文档的导图，按路径
+    maps: std::collections::BTreeMap<String, docs::Node>,
     running: bool,
     activity: Vec<String>,
 }
@@ -426,9 +428,10 @@ pub async fn studio_requirement(studio: State<'_, Studio>, project_id: String, r
     if view.summary.status == flow::MERGE_REVIEW {
         view.diff = implement::diff(&app, &target, &requirement).await.map_err(text)?;
     }
+    let maps = std::iter::once(&view.requirement).chain(&view.designs).chain(&view.cases).map(|d| (d.path.clone(), docs::doc_map(&d.path, &d.content))).collect();
     let key = (project_id, requirement);
     let shared = studio.0.lock().unwrap();
-    Ok(Detail { view, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default() })
+    Ok(Detail { view, maps, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default() })
 }
 
 /// 建需求并立刻开始走流程。
@@ -838,9 +841,9 @@ pub async fn studio_chat_convert(handle: AppHandle, studio: State<'_, Studio>, p
 }
 
 #[tauri::command]
-pub async fn studio_maps(project_id: String) -> Result<maps::View> {
+pub async fn studio_docs(project_id: String) -> Result<docs::View> {
     let app = data()?;
-    maps::view(&project(&app, &project_id)?).await.map_err(text)
+    docs::view(&app, &project(&app, &project_id)?).await.map_err(text)
 }
 
 #[derive(Serialize)]
