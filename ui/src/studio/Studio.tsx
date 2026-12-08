@@ -196,7 +196,7 @@ export default function Studio() {
             ))}
           </div>
           <div className="projbar-foot">
-            <button className="scope" onClick={() => setDialog({ kind: "company" })} title="创建公司"><span className="foot-ico">＋</span><span className="scope-name foot-label">创建公司</span></button>
+            <button className="scope" onClick={() => setDialog({ kind: "company" })} title="创建公司"><span className="foot-ico">＋</span><span className="scope-name foot-label">公司</span></button>
             {PAGES.map((x) => (
               <button key={x.page} className={`scope ${page === x.page ? "on" : ""}`} onClick={() => setPage(x.page)} title={x.title}><span className="foot-ico">{x.icon}</span><span className="scope-name foot-label">{x.label}</span></button>
             ))}
