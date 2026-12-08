@@ -207,7 +207,8 @@ pub async fn run_turn<A: Approver, O: Observer>(
                 None => proc.next_event().await?,
             };
             let Some(ev) = next else {
-                bail!("CLI 在返回结果前退出。stderr: {}", proc.stderr_tail());
+                let stderr = proc.stderr_tail().await;
+                bail!("CLI 在返回结果前退出。stderr: {stderr}");
             };
             observer.on_event(&employee.name, &ev);
             match &ev {

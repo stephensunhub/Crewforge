@@ -2154,3 +2154,10 @@ QA 的测试经验可以被全栈工程师检索。
 - 代价：漏改文档到收尾才发现；没有 CI，要靠合并前有人运行 `scripts/verify`（第 4 步由系统运行）。
 - 顺带：公司规范非空时，项目 `AGENTS.md` 链到 `rules/公司规范.md`。
 - 验证：`crewforge-store` 17 个测试通过（设计先提交、实现后提交无需豁免；分支漏改文档时对齐检查失败；hook 仍拦新增的跳过测试）。已经建好的试验项目没有改。
+
+### 20.107 CLI 出错退出时 stderr 可能读到空串
+
+- 症状：CI 上 `a_session_that_exists_in_the_cli_but_was_never_recorded_is_repaired_and_resumed` 偶发失败，错误是“CLI 在返回结果前退出。stderr: ”（后面为空）。实际使用中会让会话自动修复偶尔不触发，其他同类报错也可能丢掉原因。
+- 根因在实现层：stderr 由单独的任务读取，stdout 结束时就直接取内容，没有等它读完。
+- 做法：Claude 和 Copilot 两份相同的读取代码合并成 `provider::StderrTail`，取内容前等读取任务结束，最多 2 秒（CLI 的子进程可能一直占着 stderr）。
+- 验证：新增回归测试（假 CLI 先关 stdout、再写 stderr），修复前失败、修复后通过；core 和 store 测试通过。没验证：真实 CLI 上出现这种时序的频率；本机已安装的应用还没重装。

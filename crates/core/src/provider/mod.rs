@@ -8,6 +8,51 @@ pub mod copilot;
 use anyhow::Result;
 use claude::{AgentEvent, ApprovalRequest, ClaudeProcess, Decision};
 use copilot::CopilotProcess;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::AsyncReadExt;
+use tokio::process::ChildStderr;
+use tokio::task::JoinHandle;
+
+/// 后台读取进程的 stderr，只保留末尾 8KB。
+pub(crate) struct StderrTail {
+    text: Arc<Mutex<String>>,
+    reader: Option<JoinHandle<()>>,
+}
+
+impl StderrTail {
+    pub(crate) fn collect(mut stderr: ChildStderr) -> Self {
+        let text = Arc::new(Mutex::new(String::new()));
+        let tail = text.clone();
+        let reader = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                let mut t = tail.lock().unwrap();
+                t.push_str(&String::from_utf8_lossy(&buf[..n]));
+                if t.len() > 8192 {
+                    let cut = t.len() - 8192;
+                    let cut = (cut..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
+                    t.drain(..cut);
+                }
+            }
+        });
+        Self { text, reader: Some(reader) }
+    }
+
+    /// 等 stderr 读完再返回：stdout 先结束不代表 stderr 已经读到。
+    /// CLI 留下的子进程可能一直占着 stderr，所以最多等 2 秒，超时就用已经读到的部分。
+    pub(crate) async fn read(&mut self) -> String {
+        if let Some(reader) = self.reader.as_mut()
+            && tokio::time::timeout(Duration::from_secs(2), reader).await.is_ok()
+        {
+            self.reader = None;
+        }
+        self.text.lock().unwrap().clone()
+    }
+}
 
 /// 正在运行的员工进程。
 pub enum AgentProcess {
@@ -40,10 +85,11 @@ impl AgentProcess {
             Self::Copilot(p) => p.kill().await,
         }
     }
-    pub fn stderr_tail(&self) -> String {
+    /// 进程的错误输出（末尾部分）；会先等它读完。
+    pub async fn stderr_tail(&mut self) -> String {
         match self {
-            Self::Claude(p) => p.stderr_tail(),
-            Self::Copilot(p) => p.stderr_tail(),
+            Self::Claude(p) => p.stderr_tail().await,
+            Self::Copilot(p) => p.stderr_tail().await,
         }
     }
 }

@@ -15,8 +15,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 #[derive(Debug, Clone)]
@@ -263,7 +262,7 @@ pub struct ClaudeProcess {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     pending: VecDeque<AgentEvent>,
-    stderr_tail: Arc<Mutex<String>>,
+    stderr: super::StderrTail,
 }
 
 impl ClaudeProcess {
@@ -283,27 +282,10 @@ impl ClaudeProcess {
 
         let stdin = child.stdin.take().context("无法获取 stdin")?;
         let stdout = BufReader::new(child.stdout.take().context("无法获取 stdout")?);
-        let mut stderr = child.stderr.take().context("无法获取 stderr")?;
-        let stderr_tail = Arc::new(Mutex::new(String::new()));
-        let tail = stderr_tail.clone();
-        tokio::spawn(async move {
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = stderr.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-                let mut t = tail.lock().unwrap();
-                t.push_str(&String::from_utf8_lossy(&buf[..n]));
-                if t.len() > 8192 {
-                    let cut = t.len() - 8192;
-                    let cut = (cut..t.len()).find(|i| t.is_char_boundary(*i)).unwrap_or(t.len());
-                    t.drain(..cut);
-                }
-            }
-        });
+        let stderr = super::StderrTail::collect(child.stderr.take().context("无法获取 stderr")?);
 
         let registered = child.id().and_then(crate::proc_registry::register);
-        let mut p = Self { child, _registered: registered, stdin: Some(stdin), stdout, pending: VecDeque::new(), stderr_tail };
+        let mut p = Self { child, _registered: registered, stdin: Some(stdin), stdout, pending: VecDeque::new(), stderr };
         p.write_json(&json!({"type": "user", "message": {"role": "user", "content": prompt}}))
             .await?;
         Ok(p)
@@ -358,8 +340,8 @@ impl ClaudeProcess {
         let _ = self.child.kill().await;
     }
 
-    pub fn stderr_tail(&self) -> String {
-        self.stderr_tail.lock().unwrap().clone()
+    pub async fn stderr_tail(&mut self) -> String {
+        self.stderr.read().await
     }
 }
 
