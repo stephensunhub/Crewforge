@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 930 400" width="930" height="400" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<rect width="930" height="400" fill="#ffffff"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker></defs>
+<rect x="40" y="170" width="170" height="60" rx="8" fill="#f2f2f2" stroke="#777777" stroke-width="1.5"/>
+<text x="125.0" y="196.0" text-anchor="middle" font-size="15" fill="#222">需求</text>
+<text x="125.0" y="215.0" text-anchor="middle" font-size="12" fill="#555">一次改动</text>
+<rect x="40" y="310" width="170" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="125.0" y="336.0" text-anchor="middle" font-size="15" fill="#222">任务</text>
+<text x="125.0" y="355.0" text-anchor="middle" font-size="12" fill="#555">只在 spec 里</text>
+<path d="M125,230 L125,308" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="360" y="30" width="200" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="460.0" y="56.0" text-anchor="middle" font-size="15" fill="#222">技术设计</text>
+<text x="460.0" y="75.0" text-anchor="middle" font-size="12" fill="#555">架构师</text>
+<rect x="360" y="123" width="200" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="460.0" y="149.0" text-anchor="middle" font-size="15" fill="#222">技术地图</text>
+<text x="460.0" y="168.0" text-anchor="middle" font-size="12" fill="#555">架构师</text>
+<rect x="360" y="216" width="200" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="460.0" y="242.0" text-anchor="middle" font-size="15" fill="#222">业务地图</text>
+<text x="460.0" y="261.0" text-anchor="middle" font-size="12" fill="#555">架构师</text>
+<rect x="360" y="310" width="200" height="60" rx="8" fill="#fdf0dc" stroke="#b9771a" stroke-width="1.5"/>
+<text x="460.0" y="336.0" text-anchor="middle" font-size="15" fill="#222">测试用例</text>
+<text x="460.0" y="355.0" text-anchor="middle" font-size="12" fill="#555">测试：即业务规则</text>
+<path d="M210,200 L285,200 L285,60 L358,60" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M210,200 L285,200 L285,153 L358,153" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M210,200 L285,200 L285,246 L358,246" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M210,200 L285,200 L285,340 L358,340" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<rect x="700" y="310" width="180" height="60" rx="8" fill="#fdf0dc" stroke="#b9771a" stroke-width="1.5"/>
+<text x="790.0" y="336.0" text-anchor="middle" font-size="15" fill="#222">bug</text>
+<text x="790.0" y="355.0" text-anchor="middle" font-size="12" fill="#555">挂在没通过的用例下</text>
+<path d="M560,340 L698,340" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M460,276 L460,308" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="472" y="296" text-anchor="start" font-size="12" fill="#555">链接</text>
+<text x="285" y="22" text-anchor="middle" font-size="12" fill="#555">每次改动后更新</text>
+<text x="700" y="120" text-anchor="start" font-size="12" fill="#555">长期保存的项目现状</text>
+</svg>

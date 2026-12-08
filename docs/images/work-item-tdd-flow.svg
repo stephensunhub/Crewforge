@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 930 500" width="930" height="500" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<rect width="930" height="500" fill="#ffffff"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker></defs>
+<text x="30" y="24" text-anchor="start" font-size="12" fill="#555">需求层（每个需求一次）</text>
+<rect x="30" y="40" width="180" height="60" rx="8" fill="#f2f2f2" stroke="#777777" stroke-width="1.5"/>
+<text x="120.0" y="66.0" text-anchor="middle" font-size="15" fill="#222">① 提需求</text>
+<text x="120.0" y="85.0" text-anchor="middle" font-size="12" fill="#555">你，或定时器</text>
+<rect x="260" y="40" width="180" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="350.0" y="66.0" text-anchor="middle" font-size="15" fill="#222">② 需求与设计</text>
+<text x="350.0" y="85.0" text-anchor="middle" font-size="12" fill="#555">组长写，你批准</text>
+<rect x="490" y="40" width="180" height="60" rx="8" fill="#fdf0dc" stroke="#b9771a" stroke-width="1.5"/>
+<text x="580.0" y="66.0" text-anchor="middle" font-size="15" fill="#222">③ 复核文档</text>
+<text x="580.0" y="85.0" text-anchor="middle" font-size="12" fill="#555">开发和测试复核设计</text>
+<rect x="720" y="40" width="180" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="810.0" y="66.0" text-anchor="middle" font-size="15" fill="#222">④ 拆任务</text>
+<text x="810.0" y="85.0" text-anchor="middle" font-size="12" fill="#555">组长写，你批准</text>
+<path d="M210,70 L258,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M440,70 L488,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M670,70 L718,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M580,100 L580,132 L350,132 L350,102" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="465" y="148" text-anchor="middle" font-size="12" fill="#555">有问题，退回修改</text>
+<text x="490" y="188" text-anchor="start" font-size="12" fill="#555">任务层（每个任务一次）</text>
+<rect x="720" y="210" width="180" height="60" rx="8" fill="#fdf0dc" stroke="#b9771a" stroke-width="1.5"/>
+<text x="810.0" y="236.0" text-anchor="middle" font-size="15" fill="#222">⑤ 写测试</text>
+<text x="810.0" y="255.0" text-anchor="middle" font-size="12" fill="#555">测试会话</text>
+<rect x="490" y="210" width="180" height="60" rx="8" fill="#f2f2f2" stroke="#777777" stroke-width="1.5"/>
+<text x="580.0" y="236.0" text-anchor="middle" font-size="15" fill="#222">⑥ 确认测试失败</text>
+<text x="580.0" y="255.0" text-anchor="middle" font-size="12" fill="#555">系统</text>
+<rect x="260" y="210" width="180" height="60" rx="8" fill="#e4f4e8" stroke="#2f7d46" stroke-width="1.5"/>
+<text x="350.0" y="236.0" text-anchor="middle" font-size="15" fill="#222">⑦ 写实现</text>
+<text x="350.0" y="255.0" text-anchor="middle" font-size="12" fill="#555">开发会话：不能改测试</text>
+<rect x="30" y="210" width="180" height="60" rx="8" fill="#f2f2f2" stroke="#777777" stroke-width="1.5"/>
+<text x="120.0" y="236.0" text-anchor="middle" font-size="15" fill="#222">⑧ 确认通过</text>
+<text x="120.0" y="255.0" text-anchor="middle" font-size="12" fill="#555">系统</text>
+<rect x="30" y="380" width="180" height="60" rx="8" fill="#f2f2f2" stroke="#777777" stroke-width="1.5"/>
+<text x="120.0" y="406.0" text-anchor="middle" font-size="15" fill="#222">⑨ 合并</text>
+<text x="120.0" y="425.0" text-anchor="middle" font-size="12" fill="#555">系统</text>
+<rect x="490" y="380" width="180" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="580.0" y="406.0" text-anchor="middle" font-size="15" fill="#222">裁决</text>
+<text x="580.0" y="425.0" text-anchor="middle" font-size="12" fill="#555">组长：测试是否写错</text>
+<path d="M810,100 L810,208" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M720,240 L672,240" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M490,240 L442,240" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M260,240 L212,240" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M120,270 L120,378" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M90,210 L90,180 L320,180 L320,208" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="205" y="172" text-anchor="middle" font-size="12" fill="#555">没通过</text>
+<path d="M350,270 L350,410 L488,410" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="358" y="345" text-anchor="start" font-size="12" fill="#555">认为测试有误</text>
+<path d="M670,410 L810,410 L810,272" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="820" y="345" text-anchor="start" font-size="12" fill="#555">确实有误</text>
+</svg>

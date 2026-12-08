@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 930 190" width="930" height="190" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<rect width="930" height="190" fill="#ffffff"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker></defs>
+<rect x="30" y="40" width="180" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="120.0" y="66.0" text-anchor="middle" font-size="15" fill="#222">需求.md</text>
+<text x="120.0" y="85.0" text-anchor="middle" font-size="12" fill="#555">验收标准</text>
+<rect x="260" y="40" width="180" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="350.0" y="66.0" text-anchor="middle" font-size="15" fill="#222">设计.md</text>
+<text x="350.0" y="85.0" text-anchor="middle" font-size="12" fill="#555">接口与方案</text>
+<rect x="490" y="40" width="180" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="580.0" y="66.0" text-anchor="middle" font-size="15" fill="#222">任务.md</text>
+<text x="580.0" y="85.0" text-anchor="middle" font-size="12" fill="#555">清单与依赖</text>
+<rect x="720" y="40" width="180" height="60" rx="8" fill="#e4f4e8" stroke="#2f7d46" stroke-width="1.5"/>
+<text x="810.0" y="66.0" text-anchor="middle" font-size="15" fill="#222">实施</text>
+<text x="810.0" y="85.0" text-anchor="middle" font-size="12" fill="#555">按任务测试先行</text>
+<path d="M210,70 L258,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="235" y="28" text-anchor="middle" font-size="12" fill="#555">你批准</text>
+<path d="M440,70 L488,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="465" y="28" text-anchor="middle" font-size="12" fill="#555">复核后你批准</text>
+<path d="M670,70 L718,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<text x="695" y="28" text-anchor="middle" font-size="12" fill="#555">你批准</text>
+<path d="M810,100 L810,140 L350,140 L350,102" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="580" y="158" text-anchor="middle" font-size="12" fill="#555">发现需求或设计有问题：改文档，同步任务清单</text>
+</svg>
