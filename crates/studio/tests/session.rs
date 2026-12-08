@@ -1,0 +1,184 @@
+//! 假 CLI（shell 脚本，输出 stream-json）跑角色会话；git 和项目模板用真的。
+
+use crewforge_engine::provider::claude::{ApprovalRequest, Decision};
+use crewforge_store::app::{AppData, Project};
+use crewforge_store::repo::{NewRequirement, NewTask, Repo};
+use crewforge_studio::role::Role;
+use crewforge_studio::session::{self, Approver, Outcome, Request};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    app: AppData,
+    project: Project,
+}
+
+#[derive(Default)]
+struct Deny(Mutex<Vec<String>>);
+impl Approver for Deny {
+    async fn ask(&self, _role: Role, request: &ApprovalRequest, _reason: &str) -> Decision {
+        self.0.lock().unwrap().push(request.input["command"].as_str().unwrap_or_default().to_string());
+        Decision::Deny("测试里一律拒绝".into())
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(["-c", "core.quotepath=false"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = AppData::open(tmp.path().join("data")).unwrap();
+    let company = app.create_company("示例公司", "").unwrap();
+    app.set_standards(&company.id, "# 公司规范\n\n- 金额用整数分。\n").unwrap();
+    let project = app.create_project(&company.id, "商店", "算退款", &tmp.path().join("shop")).unwrap();
+    let repo = Repo::open(&project.path).unwrap();
+    repo.create_requirement(&NewRequirement { name: "退款".into(), level: "M".into(), goal: "能退款".into(), ..Default::default() })
+        .unwrap();
+    repo.create_tasks("001", &[NewTask { title: "实现退款".into(), ..Default::default() }]).unwrap();
+    git(&project.path, &["add", "-A"]);
+    git(&project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "需求 001"]);
+    Fixture { tmp, app, project }
+}
+
+impl Fixture {
+    /// 装一个假 CLI：记下启动参数和收到的消息，执行 body，然后返回成功结果。
+    fn fake(&self, body: &str) {
+        let dir = self.tmp.path();
+        let script = format!(
+            "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{d}/messages'\nprintf '%s\\0' \"$@\" > '{d}/args'\n\
+             echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n{body}\n\
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"完成\",\"usage\":{{\"input_tokens\":3,\"output_tokens\":2}}}}'\n",
+            d = dir.display()
+        );
+        let path = dir.join("fake");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let toml: String = Role::ALL
+            .iter()
+            .map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), path.display()))
+            .collect();
+        std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    async fn run(&mut self, target: &str, role: Role, instruction: &str, approver: &Deny) -> anyhow::Result<Outcome> {
+        let request = Request { project: &self.project, target, role, instruction };
+        session::run(&mut self.app, &request, approver, &|_| {}).await
+    }
+
+    fn args(&self) -> Vec<String> {
+        let raw = std::fs::read_to_string(self.tmp.path().join("args")).unwrap();
+        raw.split('\0').map(str::to_string).collect()
+    }
+
+    fn last_message(&self) -> String {
+        let raw = std::fs::read_to_string(self.tmp.path().join("messages")).unwrap();
+        let line: serde_json::Value = serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+        line["message"]["content"].as_str().unwrap().to_string()
+    }
+
+    fn events(&self, kind: &str) -> usize {
+        self.app.events().unwrap().events.iter().filter(|e| e.kind == kind).count()
+    }
+}
+
+fn after<'a>(args: &'a [String], flag: &str) -> &'a str {
+    &args[args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("没有 {flag}")) + 1]
+}
+
+#[tokio::test]
+async fn three_roles_each_complete_one_run_on_the_requirement_branch() {
+    let mut f = fixture();
+    let deny = Deny::default();
+
+    f.fake("mkdir -p docs/技术设计; echo '# 退款' > docs/技术设计/退款.md");
+    let architect = f.run("001", Role::Architect, "写技术设计", &deny).await.unwrap();
+    assert_eq!(architect.changed, ["docs/技术设计/退款.md"]);
+    assert!(architect.forbidden.is_empty() && architect.commit.is_some());
+    assert_eq!(architect.branch, "req/001");
+    let message = f.last_message();
+    for expected in ["算退款", "金额用整数分", "# 项目入口（AGENTS.md）", "能退款", "写技术设计"] {
+        assert!(message.contains(expected), "首条消息缺少 {expected}：{message}");
+    }
+    let system = after(&f.args(), "--append-system-prompt").to_string();
+    assert!(system.contains("你是架构师") && system.contains("## 任务边界") && !system.contains("## 修复升级"));
+
+    f.fake("mkdir -p docs/用例; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动\\n' > docs/用例/退款.md");
+    let tester = f.run("001", Role::Tester, "写用例", &deny).await.unwrap();
+    assert_eq!(tester.changed, ["docs/用例/退款.md"]);
+    assert!(tester.forbidden.is_empty() && tester.commit.is_some());
+    // 同一个工作区，能看到架构师的设计
+    assert!(f.last_message().contains("docs/技术设计/退款.md"));
+
+    f.fake("mkdir -p src; echo 'x = 1' > src/refund.py; echo '{}' > quality-gates.json.new; mv quality-gates.json.new knowledge-baseline.json");
+    let developer = f.run("001-1", Role::Developer, "实现", &deny).await.unwrap();
+    assert!(developer.forbidden.is_empty(), "{:?}", developer.forbidden);
+    assert_eq!(developer.review, ["knowledge-baseline.json"], "检查配置的改动单独列出");
+    assert!(f.last_message().contains("001-1 实现退款"));
+
+    assert_eq!(git(&developer.worktree, &["log", "--format=%an", "-3"]), "开发\n测试\n架构师");
+    assert!(!f.project.path.join("src/refund.py").exists(), "没有合并到主工作区");
+    assert_eq!((f.events("run_started"), f.events("run_finished"), f.events("session_ready")), (3, 3, 3));
+}
+
+#[tokio::test]
+async fn files_outside_the_role_are_not_committed() {
+    let mut f = fixture();
+    let deny = Deny::default();
+    // 自己提交了越界的文件，也要被发现并退回
+    f.fake("mkdir -p src; echo 'x = 1' > src/a.py; git add -A; git -c user.name=a -c user.email=a@a commit -qm 偷偷提交; echo '# 记' > docs/记.md");
+    let out = f.run("001", Role::Architect, "写设计", &deny).await.unwrap();
+    assert_eq!(out.forbidden, ["src/a.py"]);
+    assert!(out.commit.is_none());
+    assert_eq!(git(&out.worktree, &["log", "--format=%s", "-1"]), "需求 001", "会话自己的提交被退回");
+    assert!(out.worktree.join("src/a.py").exists(), "文件内容保留");
+
+    f.fake("true");
+    let blocked = f.run("001", Role::Developer, "实现", &deny).await.unwrap_err().to_string();
+    assert!(blocked.contains("未提交改动"), "{blocked}");
+
+    // 原来的角色返工：续接会话，清掉越界文件后提交
+    f.fake("rm -r src");
+    let fixed = f.run("001", Role::Architect, "去掉代码", &deny).await.unwrap();
+    assert!(fixed.resumed && fixed.forbidden.is_empty() && fixed.commit.is_some());
+    assert_eq!(fixed.changed, ["docs/记.md"]);
+    assert_eq!(f.last_message(), "去掉代码", "续接时只发指示");
+}
+
+#[tokio::test]
+async fn rework_resumes_the_same_session_but_other_roles_get_new_ones() {
+    let mut f = fixture();
+    let deny = Deny::default();
+    f.fake("true");
+    f.run("001", Role::Architect, "一", &deny).await.unwrap();
+    let first = after(&f.args(), "--session-id").to_string();
+    f.run("001", Role::Architect, "二", &deny).await.unwrap();
+    assert_eq!(after(&f.args(), "--resume"), first);
+    f.run("001", Role::Tester, "三", &deny).await.unwrap();
+    assert_ne!(after(&f.args(), "--session-id"), first);
+}
+
+#[tokio::test]
+async fn risky_commands_ask_the_human_and_failures_are_recorded() {
+    let mut f = fixture();
+    let deny = Deny::default();
+    f.fake("echo '{\"type\":\"control_request\",\"request_id\":\"r1\",\"request\":{\"subtype\":\"can_use_tool\",\"tool_name\":\"Bash\",\"input\":{\"command\":\"git push origin main\"},\"tool_use_id\":\"t1\"}}'; read -r answer");
+    f.run("001", Role::Developer, "推送", &deny).await.unwrap();
+    assert_eq!(*deny.0.lock().unwrap(), ["git push origin main"]);
+    assert_eq!(f.events("approval"), 1);
+
+    f.fake("echo '出错了' >&2; exit 1");
+    let error = f.run("001", Role::Tester, "失败", &deny).await.unwrap_err().to_string();
+    assert!(error.contains("出错了"), "{error}");
+    assert_eq!(f.events("run_failed"), 1);
+
+    assert!(f.run("009", Role::Tester, "没有这个需求", &deny).await.is_err());
+    let missing: PathBuf = f.tmp.path().join("data/roles.toml");
+    std::fs::write(missing, "[manager]\n").unwrap();
+    assert!(f.run("001", Role::Tester, "配置错", &deny).await.is_err());
+}

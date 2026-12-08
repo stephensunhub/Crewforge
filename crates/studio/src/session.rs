@@ -1,0 +1,295 @@
+//! 一次执行：在需求自己的工作区和分支上启动 CLI，处理审批，结束后按角色核对改动并提交。
+//!
+//! 局限：同一需求不要同时跑两个会话（没有加锁）；上下文过大不会自动换会话；
+//! 角色限制是事后核对，不能阻止会话在运行中改文件。
+
+use crate::prompt;
+use crate::role::{self, Access, Role};
+use anyhow::{Context, Result, bail};
+use crewforge_engine::policy::{Policy, PolicyDecision};
+use crewforge_engine::provider::AgentProcess;
+use crewforge_engine::provider::claude::{
+    AgentEvent, ApprovalRequest, ClaudeProcess, ClaudeSpec, Decision, TurnResult, sandbox_writable_dirs,
+};
+use crewforge_engine::provider::copilot::{CopilotProcess, CopilotSpec};
+use crewforge_engine::workspace::{WorkspaceManager, git_output};
+use crewforge_store::app::{AppData, Project};
+use crewforge_store::repo::Repo;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// 连续这么久没有任何输出就当作卡住。
+const SILENCE_LIMIT: Duration = Duration::from_secs(30 * 60);
+
+/// 需要人决定时由宿主实现。
+pub trait Approver {
+    fn ask(&self, role: Role, request: &ApprovalRequest, reason: &str) -> impl Future<Output = Decision> + Send;
+}
+
+pub struct Request<'a> {
+    pub project: &'a Project,
+    /// 需求编号（001）或任务编号（001-2）
+    pub target: &'a str,
+    pub role: Role,
+    pub instruction: &'a str,
+}
+
+#[derive(Debug)]
+pub struct Outcome {
+    pub result: TurnResult,
+    pub branch: String,
+    pub worktree: PathBuf,
+    /// 本次改动的文件（仓库内相对路径）
+    pub changed: Vec<String>,
+    /// 不该这个角色改的文件；非空时本次没有提交
+    pub forbidden: Vec<String>,
+    /// 提交了，但要人看的文件
+    pub review: Vec<String>,
+    pub commit: Option<String>,
+    pub resumed: bool,
+}
+
+pub async fn run<A: Approver>(
+    app: &mut AppData,
+    request: &Request<'_>,
+    approver: &A,
+    on_event: &(dyn Fn(&AgentEvent) + Sync),
+) -> Result<Outcome> {
+    let Request { project, target, role, instruction } = *request;
+    let requirement = target.split('-').next().unwrap_or(target);
+    if requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit()) {
+        bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
+    }
+    let config = role::load_config(app.root(), role)?;
+    let (worktree, branch) = prepare_worktree(app.root(), &project.path, requirement).await?;
+
+    let repo = Repo::open(&worktree)?;
+    let found = repo
+        .requirement(requirement)
+        .with_context(|| format!("分支 {branch} 里没有需求 {requirement}。需求文件要先提交到项目仓库"))?;
+    let task_line = if target == requirement {
+        None
+    } else {
+        let task = repo.tasks(requirement)?.into_iter().find(|t| t.id == target).with_context(|| format!("任务不存在：{target}"))?;
+        let cases = if task.cases.is_empty() { String::new() } else { format!("（要让这些用例通过：{}）", task.cases.join("、")) };
+        Some(format!("{} {}{cases}", task.id, task.title))
+    };
+
+    let previous = previous_session(app, &project.id, target, role, &config.engine)?;
+    // 工作区有没提交的改动时，只允许留下它的那个角色接着处理，避免算到别人头上
+    let dirty = git(&worktree, &["status", "--porcelain"]).await?;
+    if !dirty.is_empty() && last_run(app, &project.id, requirement)? != Some((target.to_string(), role.key().to_string())) {
+        bail!("工作区 {} 有上一次留下的未提交改动，请先处理：\n{dirty}", worktree.display());
+    }
+    // 有遗留改动时，核对范围要包含它们
+    let base = git(&worktree, &["rev-parse", "HEAD"]).await?;
+
+    let resumed = previous.is_some();
+    let session_id = previous.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let message = if resumed {
+        instruction.to_string()
+    } else {
+        prompt::first_message(&worktree, &found.path, task_line.as_deref(), instruction)
+    };
+    let system = prompt::system(role, &worktree);
+    let record = json!({
+        "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
+        "model": config.model, "session_id": session_id,
+    });
+    app.append_event("run_started", Some(&project.id), merge(&record, json!({"resumed": resumed, "instruction": instruction})))?;
+
+    let turn = execute(app, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, approver, on_event).await;
+    let result = match turn {
+        Ok(result) => result,
+        Err(e) => {
+            app.append_event("run_failed", Some(&project.id), merge(&record, json!({"error": e.to_string()})))?;
+            return Err(e);
+        }
+    };
+
+    let changed = changed_files(&worktree, &base).await?;
+    let pick = |want: Access| changed.iter().filter(|p| role.access(p) == want).cloned().collect::<Vec<_>>();
+    let (forbidden, review) = (pick(Access::Forbidden), pick(Access::NeedsReview));
+    let mut commit = None;
+    if !forbidden.is_empty() {
+        // 会话自己提交过的话退回到改动状态，文件内容保留
+        git(&worktree, &["reset", "-q", &base]).await?;
+    } else if !result.is_error {
+        let title = format!("{target} {}：{}", role.name(), first_line(instruction));
+        let manager = WorkspaceManager::new(app.root());
+        match manager.checkpoint(&worktree, role.name(), &title).await {
+            Ok(point) => commit = point.map(|p| p.commit),
+            Err(e) => {
+                app.append_event("run_failed", Some(&project.id), merge(&record, json!({"error": e.to_string()})))?;
+                return Err(e.context(format!("改动留在 {}，没有提交", worktree.display())));
+            }
+        }
+        // 会话自己提交了全部改动时，这里没有可提交的
+        if commit.is_none() && !changed.is_empty() {
+            commit = Some(git(&worktree, &["rev-parse", "HEAD"]).await?);
+        }
+    }
+    app.append_event(
+        "run_finished",
+        Some(&project.id),
+        merge(&record, json!({
+            "is_error": result.is_error, "changed": changed, "forbidden": forbidden, "review": review, "commit": commit,
+            "cost_usd": result.cost_usd, "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
+            "cache_read_tokens": result.cache_read_tokens, "cache_creation_tokens": result.cache_creation_tokens,
+            "premium_requests": result.premium_requests,
+        })),
+    )?;
+    Ok(Outcome { result, branch, worktree, changed, forbidden, review, commit, resumed })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute<A: Approver>(
+    app: &mut AppData,
+    project_id: &str,
+    record: &serde_json::Value,
+    config: &role::RoleConfig,
+    role: Role,
+    worktree: &Path,
+    session_id: &str,
+    resume: bool,
+    system: String,
+    message: &str,
+    approver: &A,
+    on_event: &(dyn Fn(&AgentEvent) + Sync),
+) -> Result<TurnResult> {
+    let model = Some(config.model.clone()).filter(|m| !m.is_empty());
+    let (mut process, policy) = if config.engine == "copilot" {
+        let mut spec = CopilotSpec::new(session_id.into(), resume, system, worktree.into());
+        if !config.program.is_empty() {
+            spec.program = config.program.clone();
+        }
+        spec.model = model;
+        (AgentProcess::Copilot(CopilotProcess::spawn(&spec, message).await?), Policy::new(worktree))
+    } else {
+        let mut spec = ClaudeSpec::new(session_id.into(), resume, system, worktree.into());
+        if !config.program.is_empty() {
+            spec.program = config.program.clone();
+        }
+        spec.model = model;
+        spec.sandbox = Some(sandbox_writable_dirs(worktree));
+        (AgentProcess::Claude(ClaudeProcess::spawn(&spec, message).await?), Policy::new(worktree).sandboxed())
+    };
+
+    let outcome: Result<TurnResult> = async {
+        loop {
+            let next = tokio::time::timeout(SILENCE_LIMIT, process.next_event())
+                .await
+                .map_err(|_| anyhow::anyhow!("连续 {} 分钟没有任何输出，已终止", SILENCE_LIMIT.as_secs() / 60))??;
+            let Some(event) = next else {
+                let stderr = process.stderr_tail().await;
+                bail!("CLI 在返回结果前退出。stderr: {stderr}");
+            };
+            on_event(&event);
+            match &event {
+                // CLI 确认会话建好了才记下，下次返工续接它
+                AgentEvent::Init { .. } => app.append_event("session_ready", Some(project_id), record.clone())?,
+                AgentEvent::Approval(request) => {
+                    let (decision, by, reason) = match policy.decide(&request.tool_name, &request.input) {
+                        PolicyDecision::Allow(why) => (Decision::Allow, "policy", why.to_string()),
+                        PolicyDecision::Deny(why) => (Decision::Deny(why.clone()), "policy", why),
+                        PolicyDecision::Ask(why) => (approver.ask(role, request, &why).await, "human", why),
+                    };
+                    app.append_event("approval", Some(project_id), merge(record, json!({
+                        "tool": request.tool_name, "input": request.input, "decided_by": by, "reason": reason,
+                        "decision": if decision == Decision::Allow { "allow" } else { "deny" },
+                    })))?;
+                    process.respond(request, &decision).await?;
+                }
+                AgentEvent::Result(result) => return Ok(result.clone()),
+                _ => {}
+            }
+        }
+    }
+    .await;
+    match outcome {
+        Ok(result) => {
+            process.finish().await?;
+            Ok(result)
+        }
+        Err(e) => {
+            process.kill().await;
+            Err(e)
+        }
+    }
+}
+
+/// 一个需求一个工作区和分支 `req/<编号>`，各角色先后在里面工作。
+async fn prepare_worktree(data_root: &Path, repo: &Path, requirement: &str) -> Result<(PathBuf, String)> {
+    let manager = WorkspaceManager::new(data_root);
+    let worktree = manager.worktree_path(repo, requirement);
+    let branch = format!("req/{requirement}");
+    if worktree.join(".git").exists() {
+        let current = git(&worktree, &["branch", "--show-current"]).await?;
+        if current != branch {
+            bail!("工作区 {} 应在分支 {branch}，现在是 {current}", worktree.display());
+        }
+        return Ok((worktree, branch));
+    }
+    std::fs::create_dir_all(worktree.parent().context("无效的工作区路径")?)?;
+    git(repo, &["worktree", "prune"]).await?;
+    let path = worktree.to_string_lossy().into_owned();
+    let exists = git(repo, &["rev-parse", "--verify", "-q", &format!("refs/heads/{branch}")]).await.is_ok();
+    if exists {
+        git(repo, &["worktree", "add", "-q", &path, &branch]).await?;
+    } else {
+        git(repo, &["worktree", "add", "-q", "-b", &branch, &path, "HEAD"]).await?;
+    }
+    Ok((worktree, branch))
+}
+
+/// 相对 base 改过的文件，含会话自己提交的、没提交的和新文件。
+async fn changed_files(worktree: &Path, base: &str) -> Result<Vec<String>> {
+    let tracked = git(worktree, &["diff", "--name-only", "--no-renames", base]).await?;
+    let untracked = git(worktree, &["ls-files", "--others", "--exclude-standard"]).await?;
+    let mut files: Vec<String> = tracked.lines().chain(untracked.lines()).filter(|l| !l.is_empty()).map(str::to_string).collect();
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// 不转义中文路径。
+async fn git(dir: &Path, args: &[&str]) -> Result<String> {
+    let mut all = vec!["-c", "core.quotepath=false"];
+    all.extend_from_slice(args);
+    Ok(git_output(dir, &all).await?.trim_end().to_string())
+}
+
+/// 同一对象、同一角色、同一引擎上一次建好的会话。
+fn previous_session(app: &AppData, project_id: &str, target: &str, role: Role, engine: &str) -> Result<Option<String>> {
+    Ok(app
+        .events()?
+        .events
+        .into_iter()
+        .rev()
+        .filter(|e| e.kind == "session_ready" && e.project_id.as_deref() == Some(project_id))
+        .find(|e| e.data["target"] == target && e.data["role"] == role.key() && e.data["engine"] == engine)
+        .and_then(|e| e.data["session_id"].as_str().map(str::to_string)))
+}
+
+fn last_run(app: &AppData, project_id: &str, requirement: &str) -> Result<Option<(String, String)>> {
+    Ok(app
+        .events()?
+        .events
+        .into_iter()
+        .rev()
+        .find(|e| e.kind == "run_started" && e.project_id.as_deref() == Some(project_id) && e.data["requirement"] == requirement)
+        .and_then(|e| Some((e.data["target"].as_str()?.to_string(), e.data["role"].as_str()?.to_string()))))
+}
+
+fn merge(base: &serde_json::Value, extra: serde_json::Value) -> serde_json::Value {
+    let mut all = base.clone();
+    if let (Some(all), Some(extra)) = (all.as_object_mut(), extra.as_object()) {
+        all.extend(extra.clone());
+    }
+    all
+}
+
+fn first_line(text: &str) -> String {
+    text.trim().lines().next().unwrap_or("").chars().take(50).collect()
+}

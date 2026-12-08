@@ -153,7 +153,7 @@ pub async fn run_turn<A: Approver, O: Observer>(
     }
     let copilot = employee.provider == "copilot";
     if !copilot && !cfg.read_only && db.get_setting("sandbox")?.as_deref() != Some("off") {
-        spec.sandbox = Some(sandbox_writable_dirs(&cfg.project_path));
+        spec.sandbox = Some(crate::provider::claude::sandbox_writable_dirs(&cfg.project_path));
         spec.extra_domains = db.custom_sandbox_domains();
     }
     if crate::protocol::enabled(db) {
@@ -365,25 +365,4 @@ pub async fn ask_session_once(
 /// 会话上下文上限（token）。超过后下一次任务换新会话；设置项 `context_limit`，0 表示不限，默认 150000。
 pub fn context_limit(db: &Db) -> u64 {
     db.get_setting("context_limit").ok().flatten().and_then(|v| v.trim().parse().ok()).unwrap_or(150_000)
-}
-
-/// 沙箱里除工作区外还需要可写的目录：worktree 的 git 公共目录（提交要写那里）与常见包缓存。
-fn sandbox_writable_dirs(workdir: &std::path::Path) -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    if let Ok(o) = std::process::Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(workdir)
-        .output()
-    {
-        let d = String::from_utf8_lossy(&o.stdout).trim().to_string();
-        if o.status.success() && !d.is_empty() {
-            v.push(PathBuf::from(d));
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        for sub in [".cargo", ".npm", ".cache", ".rustup", "Library/Caches", "go"] {
-            v.push(home.join(sub));
-        }
-    }
-    v
 }

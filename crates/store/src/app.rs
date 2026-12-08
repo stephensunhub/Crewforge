@@ -78,6 +78,11 @@ impl AppData {
         Ok(Self { root })
     }
 
+    /// 应用数据目录。
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     pub fn companies(&self) -> Result<Vec<Company>> {
         Ok(self.load::<Companies>("companies.toml")?.company)
     }

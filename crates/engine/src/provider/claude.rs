@@ -94,6 +94,27 @@ impl ClaudeSpec {
     }
 }
 
+/// 沙箱里除工作区外还需要可写的目录：worktree 的 git 公共目录（提交要写那里）与常见包缓存。
+pub fn sandbox_writable_dirs(workdir: &std::path::Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Ok(o) = std::process::Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(workdir)
+        .output()
+    {
+        let d = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        if o.status.success() && !d.is_empty() {
+            v.push(PathBuf::from(d));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        for sub in [".cargo", ".npm", ".cache", ".rustup", "Library/Caches", "go"] {
+            v.push(home.join(sub));
+        }
+    }
+    v
+}
+
 pub fn sandbox_settings(extra_write: &[PathBuf], extra_domains: &[String]) -> String {
     let domains: Vec<&str> = crate::sandbox::BUILTIN_DOMAINS.iter().copied().chain(extra_domains.iter().map(String::as_str)).collect();
     let allow: Vec<String> = extra_write.iter().map(|p| p.to_string_lossy().to_string()).collect();
