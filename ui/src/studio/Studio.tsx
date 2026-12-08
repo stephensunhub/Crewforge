@@ -208,7 +208,7 @@ export default function Studio() {
             </div>
           )}
           {page === "models" ? <ModelsView onError={setError} />
-            : page === "usage" ? <UsageView events={[]} onError={setError} />
+            : page === "usage" ? <UsageView onError={setError} />
             : page === "settings" ? <SettingsView onError={setError} />
             : !project ? (
             <div className="placeholder">

@@ -1,4 +1,4 @@
-# 执行部件：CLI 进程与协议、审批策略、进程登记、git 工作区。不依赖数据库，旧版 core 和新版 studio 共用。
+# 执行部件：CLI 进程与协议、审批策略、进程登记、git 工作区。不依赖数据库。
 [package]
 name = "crewforge-engine"
 version.workspace = true

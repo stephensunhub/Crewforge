@@ -1,38 +1,21 @@
-//! Tauri 外壳：只做桥接。所有业务逻辑在 crewforge-core。
+//! Tauri 外壳：只做桥接。业务逻辑在 crewforge-studio、crewforge-store 和 crewforge-engine。
 
-// 旧版命令和定时器暂时保留、不再被调用，重写完成后整体删除
-#[allow(dead_code)]
-mod approval;
-#[allow(dead_code)]
-mod commands;
-#[allow(dead_code)]
-mod state;
 mod studio;
 
-use crewforge_core::db::{Db, default_data_dir};
-use std::sync::Arc;
-use tauri::Manager;
+use crewforge_store::app::AppData;
 
 pub fn run() {
-    // 从 Finder 启动时 PATH 极简，先还原成用户登录 shell 的 PATH，员工进程才找得到 claude/cargo/git/npm
-    crewforge_core::shell_env::fix_path();
+    // 从 Finder 启动时 PATH 极简，先还原成用户登录 shell 的 PATH，子进程才找得到 claude、git、python3 等
+    crewforge_engine::shell_env::fix_path();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            let data_dir = default_data_dir();
-            // 上次崩溃或被强制退出时遗留的员工进程（还在改工作区、却没人读输出）先清掉
-            let _ = std::fs::create_dir_all(&data_dir);
-            let _reaped = crewforge_core::proc_registry::init(&data_dir);
-            let db = Arc::new(Db::open(&data_dir)?);
-            // 界面已换成新版（studio.rs）。旧版的事件推送、对齐会、卡住检测、定时任务、排期和
-            // 自主推进恢复都不再启动：没有界面时它们不应继续调用模型、也不改旧数据。旧代码在重写完成后删除。
-            // 防止休眠是全局设置，和开发流程无关，照常生效
-            // 旧库里还用得上的配置读一次；读不了不影响启动，页面上用默认值
-            if let Err(e) = studio::import_old_settings(&db) {
-                eprintln!("导入旧配置失败：{e}");
-            }
-            app.manage(state::AppState::new(db, &data_dir));
-            app.manage(studio::Studio::default());
+            // 进程登记放在应用数据的上一级（和以前同一个位置），上次崩溃或强退遗留的 CLI 进程先清掉
+            let root = AppData::default_root()?;
+            let data_dir = root.parent().unwrap_or(&root);
+            std::fs::create_dir_all(data_dir)?;
+            let _reaped = crewforge_engine::proc_registry::init(data_dir);
+            tauri::Manager::manage(app, studio::Studio::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -74,198 +57,16 @@ pub fn run() {
             studio::studio_approve,
             studio::studio_revise,
             studio::studio_respond_approval,
-            commands::list_action_items,
-            commands::list_project_actions,
-            commands::set_action_status,
-            commands::action_counts,
-            commands::dispatch_action_item,
-            commands::plan_view,
-            commands::report_bug,
-            commands::list_specs,
-            commands::list_bugs,
-            commands::set_bug_priority,
-            commands::set_bug_owner,
-            commands::resolve_bug,
-            commands::reopen_bug,
-            commands::submit_requirement,
-            commands::adopt_requirement,
-            commands::decide_requirement,
-            commands::timeline_view,
-            commands::swap_plan_positions,
-            commands::unschedule_item,
-            commands::schedule_item_by_human,
-            commands::lead_schedule_now,
-            commands::revise_spec,
-            commands::list_schedules,
-            commands::schedule_presets,
-            commands::add_schedule,
-            commands::set_schedule_enabled,
-            commands::delete_schedule,
-            commands::company_overview,
-            commands::create_plan_item,
-            commands::update_plan_item,
-            commands::move_plan_item,
-            commands::set_plan_status,
-            commands::approve_plan,
-            commands::plan_proposed_counts,
-            commands::set_project_goal,
-            commands::goal_proposal_counts,
-            commands::pending_goal_proposal,
-            commands::decide_goal_proposal,
-            commands::dispatch_plan_item,
-            commands::start_planning,
-            commands::cost_report,
-            commands::cost_calls,
-            commands::my_duties,
-            commands::list_docs,
-            commands::read_doc,
-            commands::doc_history,
-            commands::doc_version_diff,
-            commands::lead_update_docs,
-            commands::lead_curate_memory,
-            commands::lead_handle_actions,
-            commands::lead_triage_actions,
-            commands::lead_draft_plan,
-            commands::employee_activities,
-            commands::employee_log,
-            commands::plan_waiting,
-            commands::get_sandbox_domains,
-            commands::check_sandbox_domain,
-            commands::add_sandbox_domain,
-            commands::remove_sandbox_domain,
-            commands::stuck_items,
-            commands::blocked_merges,
-            commands::interventions,
-            commands::record_ui_error,
-            commands::add_intervention_note,
-            commands::start_autopilot,
-            commands::get_keep_awake,
-            commands::set_keep_awake,
-            commands::get_autopilot_config,
-            commands::set_autopilot_config,
-            commands::get_autopilot_resume,
-            commands::set_autopilot_resume,
-            commands::pause_autopilot,
-            commands::stop_autopilot,
-            commands::autopilot_status,
             studio::usage_overview,
             studio::usage_stats,
             studio::usage_calls,
-            commands::usage_sessions,
-            commands::models_overview,
-            commands::set_provider_enabled,
-            commands::add_model,
-            commands::set_model_enabled,
-            commands::remove_model,
-            commands::set_purpose_model,
-            commands::apply_recommended_models,
-            commands::discover_copilot_models,
-            commands::dir_has_content,
-            commands::list_endpoints,
-            commands::add_endpoint,
-            commands::update_endpoint,
-            commands::set_endpoint_enabled,
-            commands::remove_endpoint,
-            commands::set_employee_endpoint,
-            commands::test_endpoint,
-            commands::discover_endpoint_models,
-            commands::install_copilot,
-            commands::set_copilot_program,
-            commands::onboarding_state,
-            commands::run_scan,
-            commands::run_baseline,
-            commands::evaluate_project,
-            commands::confirm_onboarding,
-            commands::check_task,
-            commands::latest_task_check,
-            commands::list_issues,
-            commands::pending_decisions,
-            commands::pending_proposals,
-            commands::create_issue,
-            commands::update_issue,
-            commands::add_issue_option,
-            commands::set_issue_status,
-            commands::decide_issue,
-            commands::list_meetings,
-            commands::meeting_detail,
-            commands::create_meeting,
-            commands::link_meeting_issue,
-            commands::save_minutes,
-            commands::close_meeting,
-            commands::start_standup,
-            commands::get_align_config,
-            commands::set_align_config,
-            commands::align_overview,
-            commands::invite_guest,
-            commands::end_guest,
-            commands::post_meeting_message,
-            commands::draft_minutes,
-            commands::list_memories,
-            commands::add_memory,
-            commands::update_memory,
-            commands::verify_memory,
-            commands::expire_memory,
-            commands::delete_memory,
-            commands::promote_memory,
-            commands::save_meeting_lessons,
-            commands::unverified_counts,
-            commands::preview_retrieval,
-            commands::list_companies,
-            commands::create_company,
-            commands::update_company,
-            commands::employee_cards,
-            commands::update_employee,
-            commands::archive_employee,
-            commands::rename_employee,
-            commands::handover_candidates,
-            commands::handover_prepare,
-            commands::handover_execute,
-            commands::set_employee_level_cap,
-            commands::employee_levels,
-            commands::list_projects,
-            commands::create_project,
-            commands::update_project,
-            commands::archive_project,
-            commands::end_project,
-            commands::discard_project,
-            commands::list_ended_projects,
-            commands::restore_project,
-            commands::list_members,
-            commands::add_member,
-            commands::set_member_role,
-            commands::remove_member,
-            commands::member_pending_work,
-            commands::claude_version,
-            commands::list_employees,
-            commands::add_employee,
-            commands::list_sessions,
-            commands::recent_events,
-            commands::running_employees,
-            commands::run_task,
-            commands::respond_approval,
-            commands::data_dir,
-            commands::repo_status,
-            commands::init_repo,
-            commands::list_task_views,
-            commands::task_diff,
-            commands::merge_task,
-            commands::abandon_task,
-            commands::reveal_in_finder,
-            commands::scheduler_status,
-            commands::scheduler_set_config,
-            commands::get_context_limit,
-            commands::set_context_limit,
-            commands::scheduler_pause,
-            commands::scheduler_override,
-            commands::get_concurrency,
-            commands::set_concurrency,
         ])
         .build(tauri::generate_context!())
         .expect("启动 Crewforge 失败")
         .run(|_app, event| {
-            // 应用退出：把员工的 CLI 进程一起终止，不留下还在改文件的孤儿
+            // 应用退出：把 CLI 进程一起终止，不留下还在改文件的孤儿
             if let tauri::RunEvent::Exit = event {
-                crewforge_core::proc_registry::terminate_all();
+                crewforge_engine::proc_registry::terminate_all();
             }
         });
 }

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChatDetail, Company, Maps, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
+import type { ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Maps, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -46,5 +46,8 @@ export const api = {
   checkDomain: (domain: string) => invoke<Domain>("studio_check_domain", { domain }),
   addDomain: (domain: string) => invoke<void>("studio_add_domain", { domain }),
   removeDomain: (domain: string) => invoke<void>("studio_remove_domain", { domain }),
+  usageOverview: (filter: UsageFilter) => invoke<UsageOverview>("usage_overview", { filter, tzOffsetMinutes: -new Date().getTimezoneOffset() }),
+  usageStats: (filter: UsageFilter, dim: string) => invoke<CostGroup[]>("usage_stats", { filter, dim }),
+  usageCalls: (filter: UsageFilter, page: number, pageSize: number) => invoke<UsagePageData>("usage_calls", { filter, page, pageSize }),
   onChanged: (handler: () => void) => listen("studio://changed", handler),
 };

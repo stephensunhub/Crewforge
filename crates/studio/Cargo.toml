@@ -1,4 +1,4 @@
-# 新版的角色与会话（docs/design-spec-vibe.md 第 7 节）。不依赖数据库和 crewforge-core。
+# 新版的角色与会话（docs/design-spec-vibe.md 第 7 节）。不依赖数据库。
 [package]
 name = "crewforge-studio"
 version.workspace = true

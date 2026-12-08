@@ -59,7 +59,6 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 
 - **MPL-2.0**（文件级弱 copyleft）：Rust 依赖里有 `cssparser`、`cssparser-macros`、`dtoa-short`、`option-ext`、`selectors`；前端构建期工具 `lightningcss`。它们只作为依赖使用，未修改其源码；MPL-2.0 要求的是：对这些文件本身的修改要以 MPL-2.0 公开。
 - **多重许可（`A OR B`）：** 使用者可以任选其一，我们按其中的宽松许可使用（例如 `r-efi` 的 `LGPL-2.1-or-later` 只是三个选项之一，我们不选它）。
-- **SQLite：** `rusqlite` 开启 `bundled` 特性，内置 SQLite，SQLite 本身属于公共领域。
 
 ## 汇总
 

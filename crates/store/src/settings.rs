@@ -45,6 +45,21 @@ pub struct Settings {
     pub models: Vec<Model>,
 }
 
+/// 内置模型清单（设置文件还没有时用它）。Claude 用完整模型名：别名会随 CLI 升级悄悄换版本。
+fn builtin_models() -> Vec<Model> {
+    let claude = [
+        ("claude-opus-5-5", "Claude Opus 5.5", "最强，适合难任务；用量大时很贵"),
+        ("claude-sonnet-5-5", "Claude Sonnet 5.5", "均衡，日常开发"),
+        ("claude-haiku-5-5", "Claude Haiku 5.5", "最便宜最快，适合轻量的活"),
+        ("claude-fable-5-2", "Claude Fable 5.2", ""),
+        ("claude-fable-5-1", "Claude Fable 5.1", ""),
+    ];
+    // Copilot 的备用清单，正常以“读取模型清单”的结果为准
+    let copilot = ["auto", "claude-sonnet-5.5", "claude-opus-5.5", "claude-haiku-5.5", "gpt-6.1-sol", "gemini-3.8-flash", "grok-4.7"];
+    let model = |provider: &str, id: &str, label: &str, note: &str| Model { provider: provider.into(), model_id: id.into(), label: label.into(), note: note.into(), enabled: true, builtin: true };
+    claude.iter().map(|(id, label, note)| model("claude", id, label, note)).chain(copilot.iter().map(|id| model("copilot", id, id, ""))).collect()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -56,16 +71,12 @@ impl Default for Settings {
             sandbox_domains: Vec::new(),
             copilot_program: String::new(),
             disabled_engines: Vec::new(),
-            models: Vec::new(),
+            models: builtin_models(),
         }
     }
 }
 
 const FILE: &str = "settings.toml";
-
-pub fn exists(data_root: &Path) -> bool {
-    data_root.join(FILE).exists()
-}
 
 pub fn load(data_root: &Path) -> Result<Settings> {
     let path = data_root.join(FILE);

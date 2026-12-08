@@ -1,6 +1,6 @@
 //! 使用真实 git 验证工作区隔离、检查点与合并。
 
-use crewforge_core::workspace::{MergeOutcome, WorkspaceManager};
+use crewforge_engine::workspace::{MergeOutcome, WorkspaceManager};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::TempDir;

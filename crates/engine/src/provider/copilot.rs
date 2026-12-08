@@ -5,9 +5,8 @@
 //!   没有列入的操作会被 CLI 直接拒绝，模型能看到被拒的原因并改用别的办法。所以 Copilot 员工不会产生审批请求。
 //! - 没有 `--append-system-prompt`：员工的角色设定放在新会话第一条消息的开头。
 //! - 用量按“高级请求（premium requests）”和 AIU 计量，没有 token 和美元费用，这些数据记为“未知”，不会当成 0。
-//! - 团队协作工具（MCP）用 `--additional-mcp-config` 提供，与 Claude 员工用的是同一个 `crewforge mcp-serve`。
 
-use super::claude::{AgentEvent, ApprovalRequest, Decision, McpLaunch, TurnResult};
+use super::claude::{AgentEvent, ApprovalRequest, Decision, TurnResult};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -15,6 +14,27 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
+
+/// 从 `copilot help config` 的输出里解析出可用模型 id：`model` 一节下面以 `- "id"` 列出。
+pub fn parse_copilot_models(help: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in help.lines() {
+        let t = line.trim();
+        if t.starts_with("`model`:") {
+            inside = true;
+            continue;
+        }
+        if inside {
+            if let Some(id) = t.strip_prefix("- \"").and_then(|r| r.strip_suffix('"')) {
+                out.push(id.to_string());
+            } else if t.starts_with('`') || (t.is_empty() && !out.is_empty()) {
+                break;
+            }
+        }
+    }
+    out
+}
 
 #[derive(Debug, Clone)]
 pub struct CopilotSpec {
@@ -24,7 +44,6 @@ pub struct CopilotSpec {
     pub cwd: PathBuf,
     /// 可执行文件，默认 `copilot`
     pub program: String,
-    pub mcp: Option<McpLaunch>,
     /// 指定模型（--model）；None 用 Copilot 默认
     pub model: Option<String>,
     /// 只读（会议）：不允许写入，只允许查看类命令
@@ -44,7 +63,7 @@ const ALWAYS_DENY: &[&str] = &["git push", "sudo", "ssh", "scp", "curl", "wget",
 
 impl CopilotSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: "copilot".into(), mcp: None, model: None, read_only: false }
+        Self { session_id, resume, persona, cwd, program: "copilot".into(), model: None, read_only: false }
     }
 
     /// 权限参数：见模块说明。
@@ -65,9 +84,6 @@ impl CopilotSpec {
         for c in ALWAYS_DENY {
             deny(&mut a, format!("shell({c}:*)"));
         }
-        if self.mcp.is_some() {
-            allow(&mut a, "crewforge".into());
-        }
         a
     }
 
@@ -86,10 +102,6 @@ impl CopilotSpec {
         if let Some(m) = self.model.as_deref().filter(|m| !m.is_empty()) {
             a.push("--model".into());
             a.push(m.into());
-        }
-        if let Some(m) = &self.mcp {
-            a.push("--additional-mcp-config".into());
-            a.push(m.config_json());
         }
         a.extend(self.permission_args());
         // 新会话：把角色设定放在第一条消息开头（没有单独的系统提示参数）
@@ -283,16 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_server_is_passed_and_allowed() {
-        let mut s = spec();
-        s.mcp = Some(McpLaunch { exe: "/bin/crewforge".into(), args: vec!["mcp-serve".into()] });
-        let a = s.args("x");
-        assert!(a.contains(&"--allow-tool=crewforge".to_string()));
-        let i = a.iter().position(|x| x == "--additional-mcp-config").unwrap();
-        assert!(a[i + 1].contains("crewforge") && a[i + 1].contains("mcp-serve"));
-    }
-
-    #[test]
     fn parses_the_real_event_stream_into_text_tools_and_result() {
         let mut p = CopilotParser::new("sid".into());
         let lines = [
@@ -313,6 +315,13 @@ mod tests {
         let AgentEvent::Result(r2) = p2.feed(r#"{"type":"result","exitCode":2}"#).pop().unwrap() else { panic!() };
         assert!(r2.is_error && r2.subtype == "exit_2");
         assert!(p2.feed("not json").is_empty());
+    }
+
+    #[test]
+    fn parses_the_model_list_from_copilot_help() {
+        let help = "  `model`: AI model to use.\n    - \"claude-sonnet-5.5\"\n    - \"grok-4.7\"\n    - \"kimi-k3\"\n\n  `contextTier`: x\n    - \"nope\"\n";
+        assert_eq!(parse_copilot_models(help), vec!["claude-sonnet-5.5", "grok-4.7", "kimi-k3"]);
+        assert!(parse_copilot_models("nothing here").is_empty());
     }
 
     #[test]

@@ -7,17 +7,16 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 
 - **MPL-2.0**（文件级弱 copyleft）：Rust 依赖里有 `cssparser`、`cssparser-macros`、`dtoa-short`、`option-ext`、`selectors`；前端构建期工具 `lightningcss`。它们只作为依赖使用，未修改其源码；MPL-2.0 要求的是：对这些文件本身的修改要以 MPL-2.0 公开。
 - **多重许可（`A OR B`）：** 使用者可以任选其一，我们按其中的宽松许可使用（例如 `r-efi` 的 `LGPL-2.1-or-later` 只是三个选项之一，我们不选它）。
-- **SQLite：** `rusqlite` 开启 `bundled` 特性，内置 SQLite，SQLite 本身属于公共领域。
 
 ## 汇总
 
-### Rust 依赖（421 个）
-- `MIT OR Apache-2.0`：187 个
-- `MIT`：104 个
+### Rust 依赖（413 个）
+- `MIT OR Apache-2.0`：186 个
+- `MIT`：100 个
 - `Apache-2.0 OR MIT`：33 个
 - `Unicode-3.0`：18 个
 - `Zlib OR Apache-2.0 OR MIT`：17 个
-- `MIT/Apache-2.0`：15 个
+- `MIT/Apache-2.0`：12 个
 - `Unlicense OR MIT`：9 个
 - `MPL-2.0`：5 个
 - `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`：5 个
@@ -97,7 +96,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | combine | 4.6.9 | MIT |
-| cookie | 0.18.2 | MIT OR Apache-2.0 |
+| cookie | 0.18.3 | MIT OR Apache-2.0 |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 |
 | core-graphics | 0.25.0 | MIT OR Apache-2.0 |
@@ -135,8 +134,6 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | equivalent | 1.0.3 | Apache-2.0 OR MIT |
 | erased-serde | 0.4.11 | MIT OR Apache-2.0 |
 | errno | 0.3.14 | MIT OR Apache-2.0 |
-| fallible-iterator | 0.3.0 | MIT/Apache-2.0 |
-| fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
 | field-offset | 0.3.6 | MIT OR Apache-2.0 |
@@ -147,7 +144,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | foreign-types | 0.5.0 | MIT/Apache-2.0 |
 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 |
-| form_urlencoded | 1.2.2 | MIT OR Apache-2.0 |
+| form_urlencoded | 1.2.3 | MIT OR Apache-2.0 |
 | futures-channel | 0.3.34 | MIT OR Apache-2.0 |
 | futures-core | 0.3.34 | MIT OR Apache-2.0 |
 | futures-executor | 0.3.34 | MIT OR Apache-2.0 |
@@ -178,7 +175,6 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | gtk3-macros | 0.18.2 | MIT |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 |
-| hashlink | 0.12.2 | MIT OR Apache-2.0 |
 | heck | 0.4.1 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
 | hex | 0.4.3 | MIT OR Apache-2.0 |
@@ -228,7 +224,6 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | libdbus-sys | 0.2.7 | Apache-2.0/MIT |
 | libloading | 0.7.4 | ISC |
 | libredox | 0.1.25 | MIT |
-| libsqlite3-sys | 0.39.1 | MIT |
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | litemap | 0.8.3 | Unicode-3.0 |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 |
@@ -307,8 +302,6 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | regex-syntax | 0.8.11 | MIT OR Apache-2.0 |
 | reqwest | 0.13.5 | MIT OR Apache-2.0 |
 | rfd | 0.17.2 | MIT |
-| rsqlite-vfs | 0.2.0 | MIT |
-| rusqlite | 0.41.1 | MIT |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -326,7 +319,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | serde_core | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 |
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 |
+| serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 |
 | serde_spanned | 0.6.9 | MIT OR Apache-2.0 |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 |
@@ -346,7 +339,6 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | softbuffer | 0.4.8 | MIT OR Apache-2.0 |
 | soup3 | 0.5.0 | MIT |
 | soup3-sys | 0.5.0 | MIT |
-| sqlite-wasm-rs | 0.6.2 | MIT |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 |
 | static_vcruntime | 3.0.0 | MIT OR Apache-2.0 OR Zlib |
 | string_cache | 0.9.0 | MIT OR Apache-2.0 |
@@ -408,12 +400,11 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | unicode-segmentation | 1.13.3 | MIT OR Apache-2.0 |
-| url | 2.5.8 | MIT OR Apache-2.0 |
+| url | 2.5.9 | MIT OR Apache-2.0 |
 | urlpattern | 0.6.0 | MIT |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT |
 | uuid | 1.29.1 | Apache-2.0 OR MIT |
-| vcpkg | 0.2.15 | MIT/Apache-2.0 |
 | version-compare | 0.2.1 | MIT |
 | version_check | 0.9.5 | MIT/Apache-2.0 |
 | vswhom | 0.1.0 | MIT |

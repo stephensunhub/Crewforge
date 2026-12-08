@@ -52,3 +52,29 @@ export interface Settings { concurrency: number; silence_minutes: number; keep_a
 export interface Domain { domain: string; warning: string | null }
 // 模型页、设置页读写的都是应用数据目录里的文件
 export interface SettingsPage { settings: Settings; builtin_domains: string[]; domains: Domain[]; claude_version: string; data_dir: string }
+// 用量页
+export interface Totals {
+  turns: number; errors: number; cost_usd: number; turns_with_cost: number; input_tokens: number; output_tokens: number;
+  cache_read_tokens: number; cache_creation_tokens: number; turns_with_tokens: number; duration_ms: number; turns_with_duration: number;
+  premium_requests: number;
+}
+export interface CostGroup { key: string; label: string; totals: Totals }
+export interface Latency { p50_ms: number | null; p95_ms: number | null; avg_ttft_ms: number | null; ttft_samples: number }
+export interface ModelUse { model: string; input: number; output: number; cache_read: number; cache_creation: number; cost_usd: number | null }
+export interface UsageFilter {
+  since?: number | null; until?: number | null; provider?: string | null; employeeId?: string | null; projectId?: string | null;
+  model?: string | null; purpose?: string | null; status?: "ok" | "error" | null;
+}
+export interface SeriesPoint { label: string; ts: number; totals: Totals }
+export interface UsageOverview {
+  summary: Totals; granularity: "hour" | "day"; series: SeriesPoint[]; heatmap: SeriesPoint[]; latency: Latency;
+  providers: CostGroup[]; models: CostGroup[]; employees: CostGroup[]; projects: CostGroup[]; median_speed: number | null;
+}
+export interface CallRec {
+  event_id: number; ts: number; session_id: string | null; employee_id: string; employee: string; project_id: string; project: string;
+  purpose: string; purpose_label: string; task_id: string | null; meeting_id: string | null; subject: string; provider: string;
+  models: ModelUse[]; model: string | null; cost_usd: number | null; input_tokens: number | null; output_tokens: number | null;
+  cache_read_tokens: number | null; cache_creation_tokens: number | null; premium_requests: number | null;
+  duration_ms: number | null; ttft_ms: number | null; is_error: boolean; subtype: string;
+}
+export interface UsagePageData { total: number; rows: CallRec[] }

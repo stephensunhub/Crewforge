@@ -1,11 +1,11 @@
-//! 自主推进批次运行期间，让 Mac 不因“空闲”而睡眠。
+//! 有执行在跑时，让 Mac 不因“空闲”而睡眠。
 //!
 //! 系统睡眠时应用、员工的 CLI 子进程和到 LLM 端点的连接都会被暂停；屏保本身不影响进程，
 //! 但很多人的“空闲多久睡眠”设得很短（1 分钟），一旦没有别的程序撑着，批次就停了。
 //! 做法：批次开始时起一个 `caffeinate -i -s -w <本进程>`（`-w` 保证应用退出它也跟着退出），
 //! 没有批次在跑或开关关闭时结束它。只防“空闲睡眠”，不防显示器熄屏，也不防你合上盖子或手动睡眠。
 //!
-//! 开关是全局设置 `keep_awake`（默认开）；改了立即生效，包括正在跑的批次。
+//! 开关是应用设置 `keep_awake`（默认开）；改了立即生效，包括正在跑的执行。
 
 use std::process::{Child, Command};
 use std::sync::{Mutex, OnceLock};
@@ -85,18 +85,6 @@ pub(crate) fn use_command_for_test(program: &str, args: &[&str]) {
     state().lock().unwrap().command = Some((program.into(), args.iter().map(|a| a.to_string()).collect()));
 }
 
-impl crate::db::Db {
-    /// 设置“批次运行期间防止 Mac 空闲睡眠”，默认开。
-    pub fn keep_awake_setting(&self) -> bool {
-        self.get_setting("keep_awake").ok().flatten().map(|v| v != "off").unwrap_or(true)
-    }
-    pub fn set_keep_awake_setting(&self, on: bool) -> anyhow::Result<()> {
-        self.set_setting("keep_awake", if on { "on" } else { "off" })?;
-        set_enabled(on);
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,18 +112,6 @@ mod tests {
         set_enabled(false);
         assert!(!holding(), "跑的时候关掉开关：立刻放开");
         drop(h3);
-        set_enabled(false);
-    }
-
-    #[test]
-    fn the_setting_defaults_to_on_and_is_remembered() {
-        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let db = crate::db::Db::open_memory().unwrap();
-        assert!(db.keep_awake_setting(), "默认开");
-        db.set_keep_awake_setting(false).unwrap();
-        assert!(!db.keep_awake_setting());
-        db.set_keep_awake_setting(true).unwrap();
-        assert!(db.keep_awake_setting());
         set_enabled(false);
     }
 }

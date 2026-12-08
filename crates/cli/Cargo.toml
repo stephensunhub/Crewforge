@@ -10,7 +10,7 @@ name = "crewforge"
 path = "src/main.rs"
 
 [dependencies]
-crewforge-core = { path = "../core" }
+crewforge-engine = { path = "../engine" }
 crewforge-store = { path = "../store" }
 crewforge-studio = { path = "../studio" }
 anyhow.workspace = true

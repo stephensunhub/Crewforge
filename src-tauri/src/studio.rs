@@ -1,13 +1,15 @@
 //! 新版（文件存储 + 角色会话）的命令：薄封装，业务在 crewforge-studio。
 //! 流程在后台执行，进展通过 `studio://changed` 事件通知界面重新读取。
 
-use crewforge_core::cost::Group;
-use crewforge_core::provider::claude::{AgentEvent, ApprovalRequest, Decision};
-use crewforge_core::usage::{self, CallRec, UsageFilter, UsageOverview, UsagePage};
+use crewforge_engine::keep_awake;
+use crewforge_engine::provider::claude::{self, AgentEvent, ApprovalRequest, Decision};
+use crewforge_engine::provider::copilot::parse_copilot_models;
+use crewforge_engine::sandbox::{self, BUILTIN_DOMAINS};
 use crewforge_store::app::{AppData, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::prepare::{self, Preparation};
+use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::{implement, maps, session::PREPARE, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
@@ -151,10 +153,10 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
     let host = Host { studio, handle, project_id, requirement };
     host.notify();
     let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
-    crewforge_core::keep_awake::set_enabled(keep_awake);
+    keep_awake::set_enabled(keep_awake);
     tauri::async_runtime::spawn(async move {
         // 执行期间不让 Mac 空闲睡眠（设置里可关）
-        let _awake = crewforge_core::keep_awake::hold();
+        let _awake = keep_awake::hold();
         let id = host.requirement.clone();
         let result = match action {
             Action::Advance => flow::advance(&mut app, &target, &id, &host, &host).await,
@@ -401,32 +403,8 @@ fn change(edit: impl FnOnce(&mut Settings) -> Result<()>) -> Result<()> {
     let mut current = settings::load(&root).map_err(text)?;
     edit(&mut current)?;
     settings::save(&root, &current).map_err(text)?;
-    crewforge_core::keep_awake::set_enabled(current.keep_awake);
+    keep_awake::set_enabled(current.keep_awake);
     Ok(())
-}
-
-/// 第一次启动新版时，把旧库里还用得上的配置读一次写进 settings.toml；旧库不改。
-pub fn import_old_settings(db: &crewforge_core::db::Db) -> Result<()> {
-    let root = data_root()?;
-    if settings::exists(&root) {
-        return Ok(());
-    }
-    let models = db
-        .list_models(None)
-        .map_err(text)?
-        .into_iter()
-        .map(|m| Model { provider: m.provider, model_id: m.model_id, label: m.label, note: m.note, enabled: m.enabled, builtin: m.builtin })
-        .collect();
-    let old = |key: &str| db.get_setting(key).ok().flatten().unwrap_or_default();
-    let imported = Settings {
-        models,
-        sandbox_domains: db.custom_sandbox_domains(),
-        copilot_program: old("copilot_program"),
-        concurrency: old("concurrency").parse().unwrap_or(Settings::default().concurrency),
-        keep_awake: db.keep_awake_setting(),
-        ..Default::default()
-    };
-    settings::save(&root, &imported).map_err(text)
 }
 
 #[derive(Serialize)]
@@ -459,7 +437,7 @@ fn copilot_program(current: &Settings) -> String {
 }
 
 async fn version_of(program: &str) -> Option<String> {
-    crewforge_core::provider::claude::detect(program).await.ok()
+    claude::detect(program).await.ok()
 }
 
 #[tauri::command]
@@ -560,7 +538,7 @@ fn add_discovered(ids: Vec<String>) -> Result<usize> {
 pub async fn studio_discover_copilot_models() -> Result<usize> {
     let program = copilot_program(&settings::load(&data_root()?).map_err(text)?);
     let out = tokio::process::Command::new(&program).args(["help", "config"]).output().await.map_err(|e| format!("无法运行 {program}：{e}"))?;
-    let ids = crewforge_core::models::parse_copilot_models(&String::from_utf8_lossy(&out.stdout));
+    let ids = parse_copilot_models(&String::from_utf8_lossy(&out.stdout));
     if ids.is_empty() {
         return Err("没有从 Copilot CLI 的说明里读到模型清单（版本可能变了）。可以手动添加模型。".into());
     }
@@ -602,13 +580,13 @@ pub async fn studio_settings() -> Result<SettingsPage> {
     let root = data_root()?;
     let current = settings::load(&root).map_err(text)?;
     Ok(SettingsPage {
-        builtin_domains: crewforge_core::sandbox_net::BUILTIN_DOMAINS.to_vec(),
+        builtin_domains: BUILTIN_DOMAINS.to_vec(),
         domains: current
             .sandbox_domains
             .iter()
-            .map(|d| Domain { domain: d.clone(), warning: crewforge_core::sandbox_net::shared_host_warning(d) })
+            .map(|d| Domain { domain: d.clone(), warning: sandbox::shared_host_warning(d) })
             .collect(),
-        claude_version: crewforge_core::provider::claude::detect("claude").await.unwrap_or_else(|e| format!("未检测到：{e}")),
+        claude_version: claude::detect("claude").await.unwrap_or_else(|e| format!("未检测到：{e}")),
         data_dir: root.to_string_lossy().into_owned(),
         settings: current,
     })
@@ -629,15 +607,15 @@ pub async fn studio_save_limits(concurrency: u32, silence_minutes: u32, pause_at
 /// 加入前先看：规整后的域名、是否共享托管（要提醒风险）。
 #[tauri::command]
 pub async fn studio_check_domain(domain: String) -> Result<Domain> {
-    let domain = crewforge_core::sandbox_net::normalize_domain(&domain).map_err(text)?;
-    Ok(Domain { warning: crewforge_core::sandbox_net::shared_host_warning(&domain), domain })
+    let domain = sandbox::normalize_domain(&domain).map_err(text)?;
+    Ok(Domain { warning: sandbox::shared_host_warning(&domain), domain })
 }
 
 #[tauri::command]
 pub async fn studio_add_domain(domain: String) -> Result<()> {
-    let domain = crewforge_core::sandbox_net::normalize_domain(&domain).map_err(text)?;
+    let domain = sandbox::normalize_domain(&domain).map_err(text)?;
     change(|s| {
-        if !s.sandbox_domains.contains(&domain) && !crewforge_core::sandbox_net::BUILTIN_DOMAINS.contains(&domain.as_str()) {
+        if !s.sandbox_domains.contains(&domain) && !BUILTIN_DOMAINS.contains(&domain.as_str()) {
             s.sandbox_domains.push(domain);
         }
         Ok(())

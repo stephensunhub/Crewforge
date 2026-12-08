@@ -52,7 +52,7 @@ impl Policy {
         Self { workdir: normalize(&workdir), real_workdir: real, read_only, sandboxed: false }
     }
 
-    /// 只读策略：会议讨论等场景，员工只能查看代码，任何写入或其他操作都被直接拒绝。
+    /// 只读策略（复核、讨论）：只能查看代码，任何写入或其他操作都被直接拒绝。
     pub fn read_only(workdir: impl Into<PathBuf>) -> Self {
         Self::build(workdir.into(), true)
     }
@@ -68,10 +68,6 @@ impl Policy {
         if READ_ONLY_TOOLS.contains(&tool) {
             return PolicyDecision::Allow("只读工具");
         }
-        // 我们自己的团队协作工具只写入"提议"（议题、记忆候选），不改代码，也无权拍板，只读模式下同样允许
-        if tool.starts_with("mcp__crewforge__") {
-            return PolicyDecision::Allow("团队协作工具");
-        }
         if self.read_only {
             if tool == "Bash" {
                 let cmd = input.get("command").and_then(Value::as_str).unwrap_or("").trim();
@@ -80,9 +76,9 @@ impl Policy {
                 }
             }
             if tool == "Bash" {
-                return PolicyDecision::Deny("会议是只读模式：只能执行单条查看类命令（ls、cat、head、tail、wc、grep、rg、git status/diff/log/show），不能用 ; & | 等串联，不能构建、测试或运行程序。没法验证的事请在发言里写“未验证：原因”，不要再重试命令。".to_string());
+                return PolicyDecision::Deny("这次是只读模式：只能执行单条查看类命令（ls、cat、head、tail、wc、grep、rg、git status/diff/log/show），不能用 ; & | 等串联，不能构建、测试或运行程序。没法验证的事请在回复里写“未验证：原因”，不要再重试命令。".to_string());
             }
-            return PolicyDecision::Deny(format!("会议中为只读模式，不允许使用 {tool}（只能读文件、查 git 记录）；没法验证的事请写“未验证：原因”"));
+            return PolicyDecision::Deny(format!("这次是只读模式，不允许使用 {tool}（只能读文件、查 git 记录）；没法验证的事请写“未验证：原因”"));
         }
         if WRITE_TOOLS.contains(&tool) {
             let path = ["file_path", "notebook_path", "path"]
@@ -293,14 +289,9 @@ mod tests {
     }
 
     #[test]
-    fn own_team_tools_are_allowed_but_other_mcp_tools_are_not() {
-        for p in [Policy::new("/w"), Policy::read_only("/w")] {
-            assert!(matches!(p.decide("mcp__crewforge__propose_issue", &json!({})), PolicyDecision::Allow(_)));
-        }
-        assert!(matches!(Policy::new("/w").decide("mcp__other__thing", &json!({})), PolicyDecision::Ask(_)));
+    fn mcp_tools_are_never_allowed_on_their_own() {
+        assert!(matches!(Policy::new("/w").decide("mcp__crewforge__x", &json!({})), PolicyDecision::Ask(_)));
         assert!(matches!(Policy::read_only("/w").decide("mcp__other__thing", &json!({})), PolicyDecision::Deny(_)));
-        // 名字相近但不是我们的，不能被放行
-        assert!(matches!(Policy::new("/w").decide("mcp__crewforgeX__a", &json!({})), PolicyDecision::Ask(_)));
     }
 
     #[test]

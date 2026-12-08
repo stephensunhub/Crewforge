@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
-import type { CallRec, CostGroup, CostReport, EventRow, SeriesPoint, Totals, UsageFilter, UsageOverview, UsagePageData, SessionsView } from "./types";
+import { api } from "./studio/api";
+import type { CallRec, CostGroup, SeriesPoint, Totals, UsageFilter, UsageOverview, UsagePageData } from "./studio/types";
 
 // ---------- 格式化 ----------
 const fmtInt = (n: number) => n.toLocaleString("zh-CN");
@@ -37,7 +37,6 @@ function resolveRange(p: Preset, from: string, to: string): { since: number | nu
     default: return { since: null, until: null };
   }
 }
-const daysOf = (p: Preset): number | null => (p === "today" ? 1 : p === "1d" ? 1 : p === "7d" ? 7 : p === "14d" ? 14 : p === "30d" ? 30 : null);
 
 // ---------- 记住用户的选择 ----------
 function useRemembered<T extends string | number | boolean>(key: string, init: T): [T, (v: T) => void] {
@@ -298,92 +297,12 @@ function StatsTable({ groups, nameLabel }: { groups: CostGroup[]; nameLabel: str
   );
 }
 
-// ---------- 效率与额度（沿用成本页的内容） ----------
-function Efficiency({ days }: { days: number | null }) {
-  const [r, setR] = useState<CostReport | null>(null);
-  useEffect(() => { void api.costReport(days).then(setR).catch(() => undefined); }, [days]);
-  if (!r) return <div className="hint" style={{ padding: 16 }}>加载中…</div>;
-  const e = r.efficiency, q = r.quota_now;
-  return (
-    <div style={{ padding: 16, display: "grid", gap: 16 }}>
-      <div>
-        <h4 className="group-title">Claude 订阅额度（所有 Claude 员工共享同一份）</h4>
-        {!q ? <div className="hint">还没有额度数据。</div> : (
-          <div className="qgrid">
-            {([["5 小时窗口", q.five_hour], ["7 天窗口", q.seven_day]] as const).map(([l, v]) => (
-              <div className="qmeter" key={l}><div className="qtop"><b>{l}</b><span className={(v ?? 0) > 0.85 ? "bad" : ""}>{v == null ? "未知" : `${(v * 100).toFixed(0)}%`}</span></div>
-                <div className="meter wide"><i className={(v ?? 0) > 0.85 ? "hot" : ""} style={{ width: `${Math.min(100, (v ?? 0) * 100)}%` }} /></div></div>
-            ))}
-          </div>
-        )}
-        <div className="hint" style={{ marginTop: 6 }}>GitHub Copilot 没有额度读数，只能按“高级请求”计数。</div>
-      </div>
-      <div>
-        <h4 className="group-title">省 token 效率</h4>
-        <table className="cost-table"><tbody>
-          <tr><td><b>平均每轮上下文</b></td><td>{e.avg_context_per_turn == null ? "—" : `${fmtTok(Math.round(e.avg_context_per_turn))} token`}</td></tr>
-          <tr><td><b>缓存命中率</b></td><td>{pct(e.cache_hit_ratio)}</td></tr>
-          <tr><td><b>会话复用率</b></td><td>{e.total_starts === 0 ? "—" : `${pct(e.resumed_starts / e.total_starts)}（${e.resumed_starts}/${e.total_starts}）`}</td></tr>
-          <tr><td><b>每个任务平均轮数</b></td><td>{e.avg_turns_per_task == null ? "—" : e.avg_turns_per_task.toFixed(1)}</td></tr>
-          <tr><td><b>记忆注入</b></td><td>{e.memory_injections === 0 ? "—" : `${e.memory_injections} 次，平均 ${(e.memory_items / e.memory_injections).toFixed(1)} 条 / ${Math.round(e.memory_chars / e.memory_injections)} 字`}</td></tr>
-          <tr><td><b>会议发言</b></td><td>人类 {e.meeting_human_messages} 条，AI {e.meeting_agent_replies} 条</td></tr>
-          <tr><td><b>执行失败 / 会话恢复</b></td><td>{e.failed_runs} / {e.recovered_sessions}</td></tr>
-        </tbody></table>
-      </div>
-      <div>
-        <h4 className="group-title">花费最多的任务</h4>
-        {r.top_tasks.length === 0 ? <div className="hint">暂无任务数据</div> : (
-          <table className="cost-table"><thead><tr><th>任务</th><th>员工</th><th>项目</th><th>轮数</th><th>估算费用</th></tr></thead>
-            <tbody>{r.top_tasks.map((x) => <tr key={x.task_id}><td><b>{x.title}</b></td><td>{x.employee}</td><td>{x.project}</td><td>{x.totals.turns}</td><td>{x.totals.turns_with_cost === 0 ? "—" : fmtCost(x.totals.cost_usd)}</td></tr>)}</tbody></table>
-        )}
-      </div>
-    </div>
-  );
-}
-
 // ---------- 页面 ----------
-type Tab = "logs" | "sessions" | "model" | "employee" | "project" | "purpose" | "efficiency";
-function SessionsTable({ refreshKey, onError }: { refreshKey: number; onError: (m: string) => void }) {
-  const [v, setV] = useState<SessionsView | null>(null);
-  useEffect(() => { void api.usageSessions().then(setV).catch((e) => onError(String(e))); }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
-  if (!v) return <div className="empty" style={{ padding: 16 }}>加载中…</div>;
-  if (v.sessions.length === 0) return <div className="empty" style={{ padding: 16 }}>还没有员工会话。</div>;
-  const base = (p: string) => p.split("/").filter(Boolean).slice(-2).join("/");
-  return (
-    <div style={{ overflowX: "auto" }}>
-      <div className="muted" style={{ padding: "8px 12px", fontSize: 12 }}>
-        {v.limit > 0 ? `上下文超过 ${fmtTok(v.limit)} 后，该员工的下一次任务会换成新会话（设置项 context_limit，0 为不限）。` : "未设置上下文上限（context_limit = 0）。"}
-        上下文越大，每一步越贵。
-      </div>
-      <div style={{ overflowX: "auto" }}>
-      <table className="cost-table u-table">
-        <thead><tr><th>员工</th><th>目录</th><th>状态</th><th>当前上下文</th><th>占上限</th><th>最近活动</th><th>已换新</th></tr></thead>
-        <tbody>{v.sessions.map((x) => {
-          const c = x.context_tokens, ratio = c != null && v.limit > 0 ? c / v.limit : null;
-          const cls = ratio == null ? "" : ratio >= 1 ? "bad" : ratio >= 0.7 ? "warn" : "";
-          return (
-            <tr key={x.session_id}>
-              <td><b>{x.employee}</b> <span className="muted">{x.provider}</span></td>
-              <td title={x.path}>{base(x.path)}</td>
-              <td>{x.status === "running" ? "运行中" : "空闲"}</td>
-              <td className={cls}>{c == null ? (x.provider === "copilot" ? "不提供" : "—") : fmtTok(c)}</td>
-              <td className={cls}>{ratio == null ? "—" : `${Math.round(ratio * 100)}%${ratio >= 1 ? "（下次换新）" : ""}`}</td>
-              <td>{new Date(x.updated_at).toLocaleString("zh-CN", { hour12: false })}</td>
-              <td>{x.rotations > 0 ? `${x.rotations} 次` : "—"}</td>
-            </tr>
-          );
-        })}</tbody>
-      </table>
-      </div>
-    </div>
-  );
-}
-
-// 员工会话和效率分析依赖旧版数据，新流程没有，先不显示
+type Tab = "logs" | "model" | "employee" | "project" | "purpose";
 const TABS: [Tab, string][] = [["logs", "请求明细"], ["model", "模型"], ["employee", "角色"], ["project", "项目"], ["purpose", "用途"]];
-const PURPOSES: [string, string][] = [["task", "开发任务"], ["meeting", "会议发言"], ["minutes", "纪要起草"], ["onboarding", "导入评估"]];
+const PURPOSES: [string, string][] = [["design", "设计"], ["review", "复核"], ["cases", "用例"], ["split", "拆任务"], ["revise", "按意见修改"], ["discuss", "项目准备"], ["setup", "搭测试框架"], ["test", "写测试"], ["implement", "实现"], ["maps", "更新地图"], ["vibe", "对话"]];
 
-export function UsageView({ events, onError }: { events: EventRow[]; onError: (m: string) => void }) {
+export function UsageView({ onError }: { onError: (m: string) => void }) {
   const [preset, setPreset] = useRemembered<Preset>("usage.preset", "7d");
   const [from, setFrom] = useRemembered<string>("usage.from", "");
   const [to, setTo] = useRemembered<string>("usage.to", "");
@@ -406,22 +325,21 @@ export function UsageView({ events, onError }: { events: EventRow[]; onError: (m
   const filter: UsageFilter = useMemo(() => ({ ...range, provider, employeeId: employee, projectId: project, model, purpose, status }), [range, provider, employee, project, model, purpose, status]);
   const fkey = JSON.stringify(filter);
 
-  const lastEvent = useMemo(() => events.reduce((m, e) => (e.kind === "turn_result" ? Math.max(m, e.id) : m), 0), [events]);
   const load = useCallback(async () => {
     try { setOv(await api.usageOverview(filter)); } catch (e) { onError(String(e)); }
   }, [fkey]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { void load(); }, [load, lastEvent, tick]);
+  useEffect(() => { void load(); }, [load, tick]);
   useEffect(() => {
-    if (tab === "logs" || tab === "efficiency" || tab === "sessions") return;
+    if (tab === "logs") return;
     void api.usageStats(filter, tab).then(setStats).catch((e) => onError(String(e)));
-  }, [tab, fkey, lastEvent, tick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, fkey, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (refreshMs <= 0) return; const t = window.setInterval(() => setTick((x) => x + 1), refreshMs); return () => window.clearInterval(t); }, [refreshMs]);
   const lastLoaded = useRef(Date.now());
   useEffect(() => { if (ov) lastLoaded.current = Date.now(); }, [ov]);
 
   if (!ov) return <div className="hint" style={{ padding: 20 }}>加载中…</div>;
   const t = ov.summary;
-  const counts: Record<Tab, number | null> = { logs: t.turns, sessions: null, model: ov.models.length, employee: ov.employees.length, project: ov.projects.length, purpose: null, efficiency: null };
+  const counts: Record<Tab, number | null> = { logs: t.turns, model: ov.models.length, employee: ov.employees.length, project: ov.projects.length, purpose: null };
   const clearAll = () => { setProvider(null); setEmployee(null); setProject(null); setModel(null); setPurpose(null); setStatus(null); };
   const anyFilter = provider || employee || project || model || purpose || status;
 
@@ -431,7 +349,7 @@ export function UsageView({ events, onError }: { events: EventRow[]; onError: (m
         <div><h2>用量</h2>
           <div className="hint">每次调用结束时记录的真实数据。<b>费用是 CLI 报告的等值估算，不是订阅账单上的实际扣费</b>；没有的数据显示“—”，不按 0 计入。</div></div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <span className="hint" title="数据随每次调用结束自动更新">更新于 {hm(lastLoaded.current).slice(6)}</span>
+          <span className="hint" title="点“刷新”读取最新记录">更新于 {hm(lastLoaded.current).slice(6)}</span>
           <button className="btn" onClick={() => setTick((x) => x + 1)}>刷新</button>
           <button className="btn" onClick={() => setSettings((v) => !v)} aria-label="用量设置">⚙</button>
         </div>
@@ -442,7 +360,7 @@ export function UsageView({ events, onError }: { events: EventRow[]; onError: (m
           <h4 className="group-title">用量设置</h4>
           <label className="hint" style={{ display: "flex", gap: 8, alignItems: "center" }}>自动刷新
             <select value={refreshMs} onChange={(e) => setRefreshMs(Number(e.target.value))}>
-              <option value={0}>仅在有新调用时</option><option value={10000}>每 10 秒</option><option value={30000}>每 30 秒</option><option value={60000}>每 60 秒</option>
+              <option value={0}>只在打开和点刷新时</option><option value={10000}>每 10 秒</option><option value={30000}>每 30 秒</option><option value={60000}>每 60 秒</option>
             </select>
           </label>
           <div className="hint" style={{ marginTop: 8 }}>价格：费用直接采用 Claude CLI 报告的估算，不自己按单价重算，所以这里没有价格表。Copilot 只按“高级请求”计数。</div>
@@ -505,13 +423,11 @@ export function UsageView({ events, onError }: { events: EventRow[]; onError: (m
             </button>
           ))}
         </div>
-        {tab === "logs" && <LogTable filter={filter} refreshKey={lastEvent + tick} onOpen={setDetail} />}
-        {tab === "sessions" && <SessionsTable refreshKey={lastEvent + tick} onError={onError} />}
+        {tab === "logs" && <LogTable filter={filter} refreshKey={tick} onOpen={setDetail} />}
         {tab === "model" && <StatsTable groups={stats} nameLabel="模型" />}
         {tab === "employee" && <StatsTable groups={stats} nameLabel="角色" />}
         {tab === "project" && <StatsTable groups={stats} nameLabel="项目" />}
         {tab === "purpose" && <StatsTable groups={stats} nameLabel="用途" />}
-        {tab === "efficiency" && <Efficiency days={daysOf(preset)} />}
       </section>
 
       {detail && <Detail r={detail} onClose={() => setDetail(null)} />}

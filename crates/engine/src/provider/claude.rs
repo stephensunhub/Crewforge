@@ -6,7 +6,7 @@
 //!   宿主通过 stdin 回复 `control_response`
 //! - 隔离用户的全局配置：`--setting-sources ""`（不加载任何设置来源，因此没有 hooks、
 //!   用户安装的插件、CLAUDE.md）+ `--disable-slash-commands` + `--strict-mcp-config`。
-//!   不用 `--safe-mode`：实测它会把 `--mcp-config` 一起关掉，而我们需要通过 MCP 给员工提供协作工具。
+//!   不用 `--safe-mode`：实测它会把 `--mcp-config` 一起关掉，而`--strict-mcp-config` 需要它配合。
 //!   登录（keychain）不受影响。
 //! - 宿主必须一直持有 stdin，直到本轮结束，否则正在等待的工具调用会失败
 
@@ -23,13 +23,11 @@ pub struct ClaudeSpec {
     pub session_id: String,
     /// true：`--resume` 恢复已有会话；false：`--session-id` 创建新会话
     pub resume: bool,
-    /// 员工身份说明，通过 `--append-system-prompt` 注入
+    /// 角色说明，通过 `--append-system-prompt` 注入
     pub persona: String,
     pub cwd: PathBuf,
     /// 可执行文件，默认 `claude`
     pub program: String,
-    /// 提供给员工的团队协作工具（MCP 服务器）；None 表示不提供
-    pub mcp: Option<McpLaunch>,
     /// 指定模型（--model）；None 用 CLI 默认
     pub model: Option<String>,
     /// 命令沙箱（macOS Seatbelt，由 CLI 自带）：沙箱内的命令不再逐条审批，
@@ -37,26 +35,11 @@ pub struct ClaudeSpec {
     pub sandbox: Option<Vec<PathBuf>>,
     /// 沙箱里额外允许访问的域名（用户在全局设置里加的）
     pub extra_domains: Vec<String>,
-    /// 额外注入给 CLI 子进程的环境变量（连自定义 LLM 端点时用）；只作用于这个进程
-    pub env: Vec<(String, String)>,
-}
-
-/// 如何启动我们自己的 MCP 服务器进程（就是 crewforge 可执行文件的 `mcp-serve` 子命令）。
-#[derive(Debug, Clone)]
-pub struct McpLaunch {
-    pub exe: PathBuf,
-    pub args: Vec<String>,
-}
-
-impl McpLaunch {
-    pub fn config_json(&self) -> String {
-        json!({"mcpServers": {"crewforge": {"command": self.exe.to_string_lossy(), "args": self.args}}}).to_string()
-    }
 }
 
 impl ClaudeSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: "claude".into(), mcp: None, model: None, sandbox: None, extra_domains: Vec::new(), env: Vec::new() }
+        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new() }
     }
 
     pub fn args(&self) -> Vec<String> {
@@ -73,9 +56,9 @@ impl ClaudeSpec {
         ]
         .map(String::from)
         .into();
-        // 总是传 --mcp-config：配合 --strict-mcp-config，既屏蔽用户自己的 MCP 服务器，又只开放我们提供的
+        // 传空的 --mcp-config 并配合 --strict-mcp-config：屏蔽用户自己的 MCP 服务器
         a.push("--mcp-config".into());
-        a.push(self.mcp.as_ref().map(McpLaunch::config_json).unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()));
+        a.push(r#"{"mcpServers":{}}"#.into());
         if let Some(m) = self.model.as_deref().filter(|m| !m.is_empty()) {
             a.push("--model".into());
             a.push(m.into());
@@ -291,7 +274,6 @@ impl ClaudeProcess {
     pub async fn spawn(spec: &ClaudeSpec, prompt: &str) -> Result<Self> {
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args())
-            .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .current_dir(&spec.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -416,18 +398,6 @@ mod tests {
         let a = s.args();
         assert!(a.windows(2).any(|w| w == ["--resume", "sid"]));
         assert!(!a.contains(&"--append-system-prompt".to_string()));
-    }
-
-    #[test]
-    fn mcp_config_points_at_our_own_server_with_fixed_identity() {
-        let mut s = ClaudeSpec::new("sid".into(), false, String::new(), ".".into());
-        s.mcp = Some(McpLaunch { exe: "/bin/crewforge".into(), args: vec!["mcp-serve".into(), "--employee".into(), "e1".into()] });
-        let a = s.args();
-        let i = a.iter().position(|x| x == "--mcp-config").unwrap();
-        let v: Value = serde_json::from_str(&a[i + 1]).unwrap();
-        assert_eq!(v["mcpServers"]["crewforge"]["command"], "/bin/crewforge");
-        assert_eq!(v["mcpServers"]["crewforge"]["args"], json!(["mcp-serve", "--employee", "e1"]));
-        assert_eq!(v["mcpServers"].as_object().unwrap().len(), 1, "只有我们自己的服务器");
     }
 
     #[test]

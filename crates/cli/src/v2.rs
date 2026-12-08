@@ -1,9 +1,7 @@
-//! `crewforge v2 …`：新版（文件存储 + 角色会话）的命令行入口。不打开旧版数据库。
-//!
-//! 数据目录是旧版数据目录下的 v2/（同样受 CREWFORGE_HOME 控制）。
+//! `crewforge v2 …` 的各个子命令。数据目录和应用相同。
 
 use anyhow::{Context, Result, bail};
-use crewforge_core::provider::claude::{AgentEvent, ApprovalRequest, Decision};
+use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::{NewRequirement, Repo};
 use crewforge_studio::role::Role;

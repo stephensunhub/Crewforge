@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-crewforge-core = { path = "../crates/core" }
+crewforge-engine = { path = "../crates/engine" }
 crewforge-store = { path = "../crates/store" }
 crewforge-studio = { path = "../crates/studio" }
 tauri = { version = "2", features = [] }

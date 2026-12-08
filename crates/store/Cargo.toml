@@ -1,5 +1,5 @@
 # 新版存储：项目内容放仓库 Markdown，应用数据用 TOML / JSONL。
-# 有意不依赖 rusqlite 和 crewforge-core（设计见 docs/design-spec-vibe.md）。
+# 有意不用数据库（设计见 docs/design-spec-vibe.md）。
 [package]
 name = "crewforge-store"
 version.workspace = true
