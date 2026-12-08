@@ -9,7 +9,7 @@ npm run tauri build -- --bundles app
 if [ -z "$CREWFORGE_FORCE" ]; then
   zero=0; waited=0
   while [ $zero -lt 3 ]; do
-    if pgrep -f 'claude -p' >/dev/null; then zero=0; else zero=$((zero+1)); fi
+    if pgrep -f '^[^ ]*claude -p( |$)' >/dev/null; then zero=0; else zero=$((zero+1)); fi
     [ $zero -ge 3 ] && break
     waited=$((waited+1))
     if [ $waited -gt 720 ]; then echo "等了 1 小时一直有员工在干活，没有安装（已构建好，可稍后重跑）"; exit 1; fi
