@@ -13,7 +13,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: 核心测试
-        run: cargo test -p crewforge-core
+        run: cargo test -p crewforge-core -p crewforge-engine -p crewforge-store -p crewforge-studio
       - name: Tauri 端检查
         run: cargo check -p crewforge-app
 
