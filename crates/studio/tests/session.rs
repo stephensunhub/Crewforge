@@ -67,7 +67,7 @@ impl Fixture {
     }
 
     async fn run(&mut self, target: &str, role: Role, instruction: &str, approver: &Deny) -> anyhow::Result<Outcome> {
-        let request = Request { project: &self.project, target, role, instruction };
+        let request = Request { project: &self.project, target, role, instruction, read_only: false };
         session::run(&mut self.app, &request, approver, &|_| {}).await
     }
 

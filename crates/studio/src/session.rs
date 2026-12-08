@@ -33,6 +33,8 @@ pub struct Request<'a> {
     pub target: &'a str,
     pub role: Role,
     pub instruction: &'a str,
+    /// 只看不改（复核）：写操作直接拒绝，任何改动都不提交
+    pub read_only: bool,
 }
 
 #[derive(Debug)]
@@ -56,7 +58,7 @@ pub async fn run<A: Approver>(
     approver: &A,
     on_event: &(dyn Fn(&AgentEvent) + Sync),
 ) -> Result<Outcome> {
-    let Request { project, target, role, instruction } = *request;
+    let Request { project, target, role, instruction, read_only } = *request;
     let requirement = target.split('-').next().unwrap_or(target);
     if requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit()) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
@@ -95,11 +97,11 @@ pub async fn run<A: Approver>(
     let system = prompt::system(role, &worktree);
     let record = json!({
         "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
-        "model": config.model, "session_id": session_id,
+        "model": config.model, "session_id": session_id, "read_only": read_only,
     });
     app.append_event("run_started", Some(&project.id), merge(&record, json!({"resumed": resumed, "instruction": instruction})))?;
 
-    let turn = execute(app, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, approver, on_event).await;
+    let turn = execute(app, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, read_only, approver, on_event).await;
     let result = match turn {
         Ok(result) => result,
         Err(e) => {
@@ -110,7 +112,7 @@ pub async fn run<A: Approver>(
 
     let changed = changed_files(&worktree, &base).await?;
     let pick = |want: Access| changed.iter().filter(|p| role.access(p) == want).cloned().collect::<Vec<_>>();
-    let (forbidden, review) = (pick(Access::Forbidden), pick(Access::NeedsReview));
+    let (forbidden, review) = if read_only { (changed.clone(), Vec::new()) } else { (pick(Access::Forbidden), pick(Access::NeedsReview)) };
     let mut commit = None;
     if !forbidden.is_empty() {
         // 会话自己提交过的话退回到改动状态，文件内容保留
@@ -155,6 +157,7 @@ async fn execute<A: Approver>(
     resume: bool,
     system: String,
     message: &str,
+    read_only: bool,
     approver: &A,
     on_event: &(dyn Fn(&AgentEvent) + Sync),
 ) -> Result<TurnResult> {
@@ -165,6 +168,7 @@ async fn execute<A: Approver>(
             spec.program = config.program.clone();
         }
         spec.model = model;
+        spec.read_only = read_only;
         (AgentProcess::Copilot(CopilotProcess::spawn(&spec, message).await?), Policy::new(worktree))
     } else {
         let mut spec = ClaudeSpec::new(session_id.into(), resume, system, worktree.into());
@@ -172,8 +176,14 @@ async fn execute<A: Approver>(
             spec.program = config.program.clone();
         }
         spec.model = model;
-        spec.sandbox = Some(sandbox_writable_dirs(worktree));
-        (AgentProcess::Claude(ClaudeProcess::spawn(&spec, message).await?), Policy::new(worktree).sandboxed())
+        let policy = if read_only {
+            // 不开沙箱，让每个写操作和命令都经过只读策略
+            Policy::read_only(worktree)
+        } else {
+            spec.sandbox = Some(sandbox_writable_dirs(worktree));
+            Policy::new(worktree).sandboxed()
+        };
+        (AgentProcess::Claude(ClaudeProcess::spawn(&spec, message).await?), policy)
     };
 
     let outcome: Result<TurnResult> = async {
@@ -220,7 +230,7 @@ async fn execute<A: Approver>(
 }
 
 /// 一个需求一个工作区和分支 `req/<编号>`，各角色先后在里面工作。
-async fn prepare_worktree(data_root: &Path, repo: &Path, requirement: &str) -> Result<(PathBuf, String)> {
+pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement: &str) -> Result<(PathBuf, String)> {
     let manager = WorkspaceManager::new(data_root);
     let worktree = manager.worktree_path(repo, requirement);
     let branch = format!("req/{requirement}");
@@ -254,7 +264,7 @@ async fn changed_files(worktree: &Path, base: &str) -> Result<Vec<String>> {
 }
 
 /// 不转义中文路径。
-async fn git(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let mut all = vec!["-c", "core.quotepath=false"];
     all.extend_from_slice(args);
     Ok(git_output(dir, &all).await?.trim_end().to_string())

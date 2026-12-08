@@ -1,0 +1,165 @@
+//! 假 CLI 走完 spec 流程：一句需求 → 设计 → 复核 → 用例 → 批准 → 任务清单。git 和项目检查用真的。
+
+use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
+use crewforge_store::app::{AppData, Project};
+use crewforge_studio::flow::{self, Observer};
+use crewforge_studio::role::Role;
+use crewforge_studio::session::Approver;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
+
+struct Deny;
+impl Approver for Deny {
+    async fn ask(&self, _: Role, _: &ApprovalRequest, _: &str) -> Decision {
+        Decision::Deny("不允许".into())
+    }
+}
+
+#[derive(Default)]
+struct Roles(Mutex<Vec<&'static str>>);
+impl Observer for Roles {
+    fn event(&self, role: Role, event: &AgentEvent) {
+        if matches!(event, AgentEvent::Result(_)) {
+            self.0.lock().unwrap().push(role.name());
+        }
+    }
+    fn changed(&self) {}
+}
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    app: AppData,
+    project: Project,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(["-c", "core.quotepath=false"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+const ARCHITECT: &str = "mkdir -p docs/技术设计; echo '# 退款' > docs/技术设计/退款.md";
+const TESTER: &str = "mkdir -p docs/用例; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动　需求：001\\n\\n应当允许。\\n' > docs/用例/退款.md";
+const SPLIT: &str = "mkdir -p docs/任务; printf '# 001 退款 任务\\n\\n- [ ] 001-1 实现（C-退款-001）\\n\\n## 进度\\n' > docs/任务/001-退款.md";
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = AppData::open(tmp.path().join("data")).unwrap();
+    let company = app.create_company("公司", "").unwrap();
+    let project = app.create_project(&company.id, "商店", "算退款", &tmp.path().join("shop")).unwrap();
+    Fixture { tmp, app, project }
+}
+
+impl Fixture {
+    /// 按系统提示里的角色分别执行。
+    fn fake(&self, architect: &str, developer: &str, tester: &str, split: &str) {
+        let script = format!(
+            "#!/bin/sh\nread -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
+             case \"$*\" in\n*你是架构师*) case \"$line\" in *拆成任务*) {split} ;; *) {architect} ;; esac ;;\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\nesac\n\
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"复核：没有问题\",\"usage\":{{}}}}'\n"
+        );
+        let path = self.tmp.path().join("fake");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), path.display())).collect();
+        std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    fn view(&self) -> flow::View {
+        flow::view(&self.app, &self.project, "001").unwrap()
+    }
+
+    fn main_has(&self, path: &str) -> bool {
+        self.project.path.join(path).is_file()
+    }
+}
+
+#[tokio::test]
+async fn one_sentence_to_an_approved_task_list() {
+    let mut f = fixture();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    assert_eq!(f.view().summary.status, "设计");
+
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待批准", "只在批准处停下：{}", view.error);
+    assert_eq!(*seen.0.lock().unwrap(), ["架构师", "开发", "测试"]);
+    assert_eq!(view.review, "复核：没有问题");
+    assert_eq!(view.designs[0].path, "docs/技术设计/退款.md");
+    assert_eq!(view.cases[0].path, "docs/用例/退款.md");
+    assert!(view.requirement.content.contains("改动设计：[退款](../技术设计/退款.md)"), "{}", view.requirement.content);
+    assert!(view.requirement.content.contains("改动用例：C-退款-001"));
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap()[0].status, "待批准");
+    assert!(!f.main_has("docs/技术设计/退款.md"), "批准前不进主分支");
+
+    flow::approve(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待实施", "{}", view.error);
+    assert_eq!(view.tasks.len(), 1);
+    assert_eq!(view.tasks[0].cases, ["C-退款-001"]);
+    assert!(view.requirement.content.contains("\n批准：20"));
+    for path in ["docs/技术设计/退款.md", "docs/用例/退款.md", "docs/任务/001-退款.md"] {
+        assert!(f.main_has(path), "主分支缺少 {path}");
+    }
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+    let check = Command::new(f.project.path.join("scripts/check")).current_dir(&f.project.path).output().unwrap();
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stdout));
+    assert!(flow::approve(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err(), "不能批准两次");
+}
+
+#[tokio::test]
+async fn failures_stop_the_flow_and_can_be_continued() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+
+    // 架构师什么都没写：停在设计
+    f.fake("true", "true", TESTER, SPLIT);
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    let view = f.view();
+    assert_eq!(view.summary.status, "设计");
+    assert!(view.error.contains("没有写技术设计"), "{}", view.error);
+
+    // 复核的开发动了文件：不提交，停在复核
+    f.fake(ARCHITECT, "echo x > 乱改.py", TESTER, SPLIT);
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert_eq!(f.view().summary.status, "复核");
+
+    // 同一角色返工清掉后继续
+    f.fake(ARCHITECT, "rm -f 乱改.py", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!((f.view().summary.status.as_str(), f.view().error.as_str()), ("待批准", ""));
+}
+
+#[tokio::test]
+async fn revise_before_approval_and_refuse_to_approve_when_checks_fail() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+
+    // 改出一个坏链接：批准时被项目自己的检查拦住
+    f.fake("echo '见 [没有](不存在.md)' >> docs/技术设计/退款.md", "true", TESTER, SPLIT);
+    flow::revise(&mut f.app, &f.project, "001", Role::Architect, "加个链接", &Deny, &seen).await.unwrap();
+    let error = flow::approve(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap_err().to_string();
+    assert!(error.contains("链接指向不存在的文件"), "{error}");
+    assert_eq!(f.view().summary.status, "待批准");
+    assert!(!f.main_has("docs/技术设计/退款.md"));
+
+    f.fake("echo '# 退款' > docs/技术设计/退款.md", "true", TESTER, "true");
+    flow::revise(&mut f.app, &f.project, "001", Role::Architect, "去掉链接", &Deny, &seen).await.unwrap();
+    // 批准通过，但拆任务时架构师没写出清单
+    assert!(flow::approve(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert_eq!(f.view().summary.status, "拆任务");
+    assert!(f.main_has("docs/技术设计/退款.md"), "批准的设计已经进主分支");
+    assert!(flow::revise(&mut f.app, &f.project, "001", Role::Tester, "太晚了", &Deny, &seen).await.is_err());
+
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待实施");
+}
