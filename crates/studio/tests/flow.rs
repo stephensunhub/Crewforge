@@ -143,6 +143,31 @@ async fn failures_stop_the_flow_and_can_be_continued() {
 }
 
 #[tokio::test]
+async fn only_problems_with_the_work_are_told_to_the_next_run() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+
+    // CLI 中途退出：界面显示原因，但不告诉角色
+    f.fake("exit 1", "true", TESTER, SPLIT);
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert!(f.view().error.contains("返回结果前退出"), "{}", f.view().error);
+    f.fake("true", "true", TESTER, SPLIT);
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert!(!f.messages().contains("上一次停下的原因"));
+
+    // 交的东西不合格之后又没跑起来：原来的原因仍要告诉角色
+    f.fake("exit 1", "true", TESTER, SPLIT);
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    std::fs::remove_file(f.tmp.path().join("messages")).unwrap();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let messages = f.messages();
+    assert!(messages.contains("没有写技术设计") && !messages.contains("返回结果前退出"), "{messages}");
+    assert_eq!(messages.matches("上一次停下的原因").count(), 1, "后面的步骤不再带：{messages}");
+}
+
+#[tokio::test]
 async fn revise_before_approval_and_refuse_to_approve_when_checks_fail() {
     let mut f = fixture();
     let seen = Roles::default();

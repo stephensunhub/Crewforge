@@ -180,6 +180,32 @@ pub(crate) fn stopped_because(app: &AppData, project: &Project, id: &str) -> Res
         .and_then(|e| e.data["error"].as_str().map(str::to_string)))
 }
 
+/// 要告诉下一次执行角色的原因：上一次交的东西哪里不合格。之后又有执行跑完就不再提。
+fn rework_reason(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
+    Ok(app
+        .events()?
+        .events
+        .into_iter()
+        .rev()
+        .filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
+        .filter(|e| e.data["not_run"] != true)
+        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_finished"))
+        .filter(|e| e.kind == "flow_failed")
+        .and_then(|e| e.data["error"].as_str().map(str::to_string)))
+}
+
+/// 执行没跑起来或中途断了（暂停、额度到线、CLI 报错）。和角色交的东西无关，不用告诉角色。
+#[derive(Debug)]
+struct NotRun(anyhow::Error);
+
+impl std::fmt::Display for NotRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for NotRun {}
+
 /// 从当前状态往下走，直到需要人（待批准）或结束。失败的原因记进事件。
 pub async fn advance<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let result = drive(app, project, id, approver, observer).await;
@@ -321,20 +347,20 @@ async fn step<A: Approver>(
     observer: &dyn Observer,
 ) -> Result<Outcome> {
     observer.changed();
-    // 上一次停在这里时，把原因告诉这次执行的角色
-    let instruction = match stopped_because(app, project, id)? {
+    // 上一次交的东西不合格时，把原因告诉这次执行的角色
+    let instruction = match rework_reason(app, project, id)? {
         Some(why) => format!("{instruction}\n\n上一次停下的原因，请一并处理：\n{why}"),
         None => instruction.to_string(),
     };
     // 复核只看不改
     let mode = if purpose == "review" { Mode::ReadOnly } else { Mode::Normal };
     let request = Request { project, target: id, role, instruction: &instruction, mode, purpose };
-    session::run(app, &request, approver, &|event| observer.event(role, event)).await
+    session::run(app, &request, approver, &|event| observer.event(role, event)).await.map_err(|e| NotRun(e).into())
 }
 
 pub(crate) fn record(app: &mut AppData, project: &Project, id: &str, result: Result<()>, observer: &dyn Observer) -> Result<()> {
     if let Err(e) = &result {
-        app.append_event("flow_failed", Some(&project.id), json!({"requirement": id, "error": format!("{e:#}")}))?;
+        app.append_event("flow_failed", Some(&project.id), json!({"requirement": id, "error": format!("{e:#}"), "not_run": e.is::<NotRun>()}))?;
     }
     observer.changed();
     result
