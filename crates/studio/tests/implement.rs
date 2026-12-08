@@ -6,7 +6,7 @@ use crewforge_store::repo::{NewRequirement, NewTask, Repo, TaskState};
 use crewforge_studio::flow::{self, Observer};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
-use crewforge_studio::{auto, implement, maps, prepare};
+use crewforge_studio::{auto, docs, implement, maps, prepare};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -280,6 +280,19 @@ async fn finished_requirement_updates_the_maps_and_draws_them() {
     assert!(view.cases["用例/退款.md"].contains("C-退款-001"));
     assert_eq!(view.missing.iter().map(|m| m.path.as_str()).collect::<Vec<_>>(), ["gone"]);
     assert!(view.unlisted.is_empty(), "{:?}", view.unlisted);
+
+    // 同一批文件的导图视图：业务（功能 → 用例）、技术（模块、设计）、需求
+    let docs = docs::view(&f.app, &f.project).await.unwrap();
+    let find = |nodes: &[docs::Node], label: &str| nodes.iter().find(|n| n.label.starts_with(label)).cloned().unwrap_or_else(|| panic!("没有节点 {label}: {nodes:?}"));
+    let business = find(&docs.project.children, "业务");
+    let case = find(&find(&find(&business.children, "订单").children, "退款").children, "C-退款-001");
+    assert!(case.detail.contains("应当允许"), "{}", case.detail);
+    let technical = find(&docs.project.children, "技术");
+    assert_eq!(find(&find(&technical.children, "模块").children, "gone").note, "仓库里没有");
+    let requirement = find(&find(&docs.project.children, "需求").children, "001");
+    assert!(requirement.label.ends_with("完成") && requirement.children.len() == 1, "{requirement:?}");
+    assert!(docs.files.iter().any(|d| d.path == "docs/业务地图.md" && d.group == "业务地图" && d.map.children[0].label == "订单"));
+    assert!(docs.files.iter().any(|d| d.path == "AGENTS.md" && d.group == "项目说明"));
 }
 
 #[tokio::test]
