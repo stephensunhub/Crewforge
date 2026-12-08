@@ -183,3 +183,39 @@ async fn risky_commands_ask_the_human_and_failures_are_recorded() {
     std::fs::write(missing, "[manager]\n").unwrap();
     assert!(f.run("001", Role::Tester, "配置错", &deny).await.is_err());
 }
+
+#[tokio::test]
+async fn settings_pause_domains_quota_and_disabled_engine_apply_to_runs() {
+    use crewforge_store::settings::{self, Settings};
+    let mut f = fixture();
+    let deny = Deny::default();
+    let root = f.app.root().to_path_buf();
+    let save = |s: Settings| settings::save(&root, &s).unwrap();
+    f.fake("true");
+
+    save(Settings { paused: true, ..Default::default() });
+    assert!(f.run("001", Role::Tester, "一", &deny).await.unwrap_err().to_string().contains("暂停"));
+    save(Settings { disabled_engines: vec!["claude".into()], ..Default::default() });
+    assert!(f.run("001", Role::Tester, "一", &deny).await.unwrap_err().to_string().contains("已停用"));
+
+    save(Settings { sandbox_domains: vec!["example.test".into()], ..Default::default() });
+    f.run("001", Role::Tester, "一", &deny).await.unwrap();
+    assert!(after(&f.args(), "--settings").contains("example.test"));
+
+    let reset = 4_000_000_000i64;
+    f.app.append_event("rate_limit", None, serde_json::json!({"five_hour": 0.97, "five_resets_at": reset})).unwrap();
+    assert!(f.run("001", Role::Tester, "二", &deny).await.unwrap_err().to_string().contains("97%"));
+    save(Settings { pause_at_percent: 0, ..Default::default() });
+    f.run("001", Role::Tester, "二", &deny).await.unwrap();
+    // 过期的读数不拦
+    save(Settings::default());
+    f.app.append_event("rate_limit", None, serde_json::json!({"five_hour": 0.99, "five_resets_at": 1})).unwrap();
+    f.run("001", Role::Tester, "三", &deny).await.unwrap();
+
+    crewforge_studio::role::save_config(&root, Role::Tester, "claude", "claude-sonnet-5-5").unwrap();
+    let kept = crewforge_studio::role::load_config(&root, Role::Tester).unwrap();
+    assert_eq!(kept.model, "claude-sonnet-5-5");
+    assert!(!kept.program.is_empty(), "改模型不丢其他项");
+    f.run("001", Role::Tester, "四", &deny).await.unwrap();
+    assert_eq!(after(&f.args(), "--model"), "claude-sonnet-5-5");
+}

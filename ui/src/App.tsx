@@ -201,9 +201,6 @@ export default function App() {
     setApprovals((p) => p.filter((x) => x.id !== a.id));
     try { await api.respondApproval(a.id, allow); } catch (e) { setError(String(e)); }
   }
-  async function changeConcurrency(n: number) {
-    try { await api.setConcurrency(n); setSched(await api.schedulerStatus()); } catch (e) { setError(String(e)); }
-  }
   // 待办来源很多（事件之外，命令行或别的进程也会改库）：定时刷新并在窗口重新获得焦点时刷新，保证角标不过期
   const refreshInbox = useCallback(() => {
     void api.pendingDecisions().then(setPending).catch(() => undefined);
@@ -446,7 +443,7 @@ export default function App() {
         )}
         {scope.kind === "cost" && <UsageView events={events} onError={setError} />}
         {scope.kind === "models" && <ModelsView onError={setError} />}
-        {scope.kind === "settings" && <SettingsView sched={sched} onConcurrency={(n) => void changeConcurrency(n)} onAction={schedAction} />}
+        {scope.kind === "settings" && <SettingsView onError={setError} />}
       </main>
       </div>
       </div>

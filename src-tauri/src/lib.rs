@@ -27,13 +27,30 @@ pub fn run() {
             // 界面已换成新版（studio.rs）。旧版的事件推送、对齐会、卡住检测、定时任务、排期和
             // 自主推进恢复都不再启动：没有界面时它们不应继续调用模型、也不改旧数据。旧代码在重写完成后删除。
             // 防止休眠是全局设置，和开发流程无关，照常生效
-            crewforge_core::keep_awake::set_enabled(db.keep_awake_setting());
+            // 旧库里还用得上的配置读一次；读不了不影响启动，页面上用默认值
+            if let Err(e) = studio::import_old_settings(&db) {
+                eprintln!("导入旧配置失败：{e}");
+            }
             app.manage(state::AppState::new(db, &data_dir));
             app.manage(studio::Studio::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             studio::studio_overview,
+            studio::studio_models,
+            studio::studio_set_role,
+            studio::studio_set_engine_enabled,
+            studio::studio_add_model,
+            studio::studio_set_model_enabled,
+            studio::studio_remove_model,
+            studio::studio_set_copilot_program,
+            studio::studio_discover_copilot_models,
+            studio::studio_install_copilot,
+            studio::studio_settings,
+            studio::studio_save_limits,
+            studio::studio_check_domain,
+            studio::studio_add_domain,
+            studio::studio_remove_domain,
             studio::studio_create_company,
             studio::studio_standards,
             studio::studio_set_standards,

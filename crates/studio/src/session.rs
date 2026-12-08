@@ -15,12 +15,65 @@ use crewforge_engine::provider::copilot::{CopilotProcess, CopilotSpec};
 use crewforge_engine::workspace::{WorkspaceManager, git_output};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::Repo;
+use crewforge_store::settings::{self, Settings};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// 连续这么久没有任何输出就当作卡住。
-const SILENCE_LIMIT: Duration = Duration::from_secs(30 * 60);
+/// 正在执行的会话数（整个进程）。
+static RUNNING: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+static FREED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// 一个执行名额；丢弃时归还。
+struct Slot;
+
+impl Slot {
+    async fn acquire(limit: u32) -> Self {
+        loop {
+            let freed = FREED.notified();
+            {
+                let mut running = RUNNING.lock().unwrap();
+                if *running < limit.max(1) {
+                    *running += 1;
+                    return Slot;
+                }
+            }
+            freed.await;
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *RUNNING.lock().unwrap() -= 1;
+        FREED.notify_waiters();
+    }
+}
+
+/// 暂停、额度到线、引擎停用时不开始新的执行。
+fn ensure_may_start(app: &AppData, settings: &Settings, engine: &str) -> Result<()> {
+    if settings.paused {
+        bail!("已在“设置”里暂停新的执行");
+    }
+    if settings.disabled_engines.iter().any(|e| e == engine) {
+        bail!("执行引擎 {engine} 已停用，到“模型”页激活或给角色换引擎");
+    }
+    if settings.pause_at_percent == 0 || engine != "claude" {
+        return Ok(());
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs() as i64;
+    let Some(reading) = app.events()?.events.into_iter().rev().find(|e| e.kind == "rate_limit") else { return Ok(()) };
+    // 过了重置时间的读数不算
+    let used = [("five_hour", "five_resets_at"), ("seven_day", "seven_resets_at")]
+        .iter()
+        .filter(|(_, reset)| reading.data[*reset].as_i64().is_some_and(|t| t > now))
+        .filter_map(|(window, _)| reading.data[*window].as_f64())
+        .fold(0.0, f64::max);
+    if used * 100.0 >= f64::from(settings.pause_at_percent) {
+        bail!("订阅额度已用 {:.0}%，达到“设置”里的暂停线 {}%", used * 100.0, settings.pause_at_percent);
+    }
+    Ok(())
+}
 
 /// 需要人决定时由宿主实现。
 pub trait Approver {
@@ -65,7 +118,13 @@ pub async fn run<A: Approver>(
     if requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit()) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
-    let config = role::load_config(app.root(), role)?;
+    let mut config = role::load_config(app.root(), role)?;
+    let settings = settings::load(app.root())?;
+    ensure_may_start(app, &settings, &config.engine)?;
+    if config.engine == "copilot" && config.program.is_empty() {
+        config.program = settings.copilot_program.clone();
+    }
+    let _slot = Slot::acquire(settings.concurrency).await;
     let (worktree, branch) = prepare_worktree(app.root(), &project.path, requirement).await?;
 
     let repo = Repo::open(&worktree)?;
@@ -104,7 +163,7 @@ pub async fn run<A: Approver>(
     app.append_event("run_started", Some(&project.id), merge(&record, json!({"resumed": resumed, "instruction": instruction})))?;
 
     let started = std::time::Instant::now();
-    let turn = execute(app, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, read_only, approver, on_event).await;
+    let turn = execute(app, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, read_only, &settings, approver, on_event).await;
     let result = match turn {
         Ok(result) => result,
         Err(e) => {
@@ -162,6 +221,7 @@ async fn execute<A: Approver>(
     system: String,
     message: &str,
     read_only: bool,
+    settings: &Settings,
     approver: &A,
     on_event: &(dyn Fn(&AgentEvent) + Sync),
 ) -> Result<TurnResult> {
@@ -185,6 +245,7 @@ async fn execute<A: Approver>(
             Policy::read_only(worktree)
         } else {
             spec.sandbox = Some(sandbox_writable_dirs(worktree));
+            spec.extra_domains = settings.sandbox_domains.clone();
             Policy::new(worktree).sandboxed()
         };
         (AgentProcess::Claude(ClaudeProcess::spawn(&spec, message).await?), policy)
@@ -192,9 +253,14 @@ async fn execute<A: Approver>(
 
     let outcome: Result<TurnResult> = async {
         loop {
-            let next = tokio::time::timeout(SILENCE_LIMIT, process.next_event())
-                .await
-                .map_err(|_| anyhow::anyhow!("连续 {} 分钟没有任何输出，已终止", SILENCE_LIMIT.as_secs() / 60))??;
+            let minutes = u64::from(settings.silence_minutes);
+            let next = if minutes == 0 {
+                process.next_event().await?
+            } else {
+                tokio::time::timeout(Duration::from_secs(minutes * 60), process.next_event())
+                    .await
+                    .map_err(|_| anyhow::anyhow!("连续 {minutes} 分钟没有任何输出，已终止"))??
+            };
             let Some(event) = next else {
                 let stderr = process.stderr_tail().await;
                 bail!("CLI 在返回结果前退出。stderr: {stderr}");

@@ -5,6 +5,7 @@ use crewforge_core::cost::Group;
 use crewforge_core::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_core::usage::{self, CallRec, UsageFilter, UsageOverview, UsagePage};
 use crewforge_store::app::{AppData, Company, Project};
+use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
@@ -138,7 +139,11 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
     }
     let host = Host { studio, handle, project_id, requirement };
     host.notify();
+    let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
+    crewforge_core::keep_awake::set_enabled(keep_awake);
     tauri::async_runtime::spawn(async move {
+        // 执行期间不让 Mac 空闲睡眠（设置里可关）
+        let _awake = crewforge_core::keep_awake::hold();
         let id = host.requirement.clone();
         let result = match action {
             Action::Advance => flow::advance(&mut app, &target, &id, &host, &host).await,
@@ -353,4 +358,266 @@ pub async fn studio_respond_approval(handle: AppHandle, studio: State<'_, Studio
     let _ = sender.send(allow);
     let _ = handle.emit("studio://changed", ());
     Ok(())
+}
+
+// ---- 模型与设置 ----
+
+fn data_root() -> Result<PathBuf> {
+    Ok(data()?.root().to_path_buf())
+}
+
+fn change(edit: impl FnOnce(&mut Settings) -> Result<()>) -> Result<()> {
+    let root = data_root()?;
+    let mut current = settings::load(&root).map_err(text)?;
+    edit(&mut current)?;
+    settings::save(&root, &current).map_err(text)?;
+    crewforge_core::keep_awake::set_enabled(current.keep_awake);
+    Ok(())
+}
+
+/// 第一次启动新版时，把旧库里还用得上的配置读一次写进 settings.toml；旧库不改。
+pub fn import_old_settings(db: &crewforge_core::db::Db) -> Result<()> {
+    let root = data_root()?;
+    if settings::exists(&root) {
+        return Ok(());
+    }
+    let models = db
+        .list_models(None)
+        .map_err(text)?
+        .into_iter()
+        .map(|m| Model { provider: m.provider, model_id: m.model_id, label: m.label, note: m.note, enabled: m.enabled, builtin: m.builtin })
+        .collect();
+    let old = |key: &str| db.get_setting(key).ok().flatten().unwrap_or_default();
+    let imported = Settings {
+        models,
+        sandbox_domains: db.custom_sandbox_domains(),
+        copilot_program: old("copilot_program"),
+        concurrency: old("concurrency").parse().unwrap_or(Settings::default().concurrency),
+        keep_awake: db.keep_awake_setting(),
+        ..Default::default()
+    };
+    settings::save(&root, &imported).map_err(text)
+}
+
+#[derive(Serialize)]
+pub struct Engine {
+    provider: &'static str,
+    label: &'static str,
+    enabled: bool,
+    installed: bool,
+    version: String,
+    program: String,
+}
+
+#[derive(Serialize)]
+pub struct RoleSetting {
+    key: &'static str,
+    name: &'static str,
+    engine: String,
+    model: String,
+}
+
+#[derive(Serialize)]
+pub struct ModelsPage {
+    engines: Vec<Engine>,
+    models: Vec<Model>,
+    roles: Vec<RoleSetting>,
+}
+
+fn copilot_program(current: &Settings) -> String {
+    Some(current.copilot_program.trim().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| "copilot".into())
+}
+
+async fn version_of(program: &str) -> Option<String> {
+    crewforge_core::provider::claude::detect(program).await.ok()
+}
+
+#[tauri::command]
+pub async fn studio_models() -> Result<ModelsPage> {
+    let root = data_root()?;
+    let current = settings::load(&root).map_err(text)?;
+    let mut engines = Vec::new();
+    for (provider, label, program) in [("claude", "Claude Code", "claude".to_string()), ("copilot", "GitHub Copilot CLI", copilot_program(&current))] {
+        let version = version_of(&program).await;
+        engines.push(Engine {
+            provider,
+            label,
+            enabled: !current.disabled_engines.iter().any(|e| e == provider),
+            installed: version.is_some(),
+            version: version.unwrap_or_default(),
+            program,
+        });
+    }
+    let roles = Role::ALL
+        .into_iter()
+        .map(|r| {
+            let config = crewforge_studio::role::load_config(&root, r).map_err(text)?;
+            Ok(RoleSetting { key: r.key(), name: r.name(), engine: config.engine, model: config.model })
+        })
+        .collect::<Result<_>>()?;
+    Ok(ModelsPage { engines, models: current.models, roles })
+}
+
+#[tauri::command]
+pub async fn studio_set_role(role: String, engine: String, model: String) -> Result<()> {
+    let role = Role::parse(&role).map_err(text)?;
+    crewforge_studio::role::save_config(&data_root()?, role, &engine, &model).map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_set_engine_enabled(provider: String, enabled: bool) -> Result<()> {
+    change(|s| {
+        s.disabled_engines.retain(|e| *e != provider);
+        if !enabled {
+            s.disabled_engines.push(provider);
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn studio_add_model(provider: String, model_id: String, label: String) -> Result<()> {
+    change(|s| {
+        let model_id = model_id.trim().to_string();
+        if model_id.is_empty() || s.models.iter().any(|m| m.provider == provider && m.model_id == model_id) {
+            return Err("模型名为空，或已经在清单里".into());
+        }
+        s.models.push(Model { provider, model_id, label: label.trim().into(), note: String::new(), enabled: true, builtin: false });
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn studio_set_model_enabled(provider: String, model_id: String, enabled: bool) -> Result<()> {
+    change(|s| {
+        let found = s.models.iter_mut().find(|m| m.provider == provider && m.model_id == model_id);
+        found.ok_or("清单里没有这个模型")?.enabled = enabled;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn studio_remove_model(provider: String, model_id: String) -> Result<()> {
+    change(|s| {
+        s.models.retain(|m| m.builtin || m.provider != provider || m.model_id != model_id);
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn studio_set_copilot_program(path: String) -> Result<()> {
+    change(|s| {
+        s.copilot_program = path.trim().into();
+        Ok(())
+    })
+}
+
+fn add_discovered(ids: Vec<String>) -> Result<usize> {
+    let mut added = 0;
+    change(|s| {
+        for id in ids {
+            if !s.models.iter().any(|m| m.provider == "copilot" && m.model_id == id) {
+                s.models.push(Model { provider: "copilot".into(), model_id: id.clone(), label: id, note: String::new(), enabled: true, builtin: false });
+                added += 1;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(added)
+}
+
+#[tauri::command]
+pub async fn studio_discover_copilot_models() -> Result<usize> {
+    let program = copilot_program(&settings::load(&data_root()?).map_err(text)?);
+    let out = tokio::process::Command::new(&program).args(["help", "config"]).output().await.map_err(|e| format!("无法运行 {program}：{e}"))?;
+    let ids = crewforge_core::models::parse_copilot_models(&String::from_utf8_lossy(&out.stdout));
+    if ids.is_empty() {
+        return Err("没有从 Copilot CLI 的说明里读到模型清单（版本可能变了）。可以手动添加模型。".into());
+    }
+    add_discovered(ids)
+}
+
+/// 把 Copilot CLI 装到应用自己的数据目录（不动系统全局），并记下路径。
+#[tauri::command]
+pub async fn studio_install_copilot() -> Result<String> {
+    let dir = data_root()?.join("tools");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out = tokio::process::Command::new("npm").args(["install", "--prefix"]).arg(&dir).arg("@github/copilot").output().await
+        .map_err(|e| format!("无法运行 npm：{e}。请先安装 Node.js"))?;
+    if !out.status.success() {
+        return Err(format!("安装失败：{}", String::from_utf8_lossy(&out.stderr).chars().take(400).collect::<String>()));
+    }
+    let bin = dir.join("node_modules/.bin/copilot").to_string_lossy().into_owned();
+    studio_set_copilot_program(bin.clone()).await?;
+    version_of(&bin).await.ok_or_else(|| "已安装，但无法运行".to_string())
+}
+
+#[derive(Serialize)]
+pub struct Domain {
+    domain: String,
+    warning: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct SettingsPage {
+    settings: Settings,
+    builtin_domains: Vec<&'static str>,
+    domains: Vec<Domain>,
+    claude_version: String,
+    data_dir: String,
+}
+
+#[tauri::command]
+pub async fn studio_settings() -> Result<SettingsPage> {
+    let root = data_root()?;
+    let current = settings::load(&root).map_err(text)?;
+    Ok(SettingsPage {
+        builtin_domains: crewforge_core::sandbox_net::BUILTIN_DOMAINS.to_vec(),
+        domains: current
+            .sandbox_domains
+            .iter()
+            .map(|d| Domain { domain: d.clone(), warning: crewforge_core::sandbox_net::shared_host_warning(d) })
+            .collect(),
+        claude_version: crewforge_core::provider::claude::detect("claude").await.unwrap_or_else(|e| format!("未检测到：{e}")),
+        data_dir: root.to_string_lossy().into_owned(),
+        settings: current,
+    })
+}
+
+#[tauri::command]
+pub async fn studio_save_limits(concurrency: u32, silence_minutes: u32, pause_at_percent: u32, paused: bool, keep_awake: bool) -> Result<()> {
+    change(|s| {
+        s.concurrency = concurrency.clamp(1, 50);
+        s.silence_minutes = silence_minutes;
+        s.pause_at_percent = pause_at_percent.min(100);
+        s.paused = paused;
+        s.keep_awake = keep_awake;
+        Ok(())
+    })
+}
+
+/// 加入前先看：规整后的域名、是否共享托管（要提醒风险）。
+#[tauri::command]
+pub async fn studio_check_domain(domain: String) -> Result<Domain> {
+    let domain = crewforge_core::sandbox_net::normalize_domain(&domain).map_err(text)?;
+    Ok(Domain { warning: crewforge_core::sandbox_net::shared_host_warning(&domain), domain })
+}
+
+#[tauri::command]
+pub async fn studio_add_domain(domain: String) -> Result<()> {
+    let domain = crewforge_core::sandbox_net::normalize_domain(&domain).map_err(text)?;
+    change(|s| {
+        if !s.sandbox_domains.contains(&domain) && !crewforge_core::sandbox_net::BUILTIN_DOMAINS.contains(&domain.as_str()) {
+            s.sandbox_domains.push(domain);
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub async fn studio_remove_domain(domain: String) -> Result<()> {
+    change(|s| {
+        s.sandbox_domains.retain(|d| *d != domain);
+        Ok(())
+    })
 }

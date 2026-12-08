@@ -1,14 +1,12 @@
 // 公司与项目、需求列表、Spec 页（设计 → 复核 → 用例 → 批准 → 任务）。
-// 模型、用量、设置是原来的页面：重写改的是开发流程，它们保留。
+// 模型、用量、设置在侧栏底部。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { api as appApi } from "../api";
 import { Field, Md, Modal, formatApprovalInput } from "../common";
 import { ModelsView } from "../ModelsView";
 import { SettingsView } from "../SettingsView";
 import { useNavHistory } from "../useNav";
 import { UsageView } from "../UsageView";
-import type { SchedStatus } from "../types";
 import { api } from "./api";
 import type { Approval, Company, Detail, Doc, Overview, Project, Summary } from "./types";
 
@@ -29,13 +27,6 @@ const PAGES: { page: Exclude<Page, "">; icon: string; label: string; title: stri
   { page: "usage", icon: "▤", label: "用量", title: "用量：调用次数、耗时、费用和每个会话的上下文" },
   { page: "settings", icon: "⚙", label: "设置", title: "设置" },
 ];
-/** 这三页的数据和配置还没接到新流程，要让人看得见。 */
-const NOT_WIRED: Record<Exclude<Page, "">, string> = {
-  models: "这里的模型和端点配置还没接到新的开发流程。新流程里角色用什么模型，目前写在数据目录的 v2/roles.toml。",
-  usage: "",
-  settings: "这里的并发、额度、上下文上限和沙箱域名还没接到新的开发流程。防止休眠照常生效。",
-};
-
 const remembered = () => {
   try { return localStorage.getItem("studio.project") ?? ""; } catch { return ""; }
 };
@@ -50,11 +41,10 @@ export default function Studio() {
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
   const [sideOpen, setSideOpen] = useState(() => { try { return localStorage.getItem("crewforge.side") !== "0"; } catch { return true; } });
-  const [sched, setSched] = useState<SchedStatus | null>(null);
   const selection = useRef({ projectId, requirementId });
   selection.current = { projectId, requirementId };
 
-  const fail = (e: unknown) => setError(String(e));
+  const fail = useCallback((e: unknown) => setError(String(e)), []);
 
   const reload = useCallback(async () => {
     const { projectId, requirementId } = selection.current;
@@ -90,13 +80,6 @@ export default function Studio() {
   }, [reload]);
 
   useEffect(() => { try { localStorage.setItem("crewforge.side", sideOpen ? "1" : "0"); } catch { /* 记不住就算了 */ } }, [sideOpen]);
-
-  const schedAction = async (run: () => Promise<unknown>) => {
-    try { await run(); setSched(await appApi.schedulerStatus()); } catch (e) { fail(e); }
-  };
-  useEffect(() => {
-    if (page === "settings") appApi.schedulerStatus().then(setSched, fail);
-  }, [page]);
 
   const [inbox, setInbox] = useState(false);
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -210,10 +193,9 @@ export default function Studio() {
               ))}
             </div>
           )}
-          {page && NOT_WIRED[page] && <div className="banner info"><span>{NOT_WIRED[page]}</span></div>}
           {page === "models" ? <ModelsView onError={setError} />
             : page === "usage" ? <UsageView events={[]} onError={setError} />
-            : page === "settings" ? <SettingsView sched={sched} onConcurrency={(n) => void schedAction(() => appApi.setConcurrency(n))} onAction={schedAction} />
+            : page === "settings" ? <SettingsView onError={setError} />
             : !project ? (
             <div className="placeholder">
               <img src="/logo.png" alt="" />

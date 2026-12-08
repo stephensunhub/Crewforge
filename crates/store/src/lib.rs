@@ -11,3 +11,4 @@ mod files;
 mod markdown;
 pub mod repo;
 pub mod scaffold;
+pub mod settings;

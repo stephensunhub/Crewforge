@@ -19,3 +19,11 @@ export interface View {
   branch: string;
 }
 export interface Detail { view: View; running: boolean; activity: string[] }
+export interface Model { provider: string; model_id: string; label: string; note: string; enabled: boolean; builtin: boolean }
+export interface Engine { provider: string; label: string; enabled: boolean; installed: boolean; version: string; program: string }
+export interface RoleSetting { key: string; name: string; engine: string; model: string }
+export interface ModelsPage { engines: Engine[]; models: Model[]; roles: RoleSetting[] }
+export interface Settings { concurrency: number; silence_minutes: number; keep_awake: boolean; paused: boolean; pause_at_percent: number }
+export interface Domain { domain: string; warning: string | null }
+// 模型页、设置页读写的都是应用数据目录里的文件
+export interface SettingsPage { settings: Settings; builtin_domains: string[]; domains: Domain[]; claude_version: string; data_dir: string }

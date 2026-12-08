@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Company, Detail, Overview, Project, Summary } from "./types";
+import type { Company, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -18,5 +18,20 @@ export const api = {
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),
   respondApproval: (id: string, allow: boolean) => invoke<void>("studio_respond_approval", { id, allow }),
+  models: () => invoke<ModelsPage>("studio_models"),
+  setRole: (role: string, engine: string, model: string) => invoke<void>("studio_set_role", { role, engine, model }),
+  setEngineEnabled: (provider: string, enabled: boolean) => invoke<void>("studio_set_engine_enabled", { provider, enabled }),
+  addModel: (provider: string, modelId: string, label: string) => invoke<void>("studio_add_model", { provider, modelId, label }),
+  setModelEnabled: (provider: string, modelId: string, enabled: boolean) => invoke<void>("studio_set_model_enabled", { provider, modelId, enabled }),
+  removeModel: (provider: string, modelId: string) => invoke<void>("studio_remove_model", { provider, modelId }),
+  setCopilotProgram: (path: string) => invoke<void>("studio_set_copilot_program", { path }),
+  discoverCopilotModels: () => invoke<number>("studio_discover_copilot_models"),
+  installCopilot: () => invoke<string>("studio_install_copilot"),
+  settings: () => invoke<SettingsPage>("studio_settings"),
+  saveLimits: (s: Settings) =>
+    invoke<void>("studio_save_limits", { concurrency: s.concurrency, silenceMinutes: s.silence_minutes, pauseAtPercent: s.pause_at_percent, paused: s.paused, keepAwake: s.keep_awake }),
+  checkDomain: (domain: string) => invoke<Domain>("studio_check_domain", { domain }),
+  addDomain: (domain: string) => invoke<void>("studio_add_domain", { domain }),
+  removeDomain: (domain: string) => invoke<void>("studio_remove_domain", { domain }),
   onChanged: (handler: () => void) => listen("studio://changed", handler),
 };

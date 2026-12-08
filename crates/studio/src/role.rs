@@ -1,7 +1,7 @@
 //! 三个角色：职责说明、能改哪些文件、用哪个引擎和模型。
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +106,7 @@ fn is_test(path: &str) -> bool {
 }
 
 /// 角色用什么执行；应用数据目录的 roles.toml，没写的用默认。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoleConfig {
     /// claude 或 copilot
@@ -140,6 +140,26 @@ pub fn load_config(data_root: &Path, role: Role) -> Result<RoleConfig> {
         bail!("{} 的 engine 只能是 claude 或 copilot", role.key());
     }
     Ok(config)
+}
+
+/// 设置某个角色用的引擎和模型，保留其他项。
+pub fn save_config(data_root: &Path, role: Role, engine: &str, model: &str) -> Result<()> {
+    if !matches!(engine, "claude" | "copilot") {
+        bail!("引擎只能是 claude 或 copilot");
+    }
+    let mut all = std::collections::BTreeMap::new();
+    for r in Role::ALL {
+        let mut config = load_config(data_root, r)?;
+        if r == role {
+            config.engine = engine.into();
+            config.model = model.trim().into();
+        }
+        all.insert(r.key(), config);
+    }
+    std::fs::create_dir_all(data_root)?;
+    let tmp = data_root.join("roles.toml.tmp");
+    std::fs::write(&tmp, toml::to_string_pretty(&all)?)?;
+    std::fs::rename(&tmp, data_root.join("roles.toml")).context("无法写入 roles.toml")
 }
 
 #[cfg(test)]
