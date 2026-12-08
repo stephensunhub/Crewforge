@@ -2,7 +2,7 @@
 """检查文档之间的链接。只用标准库。
 
 失败：
-  - 用例编号重复定义
+  - 用例编号重复定义，或标题下一行不是“类型：集成|单元　验证：自动|人工”
   - 需求、任务、bug、业务地图、技术地图、技术设计里引用了不存在的用例编号
   - bug 文件头没有写“用例：”
   - 任务文件没有同编号的需求文件
@@ -16,6 +16,7 @@ import urllib.parse
 
 CASE_ID = re.compile(r"(?<![A-Za-z0-9])C-\w[\w-]*?-\d{3,}(?!\d)")
 CASE_HEADING = re.compile(r"^##\s+(C-\w[\w-]*?-\d{3,})(?!\d)")
+CASE_META = re.compile(r"^类型\s*[:：]\s*(集成|单元)\s+验证\s*[:：]\s*(自动|人工)")
 LINK = re.compile(r"\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^)\s]+)[^)\n]*\)")
 REFERENCING = ("docs/需求/", "docs/任务/", "docs/bug/", "docs/技术设计/", "docs/业务地图.md", "docs/技术地图.md")
 
@@ -47,7 +48,8 @@ def main():
     errors, defined = [], {}
     for path in files:
         if path.startswith("docs/用例/"):
-            for number, line in prose(path):
+            lines = list(prose(path))
+            for index, (number, line) in enumerate(lines):
                 found = CASE_HEADING.match(line)
                 if not found:
                     continue
@@ -55,6 +57,9 @@ def main():
                 if found.group(1) in defined:
                     errors.append(f"{where} 用例编号 {found.group(1)} 重复，已定义在 {defined[found.group(1)]}")
                 defined.setdefault(found.group(1), where)
+                meta = next((text.strip() for _, text in lines[index + 1:] if text.strip()), "")
+                if not CASE_META.match(meta):
+                    errors.append(f"{where} 用例 {found.group(1)} 标题下一行要写“类型：集成|单元　验证：自动|人工”")
 
     requirements = {n.split("-")[0] for n in os.listdir("docs/需求")} if os.path.isdir("docs/需求") else set()
     for path in files:

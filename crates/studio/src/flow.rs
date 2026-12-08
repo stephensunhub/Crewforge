@@ -114,27 +114,38 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         }
         Ok(docs)
     };
-    let events = app.events()?.events;
-    let mine = |e: &&crewforge_store::app::Event| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id;
-    let review = events.iter().rev().filter(mine).find(|e| e.kind == "review").and_then(|e| e.data["text"].as_str()).unwrap_or("");
-    let error = events
-        .iter()
+    let review = app
+        .events()?
+        .events
+        .into_iter()
         .rev()
-        .filter(mine)
-        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_started"))
-        .filter(|e| e.kind == "flow_failed")
-        .and_then(|e| e.data["error"].as_str())
-        .unwrap_or("");
+        .find(|e| e.kind == "review" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
+        .and_then(|e| e.data["text"].as_str().map(str::to_string))
+        .unwrap_or_default();
+    let error = stopped_because(app, project, id)?.unwrap_or_default();
     Ok(View {
         summary: summary(&requirement),
         requirement: doc(&requirement.path)?,
         designs: in_dir("docs/技术设计", &requirement.designs)?,
         cases: in_dir("docs/用例", &requirement.cases)?,
         tasks: repo.tasks(id)?.into_iter().map(task_item).collect(),
-        review: review.into(),
-        error: error.into(),
+        review,
+        error,
         branch: format!("req/{id}"),
     })
+}
+
+/// 最近一次停下的原因；之后又开始执行过就没有。
+fn stopped_because(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
+    Ok(app
+        .events()?
+        .events
+        .into_iter()
+        .rev()
+        .filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
+        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_started"))
+        .filter(|e| e.kind == "flow_failed")
+        .and_then(|e| e.data["error"].as_str().map(str::to_string)))
 }
 
 /// 从当前状态往下走，直到需要人（待批准）或结束。失败的原因记进事件。
@@ -278,7 +289,12 @@ async fn step<A: Approver>(
     observer: &dyn Observer,
 ) -> Result<Outcome> {
     observer.changed();
-    let request = Request { project, target: id, role, instruction, read_only };
+    // 上一次停在这里时，把原因告诉这次执行的角色
+    let instruction = match stopped_because(app, project, id)? {
+        Some(why) => format!("{instruction}\n\n上一次停下的原因，请一并处理：\n{why}"),
+        None => instruction.to_string(),
+    };
+    let request = Request { project, target: id, role, instruction: &instruction, read_only };
     session::run(app, &request, approver, &|event| observer.event(role, event)).await
 }
 

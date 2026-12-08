@@ -110,6 +110,7 @@ async fn three_roles_each_complete_one_run_on_the_requirement_branch() {
 
     f.fake("mkdir -p docs/用例; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动\\n' > docs/用例/退款.md");
     let tester = f.run("001", Role::Tester, "写用例", &deny).await.unwrap();
+    assert!(after(&f.args(), "--append-system-prompt").contains("类型：集成"), "测试角色要知道用例格式");
     assert_eq!(tester.changed, ["docs/用例/退款.md"]);
     assert!(tester.forbidden.is_empty() && tester.commit.is_some());
     // 同一个工作区，能看到架构师的设计

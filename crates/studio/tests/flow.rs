@@ -56,15 +56,20 @@ impl Fixture {
     /// 按系统提示里的角色分别执行。
     fn fake(&self, architect: &str, developer: &str, tester: &str, split: &str) {
         let script = format!(
-            "#!/bin/sh\nread -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
+            "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{log}'\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
              case \"$*\" in\n*你是架构师*) case \"$line\" in *拆成任务*) {split} ;; *) {architect} ;; esac ;;\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\nesac\n\
-             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"复核：没有问题\",\"usage\":{{}}}}'\n"
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"复核：没有问题\",\"usage\":{{}}}}'\n",
+            log = self.tmp.path().join("messages").display()
         );
         let path = self.tmp.path().join("fake");
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), path.display())).collect();
         std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    fn messages(&self) -> String {
+        std::fs::read_to_string(self.tmp.path().join("messages")).unwrap_or_default()
     }
 
     fn view(&self) -> flow::View {
@@ -123,11 +128,13 @@ async fn failures_stop_the_flow_and_can_be_continued() {
     let view = f.view();
     assert_eq!(view.summary.status, "设计");
     assert!(view.error.contains("没有写技术设计"), "{}", view.error);
+    assert!(!f.messages().contains("上一次停下的原因"));
 
     // 复核的开发动了文件：不提交，停在复核
     f.fake(ARCHITECT, "echo x > 乱改.py", TESTER, SPLIT);
     assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
     assert_eq!(f.view().summary.status, "复核");
+    assert!(f.messages().contains("上一次停下的原因"), "继续时告诉角色上次为什么停下");
 
     // 同一角色返工清掉后继续
     f.fake(ARCHITECT, "rm -f 乱改.py", TESTER, SPLIT);

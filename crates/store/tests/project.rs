@@ -248,6 +248,10 @@ fn written_documents_pass_link_check_and_broken_links_fail() {
     fails(root, "python3", &links, "没有写它对应的用例");
     std::fs::remove_file(root.join("docs/bug/B002-没写用例.md")).unwrap();
 
+    write(root, "docs/用例/缺类型.md", "# 缺类型\n\n## C-缺-001 没写类型\n\n需求：001\n");
+    fails(root, "python3", &links, "标题下一行要写");
+    std::fs::remove_file(root.join("docs/用例/缺类型.md")).unwrap();
+
     write(root, "docs/任务/007-孤儿.md", "# 007 孤儿\n");
     fails(root, "python3", &links, "没有编号 007 的需求文件");
     std::fs::remove_file(root.join("docs/任务/007-孤儿.md")).unwrap();
