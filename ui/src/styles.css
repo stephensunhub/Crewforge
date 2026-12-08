@@ -443,11 +443,17 @@ button.u-cell:hover { background: var(--panel-2); }
 .projbar .scope { justify-content: flex-start; }
 .projbar > .scope, .projbar-list .scope { justify-content: space-between; }
 .projbar.slim { width: 52px; align-items: stretch; }
-.projbar.slim > .company-select, .projbar.slim > .company-home, .projbar.slim .projbar-head, .projbar.slim .projbar-search, .projbar.slim .projbar-list, .projbar.slim .foot-label { display: none; }
+.projbar.slim .projbar-head, .projbar.slim .projbar-search, .projbar.slim .projbar-list, .projbar.slim .foot-label { display: none; }
 .projbar.slim .projbar-foot { margin-top: auto; border-top: none; }
 .projbar.slim .projbar-foot .scope { justify-content: center; padding: 8px 0; }
 .projbar:not(.slim) .projbar-foot { margin-top: 0; }
-.company-select { margin: 0 2px; padding: 5px 9px; font-weight: 600; width: auto; min-width: 0; }
+.company-group { display: flex; flex-direction: column; gap: 2px; }
+.company-row { display: flex; align-items: center; gap: 2px; }
+.company-fold { flex: none; width: 20px; background: none; border: none; color: var(--muted); padding: 4px 0; font-size: 17px; line-height: 1; cursor: pointer; }
+.company-fold:hover { color: var(--text); }
+.projbar-list .company-row .scope { flex: 1; min-width: 0; font-weight: 600; color: var(--text); }
+.projbar-list .scope.company-project { padding-left: 30px; }
+.company-empty { padding: 2px 10px 4px 30px; }
 .bubble.md-bubble { white-space: normal; }
 .md-bubble .md-code { margin: 4px 0; font-size: 12px; white-space: pre; }
 .md-table { border-collapse: collapse; margin: 6px 0; font-size: 13px; } .md-table th, .md-table td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; } .md-table th { background: var(--panel-2); font-weight: 600; }

@@ -189,14 +189,12 @@ function groupByRole(cards: EmployeeCard[]): [string, EmployeeCard[]][] {
 }
 
 export function CompanyView({
-  tab, cards, projects, company, companies, onSwitchCompany, running, activities, onOpenWork, events, onOpenProject, onGoScope, onChanged, onError,
+  tab, cards, projects, company, running, activities, onOpenWork, events, onOpenProject, onGoScope, onChanged, onError,
 }: {
   tab: CompanyTab;
   cards: EmployeeCard[];
   projects: ProjectSummary[];
   company: Company;
-  companies: Company[];
-  onSwitchCompany: (id: number) => void;
   running: string[];
   activities: Activity[];
   onOpenWork: (a: Activity) => void;
@@ -380,45 +378,20 @@ export function CompanyView({
 
   if (tab === "interventions") return <InterventionsView companyId={company.id} projects={projects} employees={cards.map((c) => c.employee)} running={running} events={events} onOpenWork={(pid, t) => onOpenProject(pid, t as ProjectTab)} onGoScope={onGoScope} onError={onError} />;
   if (tab === "memory") return <MemoryView scope={{ layer: "company", companyId: company.id }} events={events} onError={onError} />;
-  return <CompanyManage company={company} companies={companies} onSwitch={onSwitchCompany} onSaved={onChanged} onError={onError} />;
+  return <CompanyManage company={company} onSaved={onChanged} onError={onError} />;
 }
 
-function CompanyManage({ company, companies, onSwitch, onSaved, onError }: { company: Company; companies: Company[]; onSwitch: (id: number) => void; onSaved: () => void; onError: (m: string) => void }) {
-  const [creating, setCreating] = useState(false);
-  const [newName, setNewName] = useState("");
+function CompanyManage({ company, onSaved, onError }: { company: Company; onSaved: () => void; onError: (m: string) => void }) {
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [conv, setConv] = useState("");
   const [saved, setSaved] = useState(false);
   useEffect(() => { setName(company.name); setDesc(company.description); setConv(company.conventions); }, [company]);
-  async function create() {
-    try {
-      const c = await api.createCompany(newName);
-      setCreating(false); setNewName("");
-      onSaved(); onSwitch(c.id);
-    } catch (e) { onError(String(e)); }
-  }
   return (
     <div className="page narrow">
       <div className="page-head">
         <div><h2>公司管理</h2><div className="hint">每家公司有自己的员工、项目、记忆和工程规范；模型端点和设置所有公司共用。下面的内容只对「{company.name}」生效。</div></div>
-        <button className="btn" onClick={() => setCreating(true)}>＋ 新公司</button>
       </div>
-      {companies.length > 1 && (
-        <div className="card-meta" style={{ marginBottom: 12 }}>
-          {companies.map((c) => <button key={c.id} className={`chip ${c.id === company.id ? "on" : ""}`} onClick={() => onSwitch(c.id)}>{c.name}</button>)}
-        </div>
-      )}
-      {creating && (
-        <Modal title="新公司" onClose={() => setCreating(false)} width={420}>
-          <div className="form">
-            <Field label="公司名称" hint="新公司从空白开始。员工只能属于一家公司，员工名称在所有公司之间不能重复。">
-              <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && newName.trim()) void create(); }} />
-            </Field>
-            <div className="form-btns"><button className="btn primary" disabled={!newName.trim()} onClick={() => void create()}>创建</button></div>
-          </div>
-        </Modal>
-      )}
       <div className="form">
         <Field label="公司名称"><input value={name} onChange={(e) => { setName(e.target.value); setSaved(false); }} /></Field>
         <Field label="简介"><textarea rows={3} value={desc} onChange={(e) => { setDesc(e.target.value); setSaved(false); }} /></Field>
