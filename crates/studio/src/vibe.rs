@@ -1,0 +1,293 @@
+//! 对话模式（设计第 5.2 节）：小改动由一个开发会话直接做完，系统检查后合并，超出小事范围就转成需求。
+//!
+//! 一个项目同时只有一个对话；它有自己的工作区和分支 `vibe/<n>`，可以连续追问。状态都从事件里读。
+//! 检查通过且没有要人看的东西就直接合并；改了用例或检查配置时停下给人看；
+//! 改到高风险路径（quality-gates.json 的 `protected`）、开发说超出范围、检查连续两次没过时只能转需求或丢弃。
+
+use crate::flow::{self, Observer, Summary};
+use crate::implement::{self, Work};
+use crate::role::{self, Role};
+use crate::session::{self, Approver, Mode, Request, git};
+use anyhow::{Context, Result, bail};
+use crewforge_store::app::{AppData, Event, Project};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+pub const OPEN: &str = "进行中";
+pub const REVIEW: &str = "待审";
+pub const ESCALATE: &str = "需升级";
+/// 开发用这个开头表示超出小事范围。
+const TOO_BIG: &str = "需要转 spec";
+/// 检查连续几次没过就不再让它改。
+const ATTEMPTS: usize = 2;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Message {
+    /// 人 | 开发 | 系统
+    pub from: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct View {
+    /// 当前对话编号（v1）；没有进行中的对话时为空
+    pub id: String,
+    pub status: String,
+    /// 停在待审或需升级的原因
+    pub reason: String,
+    /// 最近一次执行失败的原因
+    pub error: String,
+    pub messages: Vec<Message>,
+    /// 还没合并的改动里涉及的用例文件
+    pub cases: Vec<String>,
+    pub waivers: Vec<String>,
+    /// 项目已接单元测试命令，可以用对话改
+    pub ready: bool,
+    /// 高风险路径清单；空表示没有高风险拦截
+    pub protected: Vec<String>,
+    /// 等人决定时的改动内容，由宿主按需填
+    pub diff: String,
+}
+
+fn events_of(app: &AppData, project: &Project) -> Result<Vec<Event>> {
+    Ok(app.events()?.events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.kind.starts_with("vibe_")).collect())
+}
+
+fn number(chat: &str) -> u32 {
+    chat.trim_start_matches('v').parse().unwrap_or(0)
+}
+
+/// 还没结束的对话编号。
+fn current(events: &[Event]) -> Option<String> {
+    let last = events.iter().rev().find(|e| e.kind == "vibe_message")?.data["chat"].as_str()?;
+    let closed = events.iter().any(|e| e.kind == "vibe_closed" && e.data["chat"] == last);
+    (!closed).then(|| last.to_string())
+}
+
+fn state_of<'a>(events: &'a [Event], chat: &str) -> Option<&'a Value> {
+    events.iter().rev().find(|e| e.kind == "vibe_state" && e.data["chat"] == chat).map(|e| &e.data)
+}
+
+fn status_of(events: &[Event], chat: &str) -> String {
+    state_of(events, chat).and_then(|s| s["status"].as_str()).unwrap_or(OPEN).to_string()
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value.as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()
+}
+
+/// 高风险路径清单。读主分支上的，对话里改不掉它。
+fn protected_patterns(project: &Project) -> Result<Vec<String>> {
+    let text = std::fs::read_to_string(project.path.join("quality-gates.json")).context("无法读取 quality-gates.json")?;
+    let all: Value = serde_json::from_str(&text).context("quality-gates.json 格式有误")?;
+    Ok(strings(&all["protected"]))
+}
+
+pub fn view(app: &AppData, project: &Project) -> Result<View> {
+    let events = events_of(app, project)?;
+    let id = current(&events).unwrap_or_default();
+    let state = state_of(&events, &id);
+    let messages = events
+        .iter()
+        .filter(|e| e.kind == "vibe_message" && e.data["chat"] == id.as_str())
+        .map(|e| Message { from: e.data["from"].as_str().unwrap_or_default().into(), text: e.data["text"].as_str().unwrap_or_default().into() })
+        .collect();
+    let waivers = app
+        .events()?
+        .events
+        .into_iter()
+        .filter(|e| e.kind == "waiver" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id.as_str())
+        .filter_map(|e| e.data["text"].as_str().map(str::to_string))
+        .collect();
+    Ok(View {
+        status: if id.is_empty() { String::new() } else { status_of(&events, &id) },
+        reason: state.and_then(|s| s["reason"].as_str()).unwrap_or_default().into(),
+        error: if id.is_empty() { String::new() } else { flow::stopped_because(app, project, &id)?.unwrap_or_default() },
+        messages,
+        cases: state.map(|s| strings(&s["cases"])).unwrap_or_default(),
+        waivers,
+        ready: implement::gate(&project.path)?.is_some(),
+        protected: protected_patterns(project)?,
+        diff: String::new(),
+        id,
+    })
+}
+
+fn say(app: &mut AppData, project: &Project, chat: &str, from: &str, text: &str) -> Result<()> {
+    app.append_event("vibe_message", Some(&project.id), json!({"chat": chat, "from": from, "text": text}))
+}
+
+fn set_state(app: &mut AppData, project: &Project, chat: &str, status: &str, reason: &str, extra: Value) -> Result<()> {
+    let mut data = json!({"chat": chat, "status": status, "reason": reason});
+    if let (Some(data), Some(extra)) = (data.as_object_mut(), extra.as_object()) {
+        data.extend(extra.clone());
+    }
+    app.append_event("vibe_state", Some(&project.id), data)
+}
+
+/// 说一句要改什么；没有进行中的对话时开一个新的。
+pub async fn send<A: Approver>(app: &mut AppData, project: &Project, message: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    if implement::gate(&project.path)?.is_none() {
+        bail!("项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好");
+    }
+    let events = events_of(app, project)?;
+    let chat = match current(&events) {
+        Some(chat) if status_of(&events, &chat) == ESCALATE => bail!("这个对话超出了小改动范围，请转成需求或丢弃"),
+        Some(chat) => chat,
+        None => format!("v{}", events.iter().filter_map(|e| e.data["chat"].as_str()).map(number).max().unwrap_or(0) + 1),
+    };
+    say(app, project, &chat, "人", message)?;
+    observer.changed();
+    let result = turn(app, project, &chat, message, approver, observer).await;
+    flow::record(app, project, &chat, result, observer)
+}
+
+async fn turn<A: Approver>(app: &mut AppData, project: &Project, chat: &str, message: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let work = Work::open(app, project, chat).await?;
+    // 上次执行中断留下改动时先不并主分支，让开发接着处理
+    if git(&work.worktree, &["status", "--porcelain"]).await?.is_empty() {
+        implement::sync_with_base(&work).await?;
+    }
+    let mut instruction = message.to_string();
+    for attempt in 1..=ATTEMPTS {
+        let request = Request { project, target: chat, role: Role::Developer, instruction: &instruction, mode: Mode::Vibe, purpose: "vibe" };
+        let out = session::run(app, &request, approver, &|event| observer.event(Role::Developer, event)).await?;
+        if out.result.is_error {
+            bail!("开发的会话以错误结束（{}）", out.result.subtype);
+        }
+        say(app, project, chat, "开发", &out.result.text)?;
+        observer.changed();
+        if out.result.text.trim_start().starts_with(TOO_BIG) {
+            let why = out.result.text.trim_start().trim_start_matches(TOO_BIG).trim_start_matches(['：', ':']).trim();
+            return set_state(app, project, chat, ESCALATE, &format!("开发认为超出小改动范围：{why}"), json!({}));
+        }
+        implement::note_waivers(app, &work, &out).await?;
+        let changed = unmerged(&work).await?;
+        if changed.is_empty() {
+            return set_state(app, project, chat, OPEN, "", json!({}));
+        }
+        if let Some(reason) = high_risk(project, &changed).await? {
+            return set_state(app, project, chat, ESCALATE, &reason, json!({"risk": true}));
+        }
+        match implement::check_green(&work).await {
+            Ok(()) => break,
+            Err(e) if attempt == ATTEMPTS => {
+                return set_state(app, project, chat, ESCALATE, &format!("检查连续 {ATTEMPTS} 次没通过：{e:#}"), json!({}));
+            }
+            Err(e) => {
+                instruction = format!("系统检查没通过，请改：\n{e:#}");
+                say(app, project, chat, "系统", &instruction)?;
+            }
+        }
+    }
+
+    let changed = unmerged(&work).await?;
+    let cases: Vec<String> = changed.iter().filter(|p| p.starts_with("docs/用例/")).cloned().collect();
+    let configs: Vec<&str> = changed.iter().filter(|p| role::is_protected(p)).map(String::as_str).collect();
+    let mut reasons = Vec::new();
+    if !cases.is_empty() {
+        reasons.push(format!("改了用例：{}", cases.join("、")));
+    }
+    if !configs.is_empty() {
+        reasons.push(format!("改了检查配置：{}", configs.join("、")));
+    }
+    if reasons.is_empty() {
+        return merge(app, project, &work, chat).await;
+    }
+    set_state(app, project, chat, REVIEW, &reasons.join("；"), json!({"cases": cases}))
+}
+
+/// 看过改动后同意合并。
+pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observer) -> Result<()> {
+    let events = events_of(app, project)?;
+    let chat = current(&events).context("没有进行中的对话")?;
+    if status_of(&events, &chat) != REVIEW {
+        bail!("现在没有等你看的改动");
+    }
+    let result = async {
+        let work = Work::open(app, project, &chat).await?;
+        flow::ensure_clean(&work.worktree).await?;
+        // 看改动期间主分支可能变了，合并前重新检查
+        implement::sync_with_base(&work).await?;
+        if let Some(reason) = high_risk(project, &unmerged(&work).await?).await? {
+            return set_state(app, project, &chat, ESCALATE, &reason, json!({"risk": true}));
+        }
+        implement::check_green(&work).await?;
+        merge(app, project, &work, &chat).await
+    }
+    .await;
+    flow::record(app, project, &chat, result, observer)
+}
+
+/// 结束当前对话。没合并的改动留在分支 `vibe/<n>` 上，不进主分支。
+pub fn close(app: &mut AppData, project: &Project) -> Result<()> {
+    let chat = current(&events_of(app, project)?).context("没有进行中的对话")?;
+    app.append_event("vibe_closed", Some(&project.id), json!({"chat": chat}))
+}
+
+/// 用对话内容建一个需求走 spec 流程。对话里改过的代码不带过去：spec 要求测试先失败。
+pub async fn convert(app: &mut AppData, project: &Project, name: &str) -> Result<Summary> {
+    let events = events_of(app, project)?;
+    let chat = current(&events).context("没有进行中的对话")?;
+    let state = state_of(&events, &chat);
+    let risk = state.is_some_and(|s| s["risk"] == true);
+    // 每条压成一行，免得里面的标题打乱需求文件的分节
+    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut goal = String::from("由对话转来。提出过的要求：\n\n");
+    for e in events.iter().filter(|e| e.kind == "vibe_message" && e.data["chat"] == chat.as_str() && e.data["from"] == "人") {
+        goal.push_str(&format!("- {}\n", one_line(e.data["text"].as_str().unwrap_or_default())));
+    }
+    if let Some(reason) = state.and_then(|s| s["reason"].as_str()).filter(|r| !r.is_empty()) {
+        goal.push_str(&format!("\n转成需求的原因：{}\n", one_line(reason)));
+    }
+    goal.push_str(&format!("\n对话里改过的内容在分支 vibe/{}，只供参考，没有带入。", number(&chat)));
+    let summary = flow::create_requirement(project, name, if risk { "高风险" } else { "M" }, &goal).await?;
+    app.append_event("vibe_closed", Some(&project.id), json!({"chat": chat, "requirement": summary.id}))?;
+    Ok(summary)
+}
+
+/// 分支上还没进主分支的改动（改名的新旧路径都算）。
+async fn unmerged(work: &Work<'_>) -> Result<Vec<String>> {
+    let text = git(&work.worktree, &["diff", "--name-only", "--no-renames", &format!("{}...HEAD", work.base)]).await?;
+    Ok(text.lines().map(str::to_string).collect())
+}
+
+/// 改到高风险路径时返回原因。匹配方式和框架的 guard.py 相同（Python 的 fnmatch）。
+async fn high_risk(project: &Project, changed: &[String]) -> Result<Option<String>> {
+    let patterns = protected_patterns(project)?;
+    if patterns.is_empty() {
+        return Ok(None);
+    }
+    let script = "import fnmatch, json, sys\npaths, patterns = json.loads(sys.argv[1])\n\
+                  print('\\n'.join(p for p in paths if any(fnmatch.fnmatch(p, q) for q in patterns)))";
+    let out = tokio::process::Command::new("python3")
+        .args(["-I", "-c", script, &json!([changed, patterns]).to_string()])
+        .output()
+        .await
+        .context("无法运行 python3")?;
+    if !out.status.success() {
+        bail!("高风险路径匹配失败：{}", String::from_utf8_lossy(&out.stderr));
+    }
+    let hits: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect();
+    Ok((!hits.is_empty()).then(|| format!("改到了高风险路径：{}", hits.join("、"))))
+}
+
+async fn merge(app: &mut AppData, project: &Project, work: &Work<'_>, chat: &str) -> Result<()> {
+    let files = unmerged(work).await?;
+    let events = events_of(app, project)?;
+    let title: String = events
+        .iter()
+        .rev()
+        .find(|e| e.kind == "vibe_message" && e.data["chat"] == chat && e.data["from"] == "人")
+        .and_then(|e| e.data["text"].as_str())
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(50)
+        .collect();
+    flow::merge(project, &work.branch, &format!("对话修改：{title}")).await?;
+    say(app, project, chat, "系统", &format!("检查通过，已合进主分支：{}", files.join("、")))?;
+    set_state(app, project, chat, OPEN, "", json!({}))
+}

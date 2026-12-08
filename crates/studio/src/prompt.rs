@@ -3,12 +3,18 @@
 use crate::role::Role;
 use std::path::Path;
 
+/// 对话模式里开发的职责：没有角色分离，所以和平时不同。
+pub const VIBE_DUTY: &str = "你是开发，现在直接做对话里提出的小改动：实现、测试、docs/用例/ 和受影响的文档都由你改。\n\
+改业务规则时修改原有用例，不另写一条；新代码在 knowledge-map.json 登记；不删测试、不放宽断言。要求不清楚时先问，不要猜着改。\n\
+超出小改动范围时（跨模块、改接口或数据结构、涉及资金权限安全数据迁移删除或生产环境、同一问题两次没修好）不要动手，回复以“需要转 spec：”开头并说明原因。\n\
+确实不需要更新某项文档时，在回复里单独写一行“文档无需更新（名称）：原因”。做完运行 scripts/check。";
+
 /// 系统提示：角色职责和通用协议里与它相关的章节。
-pub fn system(role: Role, workdir: &Path) -> String {
+pub fn system(role: Role, duty: &str, workdir: &Path) -> String {
     let mut text = format!(
         "{}\n\n用中文回答。任务状态框（docs/任务/ 里的 [ ] [x] 等）只由系统改。不要自己切换分支、合并或推送。\n\
          改完不用提交，系统会核对改动并提交。结束时说明做了什么、验证了什么、没做什么。",
-        role.duty()
+        duty
     );
     // 项目里没有框架副本时就不带
     let core = std::fs::read_to_string(workdir.join("agent-playbook/core.md")).unwrap_or_default();

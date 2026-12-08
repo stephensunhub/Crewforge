@@ -1,4 +1,4 @@
-// 公司与项目、需求列表、Spec 页（设计 → 复核 → 用例 → 批准 → 任务）。
+// 公司与项目、需求列表、Spec 页（设计 → 复核 → 用例 → 批准 → 任务）、对话页（小改动）。
 // 模型、用量、设置在侧栏底部。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -8,12 +8,15 @@ import { SettingsView } from "../SettingsView";
 import { useNavHistory } from "../useNav";
 import { UsageView } from "../UsageView";
 import { api } from "./api";
-import type { Approval, Company, Detail, Doc, Overview, PreparationDetail, Project, Summary } from "./types";
+import type { Approval, ChatDetail, Company, Detail, Doc, Overview, PreparationDetail, Project, Summary } from "./types";
 
 const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
 const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成" };
 type Tab = "需求" | "设计" | "复核意见" | "用例" | "任务" | "改动" | "动态";
 const TABS: Tab[] = ["需求", "设计", "复核意见", "用例", "任务", "改动", "动态"];
+
+/** 选中的是对话而不是某个需求。和后端的键一致。 */
+const CHAT = "vibe";
 
 type Dialog =
   | { kind: "company" }
@@ -38,6 +41,7 @@ export default function Studio() {
   const [requirementId, setRequirementId] = useState("");
   const [detail, setDetail] = useState<Detail | null>(null);
   const [preparation, setPreparation] = useState<PreparationDetail | null>(null);
+  const [chat, setChat] = useState<ChatDetail | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
@@ -58,14 +62,16 @@ export default function Studio() {
       }
       const list = await api.requirements(projectId);
       const prepared = await api.preparation(projectId);
-      const id = list.some((r) => r.id === requirementId) ? requirementId : list[list.length - 1]?.id ?? "";
-      const found = id ? await api.requirement(projectId, id) : null;
+      const id = requirementId === CHAT || list.some((r) => r.id === requirementId) ? requirementId : list[list.length - 1]?.id ?? "";
+      const found = id && id !== CHAT ? await api.requirement(projectId, id) : null;
+      const talk = id === CHAT ? await api.chat(projectId) : null;
       // 读取期间换了项目或需求就丢掉这次结果
       if (selection.current.projectId !== projectId || selection.current.requirementId !== requirementId) return;
       setRequirements(list);
       setPreparation(prepared);
       setRequirementId(id);
       setDetail(found);
+      setChat(talk);
     } catch (e) {
       fail(e);
     }
@@ -91,7 +97,7 @@ export default function Studio() {
     (l) => l.page || `${l.projectId}/${l.requirementId}`,
     (l) => {
       setPage(l.page); setInbox(false); setError("");
-      if (l.projectId !== selection.current.projectId) { setRequirements([]); }
+      if (l.projectId !== selection.current.projectId) { setRequirements([]); setChat(null); }
       setDetail(null); setProjectId(l.projectId); setRequirementId(l.requirementId);
       void reload();
     },
@@ -108,7 +114,7 @@ export default function Studio() {
   const openProject = (id: string) => {
     setPage("");
     try { localStorage.setItem("studio.project", id); } catch { /* 记不住就算了 */ }
-    setDetail(null); setPreparation(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
+    setDetail(null); setChat(null); setPreparation(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
   };
 
   const act = async (run: () => Promise<unknown>) => {
@@ -153,7 +159,7 @@ export default function Studio() {
             ))}
             {overview.attention.map((x) => (
               <div className="inbox-item" key={`${x.project_id}/${x.requirement}`}>
-                <div><span className="badge">{x.kind === "approval" ? "等你批准" : x.kind === "review" ? "等你看改动" : "停下了"}</span> {x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
+                <div><span className="badge">{x.kind === "approval" ? "等你批准" : x.kind === "review" ? "等你看改动" : x.kind === "chat" ? "等你处理" : "停下了"}</span> {x.kind === "chat" ? "" : x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
                 <div className="btns"><button className="btn primary" onClick={() => openRequirement(x.project_id, x.requirement)}>去看看</button></div>
               </div>
             ))}
@@ -221,6 +227,10 @@ export default function Studio() {
               )}
               <div className="studio-spec">
                 <div className="studio-list">
+                  <button className={`studio-item ${requirementId === CHAT ? "on" : ""}`} onClick={() => { setDetail(null); setRequirementId(CHAT); }}>
+                    <b>对话</b>
+                    <span className="hint">小改动直接说{overview.running.some(([p, q]) => p === project.id && q === CHAT) ? " · 执行中" : ""}</span>
+                  </button>
                   {requirements.length === 0 && <div className="hint">还没有需求。用一句话提一个。</div>}
                   {requirements.map((r) => (
                     <button key={r.id} className={`studio-item ${r.id === requirementId ? "on" : ""}`} onClick={() => { setDetail(null); setRequirementId(r.id); }}>
@@ -229,7 +239,17 @@ export default function Studio() {
                     </button>
                   ))}
                 </div>
-                {detail && (
+                {requirementId === CHAT && chat && (
+                  <Chat
+                    key={`${project.id}/${chat.view.id}`}
+                    detail={chat}
+                    onSend={(message) => act(() => api.chatSend(project.id, message))}
+                    onAccept={() => act(() => api.chatAccept(project.id))}
+                    onClose={() => act(() => api.chatClose(project.id))}
+                    onConvert={(name) => act(async () => { const made = await api.chatConvert(project.id, name); setChat(null); setRequirementId(made.id); selection.current = { projectId: project.id, requirementId: made.id }; })}
+                  />
+                )}
+                {detail && requirementId !== CHAT && (
                   <Spec
                     key={`${project.id}/${detail.view.summary.id}`}
                     detail={detail}
@@ -263,7 +283,7 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
   return (
     <div className="apv">
       <b>{approval.role}请求执行 {approval.tool}</b>
-      <div className="hint">{project} · 需求 {approval.requirement} · {approval.reason}</div>
+      <div className="hint">{project} · {approval.requirement === CHAT ? "对话" : `需求 ${approval.requirement}`} · {approval.reason}</div>
       <pre>{formatApprovalInput(approval.tool, approval.input)}</pre>
       <div className="btns">
         <button className="btn primary" onClick={() => onDecide(true)}>允许</button>
@@ -298,6 +318,70 @@ function Prepare({ detail, onSend, onConfirm }: { detail: PreparationDetail; onS
           <button className="btn" disabled={detail.running || !answered} onClick={onConfirm}>确认，写进文档</button>
         </div>
       </>}
+    </div>
+  );
+}
+
+function Diff({ text }: { text: string }) {
+  return <pre className="diff">{text.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>;
+}
+
+function Chat({ detail, onSend, onAccept, onClose, onConvert }: {
+  detail: ChatDetail;
+  onSend: (message: string) => Promise<void> | void;
+  onAccept: () => void;
+  onClose: () => void;
+  onConvert: (name: string) => void;
+}) {
+  const { view, running, activity } = detail;
+  const [message, setMessage] = useState("");
+  const [name, setName] = useState("");
+  const escalated = view.status === "需升级";
+
+  if (!view.ready) {
+    return <div className="studio-detail"><div className="hint">这个项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好。</div></div>;
+  }
+  return (
+    <div className="studio-detail">
+      <div className="hint">
+        一个开发会话直接改代码、测试和文档，检查通过就合进主分支；改了用例或检查配置时停下给你看。会消耗模型额度。
+        {view.protected.length === 0
+          ? " 还没有登记高风险路径（quality-gates.json 的 protected），现在不会按路径拦截。"
+          : ` 高风险路径：${view.protected.join("、")}。`}
+      </div>
+      {view.messages.map((m, i) => (
+        <div key={i} className={`studio-message ${m.from === "人" ? "me" : ""}`}>
+          <div className="hint">{m.from === "人" ? "你" : m.from}</div>
+          <div className="md"><Md text={m.text} compact /></div>
+        </div>
+      ))}
+      {running && <span className="status run">执行中…{activity.length > 0 && ` ${activity[activity.length - 1].slice(0, 80)}`}</span>}
+      {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
+      {!running && view.status === "待审" && <>
+        <div className="note warn">{view.reason}</div>
+        <div className="studio-actions">
+          <button className="btn primary" onClick={onAccept}>看过了，合并</button>
+          <span className="hint">也可以继续提修改意见。</span>
+        </div>
+      </>}
+      {!running && escalated && <>
+        <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>不能直接合并。{view.reason}</div>
+        <div className="row">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="需求名称" aria-label="需求名称" />
+          <button className="btn primary" disabled={!name.trim()} onClick={() => onConvert(name)}>转成需求</button>
+          <button className="btn danger" onClick={onClose}>丢弃</button>
+        </div>
+        <div className="hint">转成需求后会开始执行设计、复核、用例，然后等你批准；这里改过的代码不带过去。</div>
+      </>}
+      {!running && view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
+      {!running && view.diff && <Diff text={view.diff} />}
+      {!escalated && (
+        <div className="row">
+          <textarea value={message} onChange={(e) => setMessage(e.target.value)} placeholder="说说要改什么" />
+          <button className="btn primary" disabled={running || !message.trim()} onClick={async () => { await onSend(message); setMessage(""); }}>发给开发</button>
+          {view.id && <button className="btn" disabled={running} onClick={onClose}>{view.status === "待审" ? "丢弃并结束" : "结束对话"}</button>}
+        </div>
+      )}
     </div>
   );
 }
@@ -369,7 +453,7 @@ function Spec({ detail, onAdvance, onApprove, onRevise, onImplement, onAccept, o
         )))}
         {tab === "改动" && (view.diff ? <>
           {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
-          <pre className="diff">{view.diff.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>
+          <Diff text={view.diff} />
         </> : <div className="hint">只有需要你看过才能合并时，这里才有内容。</div>)}
         {tab === "动态" && (activity.length === 0 ? <div className="hint">本次打开应用后还没有执行记录。</div> : activity.map((line, i) => <div key={i} className="mono studio-line">{line}</div>))}
       </div>
@@ -452,7 +536,7 @@ function Dialogs({ dialog, onClose, onProject, onRequirement, onDone }: {
         </>}
         {dialog.kind === "requirement" && <>
           <Field label="一句话需求"><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="例如：支付后 7 天内可以全额退款" /></Field>
-          <Field label="级别" hint="小改动（S 级）以后走对话模式，还没实现。"><select value={level} onChange={(e) => setLevel(e.target.value)}><option>M</option><option>L</option><option>高风险</option></select></Field>
+          <Field label="级别" hint="小改动直接用项目页的“对话”，不用建需求。"><select value={level} onChange={(e) => setLevel(e.target.value)}><option>M</option><option>L</option><option>高风险</option></select></Field>
           <div className="hint">提交后会自动执行：架构师写设计 → 开发复核 → 测试写用例，然后停下等你批准。会消耗模型额度。</div>
         </>}
         {error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}

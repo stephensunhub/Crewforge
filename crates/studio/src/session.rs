@@ -91,6 +91,8 @@ pub enum Mode {
     Setup,
     /// 写测试：测试角色可以加让它能编译的空实现，这些改动单独列出
     Stubs,
+    /// 对话里的小改动：一个开发会话同时改实现、测试、用例和文档
+    Vibe,
 }
 
 impl Mode {
@@ -99,6 +101,7 @@ impl Mode {
         let cases_or_bugs = path.starts_with("docs/用例/") || path.starts_with("docs/bug/");
         match self {
             Mode::ReadOnly => Access::Forbidden,
+            Mode::Vibe if usual == Access::Forbidden => Access::Allowed,
             Mode::Setup if usual == Access::Forbidden && !cases_or_bugs => Access::Allowed,
             Mode::Stubs if usual == Access::Forbidden && !path.ends_with(".md") => Access::NeedsReview,
             _ => usual,
@@ -144,7 +147,9 @@ pub async fn run<A: Approver>(
     let Request { project, target, role, instruction, mode, purpose } = *request;
     let read_only = mode == Mode::ReadOnly;
     let requirement = target.split('-').next().unwrap_or(target);
-    if target != PREPARE && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
+    // 对话（v1）和项目准备不对应需求文件
+    let chat = is_chat(target);
+    if target != PREPARE && !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
     let mut config = role::load_config(app.root(), role)?;
@@ -157,7 +162,7 @@ pub async fn run<A: Approver>(
     let (worktree, branch) = prepare_worktree(app.root(), &project.path, requirement).await?;
 
     let repo = Repo::open(&worktree)?;
-    let found = if target == PREPARE {
+    let found = if target == PREPARE || chat {
         None
     } else {
         Some(repo.requirement(requirement).with_context(|| format!("分支 {branch} 里没有需求 {requirement}。需求文件要先提交到项目仓库"))?)
@@ -186,7 +191,8 @@ pub async fn run<A: Approver>(
     } else {
         prompt::first_message(&worktree, found.as_ref().map(|r| r.path.as_path()), task_line.as_deref(), instruction)
     };
-    let system = prompt::system(role, &worktree);
+    let duty = if mode == Mode::Vibe { prompt::VIBE_DUTY } else { role.duty() };
+    let system = prompt::system(role, duty, &worktree);
     let record = json!({
         "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
         "model": config.model, "session_id": session_id, "read_only": read_only, "purpose": purpose,
@@ -336,11 +342,20 @@ async fn execute<A: Approver>(
     }
 }
 
+/// 对话编号：v 加数字。
+fn is_chat(target: &str) -> bool {
+    target.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
 /// 一个需求一个工作区和分支 `req/<编号>`，各角色先后在里面工作。
 pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement: &str) -> Result<(PathBuf, String)> {
     let manager = WorkspaceManager::new(data_root);
     let worktree = manager.worktree_path(repo, requirement);
-    let branch = if requirement == PREPARE { PREPARE.to_string() } else { format!("req/{requirement}") };
+    let branch = match requirement {
+        PREPARE => PREPARE.to_string(),
+        chat if is_chat(chat) => format!("vibe/{}", &chat[1..]),
+        number => format!("req/{number}"),
+    };
     if worktree.join(".git").exists() {
         let current = git(&worktree, &["branch", "--show-current"]).await?;
         if current != branch {

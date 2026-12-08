@@ -8,7 +8,7 @@ use crewforge_store::app::{AppData, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::prepare::{self, Preparation};
-use crewforge_studio::{implement, session::PREPARE};
+use crewforge_studio::{implement, session::PREPARE, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use serde::Serialize;
@@ -19,6 +19,8 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
 
 const ACTIVITY_KEEP: usize = 60;
+/// 对话在“正在执行”、审批和动态里用的键；一个项目同时只有一个对话。
+const CHAT: &str = "vibe";
 
 #[derive(Clone, Serialize)]
 pub struct Approval {
@@ -120,6 +122,8 @@ enum Action {
     Unblock(Role, String),
     Discuss(String),
     Confirm,
+    Chat(String),
+    ChatAccept,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -142,7 +146,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
     let target = project(&app, &project_id)?;
     let key = (project_id.clone(), requirement.clone());
     if !studio.0.lock().unwrap().running.insert(key.clone()) {
-        return Err("这个需求正在执行中".into());
+        return Err("正在执行中，等它结束".into());
     }
     let host = Host { studio, handle, project_id, requirement };
     host.notify();
@@ -161,6 +165,8 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Unblock(role, comment) => implement::unblock(&mut app, &target, &id, role, &comment, &host, &host).await,
             Action::Discuss(message) => prepare::discuss(&mut app, &target, &message, &host, &host).await,
             Action::Confirm => prepare::confirm(&mut app, &target, &host, &host).await,
+            Action::Chat(message) => vibe::send(&mut app, &target, &message, &host, &host).await,
+            Action::ChatAccept => vibe::accept(&mut app, &target, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         if let Err(e) = result {
@@ -228,7 +234,7 @@ pub struct Attention {
     project_id: String,
     requirement: String,
     name: String,
-    /// approval | review | stopped
+    /// approval | review | stopped | chat
     kind: &'static str,
 }
 
@@ -243,6 +249,10 @@ pub struct Quota {
 fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, String)>) -> Vec<Attention> {
     let mut out = Vec::new();
     for p in projects {
+        let chat_waits = |c: vibe::View| c.status == vibe::REVIEW || c.status == vibe::ESCALATE || !c.error.is_empty();
+        if !running.contains(&(p.id.clone(), CHAT.to_string())) && vibe::view(app, p).is_ok_and(chat_waits) {
+            out.push(Attention { project_id: p.id.clone(), requirement: CHAT.into(), name: "对话".into(), kind: "chat" });
+        }
         // 项目目录被移走等情况不该让整个界面打不开，打开该项目时会看到具体错误
         let Ok(list) = flow::list(app.root(), p) else { continue };
         for r in list {
@@ -692,4 +702,68 @@ pub async fn studio_discuss(handle: AppHandle, studio: State<'_, Studio>, projec
 #[tauri::command]
 pub async fn studio_confirm(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
     start(handle, studio.inner().clone(), project_id, PREPARE.to_string(), Action::Confirm)
+}
+
+// ---- 对话 ----
+
+#[derive(Serialize)]
+pub struct ChatDetail {
+    view: vibe::View,
+    running: bool,
+    activity: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn studio_chat(studio: State<'_, Studio>, project_id: String) -> Result<ChatDetail> {
+    let app = data()?;
+    let target = project(&app, &project_id)?;
+    let mut view = vibe::view(&app, &target).map_err(text)?;
+    let key = (project_id, CHAT.to_string());
+    let (running, activity) = {
+        let shared = studio.0.lock().unwrap();
+        (shared.running.contains(&key), shared.activity.get(&key).cloned().unwrap_or_default())
+    };
+    if !running && (view.status == vibe::REVIEW || view.status == vibe::ESCALATE) {
+        view.diff = implement::diff(&app, &target, &view.id).await.map_err(text)?;
+    }
+    Ok(ChatDetail { view, running, activity })
+}
+
+#[tauri::command]
+pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, project_id: String, message: String) -> Result<()> {
+    if message.trim().is_empty() {
+        return Err("请写下要改什么".into());
+    }
+    start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(message))
+}
+
+#[tauri::command]
+pub async fn studio_chat_accept(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::ChatAccept)
+}
+
+fn chat_idle(studio: &Studio, project_id: &str) -> Result<()> {
+    if studio.0.lock().unwrap().running.contains(&(project_id.to_string(), CHAT.to_string())) {
+        return Err("正在执行中，等它结束".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn studio_chat_close(studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    chat_idle(studio.inner(), &project_id)?;
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    vibe::close(&mut app, &target).map_err(text)
+}
+
+/// 把对话转成需求并立刻开始走流程。
+#[tauri::command]
+pub async fn studio_chat_convert(handle: AppHandle, studio: State<'_, Studio>, project_id: String, name: String) -> Result<Summary> {
+    chat_idle(studio.inner(), &project_id)?;
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    let summary = vibe::convert(&mut app, &target, &name).await.map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, summary.id.clone(), Action::Advance)?;
+    Ok(summary)
 }

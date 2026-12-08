@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Company, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
+import type { ChatDetail, Company, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -24,6 +24,11 @@ export const api = {
   preparation: (projectId: string) => invoke<PreparationDetail>("studio_preparation", { projectId }),
   discuss: (projectId: string, message: string) => invoke<void>("studio_discuss", { projectId, message }),
   confirm: (projectId: string) => invoke<void>("studio_confirm", { projectId }),
+  chat: (projectId: string) => invoke<ChatDetail>("studio_chat", { projectId }),
+  chatSend: (projectId: string, message: string) => invoke<void>("studio_chat_send", { projectId, message }),
+  chatAccept: (projectId: string) => invoke<void>("studio_chat_accept", { projectId }),
+  chatClose: (projectId: string) => invoke<void>("studio_chat_close", { projectId }),
+  chatConvert: (projectId: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, name }),
   respondApproval: (id: string, allow: boolean) => invoke<void>("studio_respond_approval", { id, allow }),
   models: () => invoke<ModelsPage>("studio_models"),
   setRole: (role: string, engine: string, model: string) => invoke<void>("studio_set_role", { role, engine, model }),

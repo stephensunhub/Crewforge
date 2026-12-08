@@ -17,16 +17,16 @@ use std::path::{Path, PathBuf};
 const ATTEMPTS: usize = 3;
 const DIFF_LIMIT: usize = 200_000;
 
-struct Work<'a> {
+pub(crate) struct Work<'a> {
     project: &'a Project,
     id: &'a str,
-    worktree: PathBuf,
-    branch: String,
-    base: String,
+    pub(crate) worktree: PathBuf,
+    pub(crate) branch: String,
+    pub(crate) base: String,
 }
 
 impl<'a> Work<'a> {
-    async fn open(app: &AppData, project: &'a Project, id: &'a str) -> Result<Work<'a>> {
+    pub(crate) async fn open(app: &AppData, project: &'a Project, id: &'a str) -> Result<Work<'a>> {
         let (worktree, branch) = prepare_worktree(app.root(), &project.path, id).await?;
         let base = git(&project.path, &["branch", "--show-current"]).await?;
         Ok(Work { project, id, worktree, branch, base })
@@ -186,7 +186,7 @@ async fn hold_for_review(work: &Work<'_>, requirement: &Requirement) -> Result<b
 }
 
 /// 主分支有新提交（别的需求合进来了）时先并到需求分支上。
-async fn sync_with_base(work: &Work<'_>) -> Result<()> {
+pub(crate) async fn sync_with_base(work: &Work<'_>) -> Result<()> {
     if git(&work.worktree, &["rev-list", "--count", &format!("HEAD..{}", work.base)]).await? == "0" {
         return Ok(());
     }
@@ -199,14 +199,14 @@ async fn sync_with_base(work: &Work<'_>) -> Result<()> {
     Ok(())
 }
 
-struct Gate {
+pub(crate) struct Gate {
     command: String,
     /// 能和测试分开的构建命令；没有构建步骤的语言留空
     build: String,
 }
 
 /// 单元测试门禁；还是“待定”时返回 None。
-fn gate(worktree: &Path) -> Result<Option<Gate>> {
+pub(crate) fn gate(worktree: &Path) -> Result<Option<Gate>> {
     let text = std::fs::read_to_string(worktree.join("quality-gates.json")).context("无法读取 quality-gates.json")?;
     let all: Value = serde_json::from_str(&text).context("quality-gates.json 格式有误")?;
     let unit = &all["gates"]["unit"];
@@ -384,7 +384,7 @@ async fn restore(work: &Work<'_>, from: &str, path: &str) -> Result<()> {
 }
 
 /// 单元测试实际执行且通过，项目自己的 verify 也通过。
-async fn check_green(work: &Work<'_>) -> Result<()> {
+pub(crate) async fn check_green(work: &Work<'_>) -> Result<()> {
     let gates = work.worktree.join("agent-playbook/scripts/check_gates.py");
     let (ok, output) = shell(&work.worktree, &format!("python3 '{}' --run unit", gates.display())).await?;
     if !ok {
@@ -413,12 +413,12 @@ async fn shell(dir: &Path, command: &str) -> Result<(bool, String)> {
 }
 
 /// 开发写的豁免行放进一个提交说明里，让对齐检查读到，同时记下来给人复核。
-async fn note_waivers(app: &mut AppData, work: &Work<'_>, out: &Outcome) -> Result<()> {
+pub(crate) async fn note_waivers(app: &mut AppData, work: &Work<'_>, out: &Outcome) -> Result<()> {
     let lines: Vec<&str> = out.result.text.lines().map(str::trim).filter(|l| l.starts_with("文档无需更新（")).collect();
     if lines.is_empty() {
         return Ok(());
     }
-    let message = format!("需求 {}：文档豁免\n\n{}", work.id, lines.join("\n"));
+    let message = format!("{}：文档豁免\n\n{}", work.id, lines.join("\n"));
     git(&work.worktree, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "--allow-empty", "-m", &message]).await?;
     for line in lines {
         app.append_event("waiver", Some(&work.project.id), json!({"requirement": work.id, "text": line}))?;

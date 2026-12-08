@@ -1,0 +1,217 @@
+//! 第 5 步：对话里的小改动检查通过就合并；产出没处理、高风险、超范围时被拦并能转成需求。
+//! 假 CLI；git、python、项目检查用真的。
+
+use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
+use crewforge_store::app::{AppData, Project};
+use crewforge_studio::flow::{self, Observer};
+use crewforge_studio::role::Role;
+use crewforge_studio::session::Approver;
+use crewforge_studio::vibe;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+struct Deny;
+impl Approver for Deny {
+    async fn ask(&self, _: Role, _: &ApprovalRequest, _: &str) -> Decision {
+        Decision::Deny("不允许".into())
+    }
+}
+struct Quiet;
+impl Observer for Quiet {
+    fn event(&self, _: Role, _: &AgentEvent) {}
+    fn changed(&self) {}
+}
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    app: AppData,
+    project: Project,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(["-c", "core.quotepath=false"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn write(dir: &Path, path: &str, content: &str) {
+    let path = dir.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+fn commit(dir: &Path, title: &str) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", title]);
+}
+
+const COMMAND: &str = "python3 -B -m unittest discover -s tests";
+/// 登记过的代码，附带它的测试
+const CHANGE: &str = "mkdir -p src; printf 'def f():\\n    return 1\\n' > src/a.py";
+/// 没登记对应文档的代码
+const UNMAPPED: &str = "mkdir -p lib; echo 'x = 1' > lib/b.py";
+
+/// 接好单元测试门禁的项目。
+fn fixture(wired: bool) -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = AppData::open(tmp.path().join("data")).unwrap();
+    let company = app.create_company("公司", "").unwrap();
+    let project = app.create_project(&company.id, "商店", "算退款", &tmp.path().join("shop")).unwrap();
+    let dir = &project.path;
+    if wired {
+        let gates = std::fs::read_to_string(dir.join("quality-gates.json")).unwrap().replace(
+            r#""unit": { "status": "待定", "due": "第一段业务逻辑完成时" }"#,
+            &format!(r#""unit": {{ "status": "已接入", "command": "{COMMAND}", "entry": "scripts/check", "count_pattern": "Ran (\\d+) tests?", "injection": "测试夹具" }}"#),
+        );
+        write(dir, "quality-gates.json", &gates);
+        let check = std::fs::read_to_string(dir.join("scripts/check")).unwrap() + COMMAND + "\n";
+        write(dir, "scripts/check", &check);
+        let map = std::fs::read_to_string(dir.join("knowledge-map.json")).unwrap().replacen(
+            "\"map\": [",
+            "\"map\": [\n    { \"name\": \"代码\", \"code\": [\"src/*\", \"tests/*\"], \"docs\": [], \"reason\": \"测试夹具\" },",
+            1,
+        );
+        write(dir, "knowledge-map.json", &map);
+        write(dir, "tests/test_smoke.py", "import unittest\n\n\nclass Smoke(unittest.TestCase):\n    def test_ok(self):\n        pass\n");
+        commit(dir, "接好检查");
+    }
+    Fixture { tmp, app, project }
+}
+
+impl Fixture {
+    /// developer 是每次执行时跑的 shell；reply 是它的回复。
+    fn fake(&self, developer: &str, reply: &str) {
+        let t = self.tmp.path().display();
+        let script = format!(
+            "#!/bin/sh\nT='{t}'\nread -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
+             {developer}\n\
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{reply}\",\"usage\":{{}}}}'\n"
+        );
+        let path = self.tmp.path().join("fake");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), path.display())).collect();
+        std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    async fn send(&mut self, message: &str) -> anyhow::Result<()> {
+        vibe::send(&mut self.app, &self.project, message, &Deny, &Quiet).await
+    }
+
+    fn view(&self) -> vibe::View {
+        vibe::view(&self.app, &self.project).unwrap()
+    }
+
+    fn main_has(&self, path: &str) -> bool {
+        self.project.path.join(path).is_file()
+    }
+
+    fn runs(&self) -> usize {
+        self.app.events().unwrap().events.iter().filter(|e| e.kind == "run_started").count()
+    }
+}
+
+#[tokio::test]
+async fn small_change_is_checked_and_merged_and_the_chat_continues() {
+    let mut f = fixture(true);
+    f.fake(CHANGE, "改好了");
+    f.send("加一个函数").await.unwrap();
+    let view = f.view();
+    assert_eq!((view.id.as_str(), view.status.as_str(), view.error.as_str()), ("v1", vibe::OPEN, ""));
+    assert!(f.main_has("src/a.py"));
+    assert_eq!(view.messages.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["人", "开发", "系统"]);
+
+    f.fake("echo '# 说明' >> src/a.py", "又改了");
+    f.send("加个注释").await.unwrap();
+    assert_eq!(f.view().id, "v1");
+    assert!(std::fs::read_to_string(f.project.path.join("src/a.py")).unwrap().contains("# 说明"));
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+
+    // 只是问答，没有改动
+    f.fake("true", "它返回 1");
+    f.send("这个函数返回什么").await.unwrap();
+    assert_eq!(f.view().status, vibe::OPEN);
+}
+
+#[tokio::test]
+async fn unhandled_docs_block_the_merge() {
+    let mut f = fixture(true);
+    f.fake(UNMAPPED, "完成");
+    f.send("加个脚本").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.status, vibe::ESCALATE);
+    assert!(view.reason.contains("连续 2 次没通过") && view.reason.contains("lib/b.py"), "{}", view.reason);
+    assert!(!f.main_has("lib/b.py"));
+    assert_eq!(f.runs(), 2);
+    assert!(f.send("再试试").await.is_err(), "需升级时不能继续对话");
+
+    // 丢弃后开新对话
+    vibe::close(&mut f.app, &f.project).unwrap();
+    assert_eq!(f.view().id, "");
+    // 第一次没过、第二次改对了，照常合并
+    f.fake(&format!("if [ -e \"$T/second\" ]; then rm -rf lib; {CHANGE}; else touch \"$T/second\"; {UNMAPPED}; fi"), "完成");
+    f.send("再来").await.unwrap();
+    let view = f.view();
+    assert_eq!((view.id.as_str(), view.status.as_str()), ("v2", vibe::OPEN), "{}", view.reason);
+    assert!(f.main_has("src/a.py") && !f.main_has("lib/b.py"));
+}
+
+#[tokio::test]
+async fn high_risk_paths_only_go_through_a_requirement() {
+    let mut f = fixture(true);
+    let gates = std::fs::read_to_string(f.project.path.join("quality-gates.json")).unwrap();
+    assert!(gates.contains("\"protected\": []"), "{gates}");
+    write(&f.project.path, "quality-gates.json", &gates.replace("\"protected\": []", "\"protected\": [\"src/pay*\"]"));
+    commit(&f.project.path, "登记高风险路径");
+
+    f.fake("mkdir -p src; echo 'x = 1' > src/pay.py", "完成");
+    f.send("改一下支付\n## 目标").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.status, vibe::ESCALATE);
+    assert!(view.reason.contains("高风险路径：src/pay.py"), "{}", view.reason);
+    assert!(!f.main_has("src/pay.py"));
+    assert!(vibe::accept(&mut f.app, &f.project, &Quiet).await.is_err());
+
+    let summary = vibe::convert(&mut f.app, &f.project, "支付调整").await.unwrap();
+    assert_eq!((summary.level.as_str(), summary.status.as_str()), ("高风险", "设计"));
+    let requirement = flow::view(&f.app, &f.project, &summary.id).unwrap().requirement.content;
+    assert!(requirement.contains("- 改一下支付 ## 目标") && requirement.contains("vibe/1"), "{requirement}");
+    assert!(!f.main_has("src/pay.py"), "对话里的代码不带过去");
+    assert_eq!(f.view().id, "");
+}
+
+#[tokio::test]
+async fn changed_cases_wait_for_a_look() {
+    let mut f = fixture(true);
+    let case = "mkdir -p docs/用例; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：单元　验证：人工　需求：001\\n\\n应当允许。\\n' > docs/用例/退款.md";
+    f.fake(&format!("{CHANGE}; {case}"), "完成");
+    f.send("放宽退款").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.status, vibe::REVIEW, "{} {}", view.reason, view.error);
+    assert_eq!(view.cases, ["docs/用例/退款.md"]);
+    assert!(!f.main_has("src/a.py"));
+
+    vibe::accept(&mut f.app, &f.project, &Quiet).await.unwrap();
+    assert_eq!(f.view().status, vibe::OPEN);
+    assert!(f.main_has("src/a.py") && f.main_has("docs/用例/退款.md"));
+}
+
+#[tokio::test]
+async fn the_developer_can_say_it_is_too_big() {
+    let mut f = fixture(true);
+    f.fake("true", "需要转 spec：要改接口");
+    f.send("换一套接口").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.status, vibe::ESCALATE);
+    assert!(view.reason.ends_with("要改接口"), "{}", view.reason);
+}
+
+#[tokio::test]
+async fn needs_a_test_command_first() {
+    let mut f = fixture(false);
+    f.fake(CHANGE, "完成");
+    assert!(!f.view().ready);
+    assert!(f.send("改").await.is_err());
+    assert_eq!((f.view().id.as_str(), f.runs()), ("", 0));
+}
