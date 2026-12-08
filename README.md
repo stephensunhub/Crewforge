@@ -91,6 +91,7 @@ npm run tauri dev          # 开发运行
 ```
 crates/core    全部业务逻辑（SQLite、git、调度、自主推进），不依赖 UI
 crates/store   新版的文件存储（重写第 1 步，应用还没用上），不依赖 SQLite
+crates/engine  执行部件（CLI 进程与协议、审批策略、git 工作区），不依赖数据库
 crates/cli     crewforge 命令行；同时提供员工用的 mcp-serve 子命令
 src-tauri      Tauri 2 外壳：命令封装 + 后台定时器
 ui             React + TypeScript 界面

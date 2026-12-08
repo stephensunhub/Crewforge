@@ -8,6 +8,7 @@ ui/ (React + TS)  ──invoke──▶  src-tauri (Tauri 2 外壳)  ──▶  
                                    ▼                           ├── git（worktree、合并、检查点）
                               后台定时器                        └── 员工 CLI 子进程（claude / copilot）
 crates/store: 新版文件存储（design-spec-vibe.md 第 1 步），应用尚未使用
+crates/engine: 执行部件（provider/、policy.rs、proc_registry.rs、workspace.rs），core 按原路径转出
 crates/cli: crewforge 命令行 + `mcp-serve`（员工用的团队协作工具 MCP 服务器）
 ```
 
@@ -26,7 +27,7 @@ crates/cli: crewforge 命令行 + `mcp-serve`（员工用的团队协作工具 M
 
 1. 按（员工，项目路径）找会话；上下文超限就换新会话（自建端点的员工换前先写交接摘要，换后重新带上项目目标和记忆）。
 2. 解析端点并注入环境变量；拿端点并发名额（`endpoint.rs`，带优先级队列）。
-3. 启动 CLI 子进程（`provider/claude.rs` / `copilot.rs`，stream-json 双向）。
+3. 启动 CLI 子进程（`crates/engine` 的 `provider/claude.rs` / `copilot.rs`，stream-json 双向）。
 4. 逐个事件处理；审批走 `policy.rs`（沙箱内自动放行，越界才问人；等人批准期间让出名额）。
 5. 看门狗：连续太久无输出就终止。
 

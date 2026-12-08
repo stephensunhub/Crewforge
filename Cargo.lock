@@ -431,6 +431,7 @@ name = "crewforge-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "crewforge-engine",
  "libc",
  "rusqlite",
  "serde",
@@ -438,6 +439,19 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.2.1+spec-1.1.0",
+ "uuid",
+]
+
+[[package]]
+name = "crewforge-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "uuid",
 ]
 

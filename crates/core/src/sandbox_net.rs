@@ -8,13 +8,8 @@ use crate::db::Db;
 use anyhow::{Result, bail};
 use serde::Serialize;
 
-/// 内置白名单（包管理器与代码托管）。
-pub const BUILTIN_DOMAINS: &[&str] = &[
-    "registry.npmjs.org", "crates.io", "index.crates.io", "static.crates.io",
-    "static.rust-lang.org", "github.com", "pypi.org", "files.pythonhosted.org",
-    // Go：模块代理和校验库（下载依赖、校验哈希）
-    "proxy.golang.org", "sum.golang.org",
-];
+/// 内置白名单在执行部件里（启动 CLI 时要用）。
+pub use crewforge_engine::sandbox::BUILTIN_DOMAINS;
 
 /// 共享托管类域名：不是某个项目专用的，任何人都能在上面放东西。
 const SHARED_HOSTS: &[&str] = &[

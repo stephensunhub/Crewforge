@@ -30,10 +30,7 @@ pub mod memory;
 pub mod orchestrator;
 pub mod plan;
 pub mod planning;
-pub mod policy;
-pub mod proc_registry;
 pub mod protocol;
-pub mod provider;
 pub mod ruling;
 pub mod runner;
 pub mod sandbox_net;
@@ -44,4 +41,6 @@ pub mod stuck;
 pub mod align;
 pub mod shell_env;
 pub mod usage;
-pub mod workspace;
+
+// 执行部件在 crewforge-engine 里，这里按原来的路径转出，调用方不用改
+pub use crewforge_engine::{policy, proc_registry, provider, workspace};

@@ -95,7 +95,7 @@ impl ClaudeSpec {
 }
 
 pub fn sandbox_settings(extra_write: &[PathBuf], extra_domains: &[String]) -> String {
-    let domains: Vec<&str> = crate::sandbox_net::BUILTIN_DOMAINS.iter().copied().chain(extra_domains.iter().map(String::as_str)).collect();
+    let domains: Vec<&str> = crate::sandbox::BUILTIN_DOMAINS.iter().copied().chain(extra_domains.iter().map(String::as_str)).collect();
     let allow: Vec<String> = extra_write.iter().map(|p| p.to_string_lossy().to_string()).collect();
     json!({"sandbox": {
         "enabled": true,
