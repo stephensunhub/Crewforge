@@ -360,7 +360,7 @@ async fn implement<A: Approver>(
     let mut instruction = format!(
         "实现这个任务，让它要求的测试通过。不能改测试文件、用例和 bug。同时更新受影响的文档，新代码在 knowledge-map.json 登记。\
          如果你认为测试或用例本身是错的，不要改实现去迁就，回复以“测试有误：”开头并说明理由。\
-         确实不需要更新某项文档时，在回复里单独写一行“文档无需更新（名称）：原因”。做完运行 scripts/check。{comment}"
+         只有改了 knowledge-map.json 登记的代码、对应文档确实不用改时，才在回复里单独写一行“文档无需更新（名称）：原因”，名称用那里 map 的 name。做完运行 scripts/check。{comment}"
     );
     let mut reason = String::new();
     for _ in 0..ATTEMPTS {
@@ -439,9 +439,19 @@ async fn shell(dir: &Path, command: &str) -> Result<(bool, String)> {
     Ok((out.status.success(), lines[lines.len().saturating_sub(30)..].join("\n")))
 }
 
+/// 对齐检查认的豁免：名称是 knowledge-map.json 里登记过的，原因不少于 6 个字（和 check_knowledge.py 一致）。
+fn is_waiver(line: &str, names: &[String]) -> bool {
+    let Some((name, reason)) = line.strip_prefix("文档无需更新（").and_then(|rest| rest.split_once('）')) else { return false };
+    let reason = reason.trim_start().strip_prefix(['：', ':']).unwrap_or("").trim();
+    names.iter().any(|n| n == name.trim()) && reason.chars().count() >= 6
+}
+
 /// 开发写的豁免行放进一个提交说明里，让对齐检查读到，同时记下来给人复核。
+/// 只记检查认的：提交一旦写进分支历史就改不掉，认不出的名称会让之后每次检查都失败。
 pub(crate) async fn note_waivers(app: &mut AppData, work: &Work<'_>, out: &Outcome) -> Result<()> {
-    let lines: Vec<&str> = out.result.text.lines().map(str::trim).filter(|l| l.starts_with("文档无需更新（")).collect();
+    let map: Value = std::fs::read_to_string(work.worktree.join("knowledge-map.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let names: Vec<String> = map["map"].as_array().into_iter().flatten().filter_map(|r| r["name"].as_str().map(str::to_string)).collect();
+    let lines: Vec<&str> = out.result.text.lines().map(str::trim).filter(|l| is_waiver(l, &names)).collect();
     if lines.is_empty() {
         return Ok(());
     }

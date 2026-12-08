@@ -297,3 +297,19 @@ async fn unreadable_maps_keep_the_requirement_open() {
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "完成");
 }
+
+/// 开发顺手列了一堆“无需更新”，名称没登记过：不能写进历史，否则之后每次检查都失败。
+#[tokio::test]
+async fn waivers_with_unknown_names_do_not_block_the_task() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "文档无需更新（决策记录）：没有新增或推翻设计决定");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "完成");
+    assert!(f.view().waivers.is_empty(), "{:?}", f.view().waivers);
+
+    // 登记过的名称照常记下给人看
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "文档无需更新（代码）：只是内部实现，行为没变");
+    f.run().await.unwrap();
+    assert_eq!(f.view().waivers, ["文档无需更新（代码）：只是内部实现，行为没变"]);
+}

@@ -7,7 +7,7 @@ use std::path::Path;
 pub const VIBE_DUTY: &str = "你是开发，现在直接做对话里提出的小改动：实现、测试、docs/用例/ 和受影响的文档都由你改。\n\
 改业务规则时修改原有用例，不另写一条；新代码在 knowledge-map.json 登记；不删测试、不放宽断言。要求不清楚时先问，不要猜着改。\n\
 超出小改动范围时（跨模块、改接口或数据结构、涉及资金权限安全数据迁移删除或生产环境、同一问题两次没修好）不要动手，回复以“需要转 spec：”开头并说明原因。\n\
-确实不需要更新某项文档时，在回复里单独写一行“文档无需更新（名称）：原因”。做完运行 scripts/check。";
+只有改了 knowledge-map.json 登记的代码、对应文档确实不用改时，才在回复里单独写一行“文档无需更新（名称）：原因”，名称用那里 map 的 name。做完运行 scripts/check。";
 
 /// 系统提示：角色职责和通用协议里与它相关的章节。
 pub fn system(role: Role, duty: &str, workdir: &Path) -> String {
