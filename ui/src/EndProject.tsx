@@ -95,10 +95,11 @@ export function EndProjectModal({ summary, onClose, onDone, onError }: {
 const KIND_LABEL: Record<string, string> = { completed: "已完成", archived: "已归档" };
 
 /** 已结束的项目：可以恢复。 */
-export function EndedProjects({ refreshKey, onRestored, onError }: { refreshKey: number; onRestored: () => void; onError: (m: string) => void }) {
-  const [list, setList] = useState<EndedProject[]>([]);
+export function EndedProjects({ companyId, refreshKey, onRestored, onError }: { companyId: number; refreshKey: number; onRestored: () => void; onError: (m: string) => void }) {
+  const [all, setList] = useState<EndedProject[]>([]);
   const [open, setOpen] = useState(false);
   useEffect(() => { void api.endedProjects().then(setList).catch((e) => onError(String(e))); }, [refreshKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const list = all.filter((x) => x.project.company_id === companyId);
   if (list.length === 0) return null;
   return (
     <div style={{ marginTop: 24 }}>

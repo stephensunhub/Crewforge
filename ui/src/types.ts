@@ -1,5 +1,6 @@
 // 与 Rust 端结构保持一致（后续可改为由 Rust 自动生成）
 export interface Employee {
+  company_id: number;
   id: string;
   name: string;
   role: string;
@@ -15,12 +16,14 @@ export interface Employee {
 }
 export interface RenameReport { from: string; to: string; moved: string[]; warnings: string[]; persona_changed: boolean }
 export interface Company {
+  id: number;
   name: string;
   description: string;
   conventions: string;
 }
 export interface Project {
   id: string;
+  company_id: number;
   name: string;
   description: string;
   path: string;
@@ -200,6 +203,7 @@ export interface Guest { employee_id: string; name: string; brief: string; invit
 export type MemoryLayer = "company" | "project" | "employee" | "task";
 export type MemoryKind = "lesson" | "decision" | "fact" | "convention" | "pitfall";
 export interface Memory {
+  company_id: number | null;
   id: string;
   layer: MemoryLayer;
   project_id: string | null;

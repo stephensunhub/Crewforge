@@ -3,10 +3,10 @@ import { api } from "./api";
 import { Field, MEMORY_KIND_LABEL, MEMORY_SOURCE_LABEL, MEMORY_STATUS_LABEL, Modal, ReasonButton, hhmm } from "./common";
 import type { EventRow, Member, Memory, MemoryLayer } from "./types";
 
-export type MemoryScope = { layer: "company" } | { layer: "project"; projectId: string } | { layer: "employee"; employeeId: string; name: string };
+export type MemoryScope = { layer: "company"; companyId: number } | { layer: "project"; projectId: string } | { layer: "employee"; employeeId: string; name: string };
 
 const LAYER_HINT: Record<MemoryLayer, string> = {
-  company: "跨项目通用的经验与习惯，所有项目的员工开始任务时都可能检索到。",
+  company: "跨项目通用的经验与习惯，本公司的员工开始任务时都可能检索到。",
   project: "这个项目的架构、约定、决策和踩过的坑，项目成员共享。会议纪要里的经验先进入“待验证”。",
   employee: "只属于这名员工的长期经验，别的员工检索不到。员工可以学习已验证的项目经验。",
   task: "",
@@ -34,6 +34,7 @@ export function MemoryView({ scope, events, members, onError, onChanged, embedde
     try {
       setItems(await api.memories({
         layer: scope.layer,
+        companyId: scope.layer === "company" ? scope.companyId : undefined,
         projectId: scope.layer === "project" ? scope.projectId : undefined,
         employeeId: scope.layer === "employee" ? scope.employeeId : undefined,
         status: status || undefined, query: query || undefined,
@@ -143,7 +144,7 @@ export function MemoryView({ scope, events, members, onError, onChanged, embedde
         <MemoryForm scope={scope} initial={editing === "new" ? undefined : editing} onClose={() => setEditing(null)}
           onSave={async (a) => {
             const ok = await act(() => editing === "new"
-              ? api.addMemory({ layer: scope.layer, projectId: scope.layer === "project" ? scope.projectId : null, employeeId: scope.layer === "employee" ? scope.employeeId : null, ...a })
+              ? api.addMemory({ layer: scope.layer, companyId: scope.layer === "company" ? scope.companyId : null, projectId: scope.layer === "project" ? scope.projectId : null, employeeId: scope.layer === "employee" ? scope.employeeId : null, ...a })
               : api.updateMemory(editing.id, a.title, a.content, a.scope));
             if (ok) setEditing(null);
           }} />

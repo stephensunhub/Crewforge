@@ -54,9 +54,10 @@ export function AlignBox({ projectId, events, onOpenMeeting, onError }: { projec
 }
 
 /** 公司页：各项目的对齐情况，一屏看完。 */
-export function AlignOverview({ refreshKey, onOpenProject, onError }: { refreshKey: number; onOpenProject: (id: string) => void; onError: (m: string) => void }) {
-  const [rows, setRows] = useState<AlignOverviewRow[]>([]);
+export function AlignOverview({ projectIds, refreshKey, onOpenProject, onError }: { projectIds: string[]; refreshKey: number; onOpenProject: (id: string) => void; onError: (m: string) => void }) {
+  const [allRows, setRows] = useState<AlignOverviewRow[]>([]);
   useEffect(() => { api.alignOverview().then(setRows).catch((e) => onError(String(e))); }, [refreshKey, onError]);
+  const rows = allRows.filter((r) => projectIds.includes(r.project_id));
   if (rows.length === 0) return null;
   return (
     <section className="panel-box" style={{ marginTop: 16 }}>

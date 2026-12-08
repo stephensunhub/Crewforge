@@ -7,11 +7,11 @@ const when = (ms: number | null) => (ms ? new Date(ms).toLocaleString("zh-CN", {
 const RUN: Record<string, string> = { running: "进行中", paused: "已暂停", budget: "预算用尽", escalated: "等你决定", finished: "已完成", stopped: "已停止", failed: "出错" };
 
 /** 公司总览：每个项目一张卡，哪些在跑、哪些要你关注、花了多少，不用逐个点进去。 */
-export function OverviewView({ running, events, onOpenProject, onError }: {
-  running: string[]; events: EventRow[]; onOpenProject: (id: string, tab?: ProjectTab) => void; onError: (m: string) => void;
+export function OverviewView({ projectIds, running, events, onOpenProject, onError }: {
+  projectIds: string[]; running: string[]; events: EventRow[]; onOpenProject: (id: string, tab?: ProjectTab) => void; onError: (m: string) => void;
 }) {
-  const [rows, setRows] = useState<ProjectOverview[] | null>(null);
-  const [scheds, setScheds] = useState<Schedule[]>([]);
+  const [allRows, setRows] = useState<ProjectOverview[] | null>(null);
+  const [allScheds, setScheds] = useState<Schedule[]>([]);
   const load = useCallback(async () => { try { setRows(await api.companyOverview()); setScheds(await api.listSchedules(null)); } catch (e) { onError(String(e)); } }, [onError]);
   useEffect(() => { void load(); }, [load]);
   // 有新的计划 / 自主推进 / 合并事件，或员工忙闲变化时刷新
@@ -19,7 +19,10 @@ export function OverviewView({ running, events, onOpenProject, onError }: {
   useEffect(() => { if (last) void load(); }, [last, load]);
   useEffect(() => { void load(); }, [running.length, load]);
 
-  if (!rows) return <div className="page"><div className="hint">加载中…</div></div>;
+  if (!allRows) return <div className="page"><div className="hint">加载中…</div></div>;
+  // 只看当前公司的项目
+  const rows = allRows.filter((r) => projectIds.includes(r.project_id));
+  const scheds = allScheds.filter((s) => projectIds.includes(s.project_id));
   const need = rows.filter((r) => r.attention.length > 0);
   const upcoming = scheds.filter((s) => s.enabled).sort((a, b) => a.next_run_at - b.next_run_at).slice(0, 6);
   const totalCost = rows.reduce((s, r) => s + r.cost_7d, 0);

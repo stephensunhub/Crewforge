@@ -28,12 +28,12 @@ pub fn list_employees(state: State<'_, AppState>) -> CmdResult<Vec<Employee>> {
 }
 
 #[tauri::command]
-pub fn add_employee(state: State<'_, AppState>, name: String, role: String, persona: String, provider: Option<String>, model: Option<String>) -> CmdResult<Employee> {
+pub fn add_employee(state: State<'_, AppState>, company_id: i64, name: String, role: String, persona: String, provider: Option<String>, model: Option<String>) -> CmdResult<Employee> {
     let name = name.trim();
     if name.is_empty() || name.contains(char::is_whitespace) || name.contains('@') {
         return Err("员工名称不能为空，且不能包含空格或 @".into());
     }
-    let e = state.db.add_employee_with(name, role.trim(), persona.trim(), provider.as_deref().unwrap_or("claude")).map_err(err)?;
+    let e = state.db.add_employee_in(company_id, name, role.trim(), persona.trim(), provider.as_deref().unwrap_or("claude")).map_err(err)?;
     match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         Some(m) => { state.db.update_employee_full(&e.id, &e.role, &e.persona, &e.provider, m).map_err(err)?; Ok(state.db.employee_by_id(&e.id).map_err(err)?.unwrap_or(e)) }
         None => Ok(e),
@@ -57,13 +57,18 @@ pub fn recent_events(state: State<'_, AppState>, project_id: Option<String>, lim
 }
 
 #[tauri::command]
-pub fn get_company(state: State<'_, AppState>) -> CmdResult<Company> {
-    state.db.company().map_err(err)
+pub fn list_companies(state: State<'_, AppState>) -> CmdResult<Vec<Company>> {
+    state.db.list_companies().map_err(err)
 }
 
 #[tauri::command]
-pub fn update_company(state: State<'_, AppState>, name: String, description: String, conventions: String) -> CmdResult<()> {
-    state.db.update_company(&name, &description, &conventions).map_err(err)
+pub fn create_company(state: State<'_, AppState>, name: String) -> CmdResult<Company> {
+    state.db.create_company(&name).map_err(err)
+}
+
+#[tauri::command]
+pub fn update_company(state: State<'_, AppState>, id: i64, name: String, description: String, conventions: String) -> CmdResult<()> {
+    state.db.update_company(id, &name, &description, &conventions).map_err(err)
 }
 
 #[tauri::command]
@@ -161,6 +166,7 @@ pub fn dir_has_content(path: String) -> bool {
 #[tauri::command]
 pub async fn create_project(
     state: State<'_, AppState>,
+    company_id: i64,
     name: String,
     description: String,
     path: String,
@@ -172,7 +178,7 @@ pub async fn create_project(
         return Err(format!("目录不存在: {path}"));
     }
     let info = state.ws.ensure_ready(&p.canonicalize().map_err(err)?, init_git).await.map_err(err)?;
-    let project = state.db.create_project(&name, &description, &info.root.to_string_lossy()).map_err(err)?;
+    let project = state.db.create_project_in(company_id, &name, &description, &info.root.to_string_lossy()).map_err(err)?;
     if import_existing {
         // 导入的既有项目先进入"导入中"：完成扫描、基线、评估并由人类确认后，才能派任务
         state.db.set_onboarding(&project.id, "in_progress").map_err(err)?;
@@ -816,19 +822,19 @@ fn spawn_meeting_turn(app: &AppHandle, state: &AppState, meeting_id: &str, emplo
 #[tauri::command]
 pub fn list_memories(
     state: State<'_, AppState>, layer: Option<String>, project_id: Option<String>, employee_id: Option<String>,
-    status: Option<String>, query: Option<String>,
+    status: Option<String>, query: Option<String>, company_id: Option<i64>,
 ) -> CmdResult<Vec<Memory>> {
-    state.db.list_memories(&MemoryFilter { layer, project_id, employee_id, status, query }).map_err(err)
+    state.db.list_memories(&MemoryFilter { layer, company_id, project_id, employee_id, status, query }).map_err(err)
 }
 
 /// 人类手写的记忆直接是已验证。
 #[tauri::command]
 pub fn add_memory(
     state: State<'_, AppState>, layer: String, project_id: Option<String>, employee_id: Option<String>,
-    kind: String, title: String, content: String, scope: String,
+    kind: String, title: String, content: String, scope: String, company_id: Option<i64>,
 ) -> CmdResult<Memory> {
     state.db.add_memory(NewMemory {
-        layer, project_id, employee_id, kind, title, content, scope,
+        layer, company_id, project_id, employee_id, kind, title, content, scope,
         source_kind: "human".into(), created_by: "human".into(), ..Default::default()
     }).map_err(err)
 }
@@ -1736,9 +1742,9 @@ pub async fn blocked_merges(state: State<'_, AppState>) -> CmdResult<Vec<Blocked
 
 /// 人工介入中心：最近 `days` 天里每一次需要人出手的事，以及各类别的数量。
 #[tauri::command]
-pub fn interventions(state: State<'_, AppState>, days: i64, category: Option<String>) -> CmdResult<crewforge_core::interventions::InterventionReport> {
+pub fn interventions(state: State<'_, AppState>, company_id: i64, days: i64, category: Option<String>) -> CmdResult<crewforge_core::interventions::InterventionReport> {
     let since = crewforge_core::db::now_ms() - days.clamp(1, 365) * 24 * 3_600_000;
-    state.db.interventions(since, category.as_deref().filter(|c| !c.is_empty()), 300).map_err(err)
+    state.db.interventions_in(Some(company_id), since, category.as_deref().filter(|c| !c.is_empty()), 300).map_err(err)
 }
 
 /// 手动记一笔：人在应用之外做的事（比如在终端里手动执行了命令）。

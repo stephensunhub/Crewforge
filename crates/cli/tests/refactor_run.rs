@@ -321,7 +321,7 @@ async fn refactor_python_to_rust_with_a_real_team() {
 
     ws.ensure_ready(&dir, true).await.unwrap();
     let repo = ws.repo_info(&dir).await.unwrap().root;
-    let _ = db.update_company("重构工作室", "把遗留系统迁移到新技术栈的小团队", "业务行为不变；新旧实现必须逐字对照；代码要有测试；提交信息说明做了什么。");
+    let _ = db.update_company(1, "重构工作室", "把遗留系统迁移到新技术栈的小团队", "业务行为不变；新旧实现必须逐字对照；代码要有测试；提交信息说明做了什么。");
     let mk = |n: &str, role: &str, persona: &str| db.employee_by_name(n).unwrap().unwrap_or_else(|| db.add_employee(n, role, persona).unwrap());
     let alice = mk("alice", "全栈工程师", "你是 Alice，资深全栈工程师，偏 Rust。做迁移时先读懂旧实现的每个细节（舍入、排序、对齐、错误处理），再写新实现；用对照命令自己验证。沟通简洁。");
     let bob = mk("bob", "全栈工程师", "你是 Bob，全栈工程师。擅长把测试和文档迁移到新实现，细心核对行为一致。沟通简洁，小步提交。");

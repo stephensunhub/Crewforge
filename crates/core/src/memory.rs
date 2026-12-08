@@ -102,6 +102,8 @@ pub struct Memory {
     pub expired_at: Option<i64>,
     pub expired_reason: Option<String>,
     pub updated_at: i64,
+    /// 只有公司层记忆有值
+    pub company_id: Option<i64>,
     /// 被注入过的次数
     pub uses: i64,
 }
@@ -109,6 +111,8 @@ pub struct Memory {
 #[derive(Debug, Clone, Default)]
 pub struct NewMemory {
     pub layer: String,
+    /// 公司层记忆必填；其他层级忽略
+    pub company_id: Option<i64>,
     pub project_id: Option<String>,
     pub employee_id: Option<String>,
     pub task_id: Option<String>,
@@ -128,6 +132,7 @@ pub struct NewMemory {
 #[derive(Debug, Clone, Default)]
 pub struct MemoryFilter {
     pub layer: Option<String>,
+    pub company_id: Option<i64>,
     pub project_id: Option<String>,
     pub employee_id: Option<String>,
     pub status: Option<String>,
@@ -135,7 +140,7 @@ pub struct MemoryFilter {
 }
 
 const COLS: &str = "id, layer, project_id, employee_id, task_id, kind, title, content, status, source_kind, source_ref,
-    scope, related_commit, promoted_from, created_by, created_at, verified_at, verified_by, expired_at, expired_reason, updated_at";
+    scope, related_commit, promoted_from, created_by, created_at, verified_at, verified_by, expired_at, expired_reason, updated_at, company_id";
 
 fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
     Ok(Memory {
@@ -143,7 +148,7 @@ fn row_to_memory(r: &rusqlite::Row<'_>) -> rusqlite::Result<Memory> {
         kind: r.get(5)?, title: r.get(6)?, content: r.get(7)?, status: r.get(8)?, source_kind: r.get(9)?,
         source_ref: r.get(10)?, scope: r.get(11)?, related_commit: r.get(12)?, promoted_from: r.get(13)?,
         created_by: r.get(14)?, created_at: r.get(15)?, verified_at: r.get(16)?, verified_by: r.get(17)?,
-        expired_at: r.get(18)?, expired_reason: r.get(19)?, updated_at: r.get(20)?, uses: 0,
+        expired_at: r.get(18)?, expired_reason: r.get(19)?, updated_at: r.get(20)?, company_id: r.get(21)?, uses: 0,
     })
 }
 
@@ -300,8 +305,13 @@ impl Db {
         if content.chars().count() > MAX_CONTENT_CHARS {
             bail!("记忆内容过长（上限 {MAX_CONTENT_CHARS} 字），请精简后再写入");
         }
+        let mut company_id = None;
         match n.layer.as_str() {
-            "company" => {}
+            "company" => {
+                let cid = n.company_id.context("公司记忆需要指定公司")?;
+                self.company(cid)?;
+                company_id = Some(cid);
+            }
             "project" => {
                 let pid = n.project_id.as_deref().context("项目记忆需要指定项目")?;
                 self.get_project(pid)?.context("项目不存在")?;
@@ -328,10 +338,10 @@ impl Db {
         let (verified_at, verified_by) = if status == "verified" { (Some(now), Some(if human { "human" } else { n.source_kind.as_str() })) } else { (None, None) };
         self.conn.lock().unwrap().execute(
             "INSERT INTO memories (id, layer, project_id, employee_id, task_id, kind, title, content, status, source_kind, source_ref,
-                                   scope, related_commit, promoted_from, created_by, created_at, verified_at, verified_by, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?16)",
+                                   scope, related_commit, promoted_from, created_by, created_at, verified_at, verified_by, updated_at, company_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?16,?19)",
             params![id, n.layer, n.project_id, n.employee_id, n.task_id, kind, title, content, status, n.source_kind,
-                    n.source_ref, n.scope, n.related_commit, n.promoted_from, n.created_by, now, verified_at, verified_by],
+                    n.source_ref, n.scope, n.related_commit, n.promoted_from, n.created_by, now, verified_at, verified_by, company_id],
         )?;
         self.append_event_for(n.project_id.as_deref(), "memory_created", n.employee_id.as_deref(), None,
             &json!({"memory_id": id, "layer": n.layer, "kind": kind, "status": status, "title": title}))?;
@@ -358,6 +368,10 @@ impl Db {
                 args.push(Box::new(v.clone()));
                 sql.push_str(&format!(" AND {col} = ?{}", args.len()));
             }
+        }
+        if let Some(c) = f.company_id {
+            args.push(Box::new(c));
+            sql.push_str(&format!(" AND company_id = ?{}", args.len()));
         }
         if let Some(q) = f.query.as_ref().filter(|q| !q.trim().is_empty()) {
             let like = format!("%{}%", q.trim().replace('%', "\\%").replace('_', "\\_"));
@@ -445,6 +459,9 @@ impl Db {
         let emp = self.employee_by_id(employee_id)?.context("员工不存在")?;
         if emp.archived {
             bail!("员工已归档");
+        }
+        if src.company_id.is_some_and(|c| c != emp.company_id) {
+            bail!("{} 属于另一家公司，不能学习这条公司记忆", emp.name);
         }
         if let Some(pid) = &src.project_id {
             if !self.is_member(pid, employee_id)? {
@@ -553,7 +570,7 @@ impl Db {
     }
 
     /// 检索与当前任务相关的少量已验证记忆。
-    /// 可见范围：公司记忆；该项目的项目记忆；该员工自己的个人记忆；该任务的任务记忆。
+    /// 可见范围：员工所在公司的公司记忆；该项目的项目记忆；该员工自己的个人记忆；该任务的任务记忆。
     /// 别的员工的个人记忆永远不会被检索到。
     pub fn retrieve_memories(
         &self, project_id: Option<&str>, employee_id: &str, task_id: Option<&str>, text: &str, max_items: usize, max_chars: usize,
@@ -588,7 +605,7 @@ impl Db {
             let mut stmt = conn.prepare(&format!(
                 "SELECT {cols} FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid
                  WHERE memories_fts MATCH ?1 AND m.status = 'verified' AND m.layer != 'task' AND (
-                     m.layer = 'company' OR (m.layer = 'project' AND m.project_id = ?2) OR (m.layer = 'employee' AND m.employee_id = ?3))
+                     (m.layer = 'company' AND m.company_id = (SELECT company_id FROM employees WHERE id = ?3)) OR (m.layer = 'project' AND m.project_id = ?2) OR (m.layer = 'employee' AND m.employee_id = ?3))
                  ORDER BY bm25(memories_fts) LIMIT 40"
             ))?;
             let rows = stmt.query_map(params![q, project_id, employee_id], row_to_memory)?;
@@ -660,7 +677,7 @@ mod tests {
     }
 
     fn mem(layer: &str, pid: Option<&str>, eid: Option<&str>, title: &str, content: &str) -> NewMemory {
-        NewMemory { layer: layer.into(), project_id: pid.map(Into::into), employee_id: eid.map(Into::into),
+        NewMemory { layer: layer.into(), company_id: (layer == "company").then_some(crate::db::DEFAULT_COMPANY), project_id: pid.map(Into::into), employee_id: eid.map(Into::into),
             title: title.into(), content: content.into(), source_kind: "human".into(), created_by: "human".into(), ..Default::default() }
     }
 
@@ -698,6 +715,23 @@ mod tests {
         assert_eq!(extract_lessons("## 待验证的经验\n- 无法连接 Redis 时测试会超时\n- 没有索引时迁移会很慢"), vec!["无法连接 Redis 时测试会超时", "没有索引时迁移会很慢"]);
         assert!(extract_lessons("## 待验证的经验\n- 无").is_empty());
         assert!(extract_lessons("没有标题").is_empty());
+    }
+
+    #[test]
+    fn company_memory_stays_inside_its_company() {
+        let db = Db::open_memory().unwrap();
+        let alice = db.add_employee("alice", "全栈", "p").unwrap();
+        let lab = db.create_company("实验室").unwrap();
+        let bob = db.add_employee_in(lab.id, "bob", "全栈", "p", "claude").unwrap();
+        let m = db.add_memory(mem("company", None, None, "提交规范", "所有提交信息使用中文，并关联任务编号")).unwrap();
+        let find = |who: &str| db.retrieve_memories(None, who, None, "提交信息怎么写", 5, 2000).unwrap().len();
+        assert_eq!((find(&alice.id), find(&bob.id)), (1, 0));
+        assert!(db.promote_memory(&m.id, &bob.id).unwrap_err().to_string().contains("另一家公司"));
+        let of = |c: i64| db.list_memories(&MemoryFilter { layer: Some("company".into()), company_id: Some(c), ..Default::default() }).unwrap().len();
+        assert_eq!((of(1), of(lab.id)), (1, 0));
+        let mut orphan = mem("company", None, None, "t", "没有指定公司");
+        orphan.company_id = None;
+        assert!(db.add_memory(orphan).is_err());
     }
 
     #[test]

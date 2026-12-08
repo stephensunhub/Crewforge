@@ -10,19 +10,20 @@ import type {
 
 export const api = {
   // 公司
-  company: () => invoke<Company>("get_company"),
-  updateCompany: (name: string, description: string, conventions: string) =>
-    invoke<void>("update_company", { name, description, conventions }),
+  companies: () => invoke<Company[]>("list_companies"),
+  createCompany: (name: string) => invoke<Company>("create_company", { name }),
+  updateCompany: (id: number, name: string, description: string, conventions: string) =>
+    invoke<void>("update_company", { id, name, description, conventions }),
   // 员工（公司级）
   employees: () => invoke<Employee[]>("list_employees"),
   employeeCards: () => invoke<EmployeeCard[]>("employee_cards"),
-  addEmployee: (name: string, role: string, persona: string, provider?: string, model?: string) => invoke<Employee>("add_employee", { name, role, persona, provider: provider ?? null, model: model ?? null }),
+  addEmployee: (companyId: number, name: string, role: string, persona: string, provider?: string, model?: string) => invoke<Employee>("add_employee", { companyId, name, role, persona, provider: provider ?? null, model: model ?? null }),
   updateEmployee: (id: string, role: string, persona: string, provider: string, model: string) => invoke<void>("update_employee", { id, role, persona, provider, model }),
   archiveEmployee: (id: string) => invoke<void>("archive_employee", { id }),
   // 项目
   projects: () => invoke<ProjectSummary[]>("list_projects"),
-  createProject: (name: string, description: string, path: string, initGit: boolean, importExisting: boolean) =>
-    invoke<Project>("create_project", { name, description, path, initGit, importExisting }),
+  createProject: (companyId: number, name: string, description: string, path: string, initGit: boolean, importExisting: boolean) =>
+    invoke<Project>("create_project", { companyId, name, description, path, initGit, importExisting }),
   updateProject: (id: string, name: string, description: string) => invoke<void>("update_project", { id, name, description }),
   leadTriageActions: (projectId: string) => invoke<string | null>("lead_triage_actions", { projectId }),
   leadHandleActions: (projectId: string) => invoke<string[]>("lead_handle_actions", { projectId }),
@@ -62,7 +63,7 @@ export const api = {
   checkSandboxDomain: (domain: string) => invoke<DomainCheck>("check_sandbox_domain", { domain }),
   addSandboxDomain: (domain: string) => invoke<string>("add_sandbox_domain", { domain }),
   removeSandboxDomain: (domain: string) => invoke<void>("remove_sandbox_domain", { domain }),
-  interventions: (days: number, category: string | null) => invoke<InterventionReport>("interventions", { days, category }),
+  interventions: (companyId: number, days: number, category: string | null) => invoke<InterventionReport>("interventions", { companyId, days, category }),
   recordUiError: (text: string) => invoke<void>("record_ui_error", { text }),
   addInterventionNote: (projectId: string | null, text: string) => invoke<void>("add_intervention_note", { projectId, text }),
   blockedMerges: () => invoke<BlockedMerge[]>("blocked_merges"),
@@ -141,9 +142,9 @@ export const api = {
   inviteGuest: (meetingId: string, name: string, brief: string, hours?: number) => invoke<void>("invite_guest", { meetingId, name, brief, hours: hours ?? null }),
   endGuest: (meetingId: string, employeeId: string) => invoke<void>("end_guest", { meetingId, employeeId }),
   // 记忆
-  memories: (f: { layer?: string; projectId?: string; employeeId?: string; status?: string; query?: string }) =>
-    invoke<Memory[]>("list_memories", { layer: f.layer ?? null, projectId: f.projectId ?? null, employeeId: f.employeeId ?? null, status: f.status ?? null, query: f.query ?? null }),
-  addMemory: (a: { layer: string; projectId: string | null; employeeId: string | null; kind: string; title: string; content: string; scope: string }) =>
+  memories: (f: { layer?: string; companyId?: number; projectId?: string; employeeId?: string; status?: string; query?: string }) =>
+    invoke<Memory[]>("list_memories", { layer: f.layer ?? null, companyId: f.companyId ?? null, projectId: f.projectId ?? null, employeeId: f.employeeId ?? null, status: f.status ?? null, query: f.query ?? null }),
+  addMemory: (a: { layer: string; companyId: number | null; projectId: string | null; employeeId: string | null; kind: string; title: string; content: string; scope: string }) =>
     invoke<Memory>("add_memory", a),
   updateMemory: (id: string, title: string, content: string, scope: string) => invoke<void>("update_memory", { id, title, content, scope }),
   verifyMemory: (id: string) => invoke<void>("verify_memory", { id }),

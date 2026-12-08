@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 迁移列表：下标 + 1 即版本号。只能追加，不能修改已发布的迁移。
-const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, crate::board::MIGRATION_4, crate::memory::MIGRATION_5, crate::onboarding::MIGRATION_6, crate::scheduler::MIGRATION_7, crate::actions::MIGRATION_8, crate::plan::MIGRATION_9, crate::guest::MIGRATION_10, MIGRATION_11, MIGRATION_12, crate::models::MIGRATION_13, crate::autopilot::MIGRATION_14, crate::plan::MIGRATION_15, crate::closeout::MIGRATION_16, crate::plan::MIGRATION_17, crate::align::MIGRATION_18, crate::endpoint::MIGRATION_19, crate::autopilot::MIGRATION_20, crate::autopilot::MIGRATION_21, crate::autopilot::MIGRATION_22, crate::models::MIGRATION_23, MIGRATION_24, crate::levels::MIGRATION_25, crate::maintenance::MIGRATION_26, crate::maintenance::MIGRATION_27];
+const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, crate::board::MIGRATION_4, crate::memory::MIGRATION_5, crate::onboarding::MIGRATION_6, crate::scheduler::MIGRATION_7, crate::actions::MIGRATION_8, crate::plan::MIGRATION_9, crate::guest::MIGRATION_10, MIGRATION_11, MIGRATION_12, crate::models::MIGRATION_13, crate::autopilot::MIGRATION_14, crate::plan::MIGRATION_15, crate::closeout::MIGRATION_16, crate::plan::MIGRATION_17, crate::align::MIGRATION_18, crate::endpoint::MIGRATION_19, crate::autopilot::MIGRATION_20, crate::autopilot::MIGRATION_21, crate::autopilot::MIGRATION_22, crate::models::MIGRATION_23, MIGRATION_24, crate::levels::MIGRATION_25, crate::maintenance::MIGRATION_26, crate::maintenance::MIGRATION_27, MIGRATION_28];
 
 /// 员工使用的执行引擎：claude（默认）或 copilot
 const MIGRATION_11: &str = "ALTER TABLE employees ADD COLUMN provider TEXT NOT NULL DEFAULT 'claude';";
@@ -29,6 +29,40 @@ pub const MIGRATION_24: &str = r#"
 ALTER TABLE employees ADD COLUMN number INTEGER NOT NULL DEFAULT 0;
 UPDATE employees SET number = (SELECT COUNT(*) FROM employees e2 WHERE e2.rowid <= employees.rowid AND e2.role != 'guest') WHERE role != 'guest';
 "#;
+
+/// 多公司：原来的 `company` 表限定只能有一行（CHECK id = 1），换成 `companies`；员工、项目、公司记忆记下所属公司。
+/// 已有数据全部归到原来那一家（id = 1）。项目记忆、个人记忆跟着项目和员工走，不单独记公司。
+const MIGRATION_28: &str = r#"
+CREATE TABLE companies (
+    id           INTEGER PRIMARY KEY,
+    name         TEXT NOT NULL,
+    description  TEXT NOT NULL DEFAULT '',
+    conventions  TEXT NOT NULL DEFAULT '',             -- 公司级工程规范
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL
+);
+INSERT INTO companies (id, name, description, conventions, created_at, updated_at)
+SELECT id, name, description, conventions, created_at, updated_at FROM company;
+DROP TABLE company;
+ALTER TABLE employees ADD COLUMN company_id INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE projects ADD COLUMN company_id INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE memories ADD COLUMN company_id INTEGER;     -- 只有公司层记忆使用
+UPDATE memories SET company_id = 1 WHERE layer = 'company';
+"#;
+
+/// 测试用：撤掉迁移 28 的结构，供“退回旧版本再升级”的迁移测试使用。
+#[cfg(test)]
+pub(crate) const UNDO_MIGRATION_28: &str = r#"
+ALTER TABLE employees DROP COLUMN company_id;
+ALTER TABLE projects DROP COLUMN company_id;
+ALTER TABLE memories DROP COLUMN company_id;
+ALTER TABLE companies RENAME TO company;
+"#;
+
+/// 迁移时自带的那家公司；命令行等不区分公司的入口用它。
+pub const DEFAULT_COMPANY: i64 = 1;
+/// 工程规范注入提示时最多带这么多字。
+pub const CONVENTIONS_CHARS: usize = 1500;
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE employees (
@@ -123,6 +157,8 @@ CREATE INDEX idx_events_project ON events(project_id, id);
 #[derive(Debug, Clone, Serialize)]
 pub struct Employee {
     pub id: String,
+    /// 所属公司；员工只能参与本公司的项目
+    pub company_id: i64,
     pub name: String,
     pub role: String,
     pub persona: String,
@@ -141,6 +177,7 @@ pub struct Employee {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Company {
+    pub id: i64,
     pub name: String,
     pub description: String,
     pub conventions: String,
@@ -149,6 +186,7 @@ pub struct Company {
 #[derive(Debug, Clone, Serialize)]
 pub struct Project {
     pub id: String,
+    pub company_id: i64,
     pub name: String,
     pub description: String,
     pub path: String,
@@ -295,6 +333,12 @@ impl Db {
     }
 
     pub fn add_employee_with(&self, name: &str, role: &str, persona: &str, provider: &str) -> Result<Employee> {
+        self.add_employee_in(DEFAULT_COMPANY, name, role, persona, provider)
+    }
+
+    /// 在指定公司里创建员工。员工名称在所有公司之间不能重复（它决定 worktree 目录与分支名）。
+    pub fn add_employee_in(&self, company_id: i64, name: &str, role: &str, persona: &str, provider: &str) -> Result<Employee> {
+        self.company(company_id)?;
         if !PROVIDERS.contains(&provider) {
             anyhow::bail!("未知的执行引擎：{provider}（可选：{}）", PROVIDERS.join("、"));
         }
@@ -302,6 +346,7 @@ impl Db {
             anyhow::bail!("执行引擎 {provider} 已停用，请先到“模型”页激活");
         }
         let e = Employee {
+            company_id,
             provider: provider.into(),
             model: String::new(),
             endpoint_id: None,
@@ -317,9 +362,9 @@ impl Db {
         {
             let conn = self.conn.lock().unwrap();
             conn.execute(
-                "INSERT INTO employees (id, name, role, persona, created_at, provider, number)
-                 VALUES (?1,?2,?3,?4,?5,?6, CASE WHEN ?3 = 'guest' THEN 0 ELSE (SELECT COALESCE(MAX(number),0)+1 FROM employees) END)",
-                params![e.id, e.name, e.role, e.persona, now_ms(), e.provider],
+                "INSERT INTO employees (id, name, role, persona, created_at, provider, company_id, number)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7, CASE WHEN ?3 = 'guest' THEN 0 ELSE (SELECT COALESCE(MAX(number),0)+1 FROM employees) END)",
+                params![e.id, e.name, e.role, e.persona, now_ms(), e.provider, e.company_id],
             )?;
             e.number = conn.query_row("SELECT number FROM employees WHERE id = ?1", [&e.id], |r| r.get(0))?;
         }
@@ -333,7 +378,7 @@ impl Db {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT id, name, role, persona, archived, provider, model, endpoint_id, number, level_cap FROM employees WHERE name = ?1",
+                "SELECT id, name, role, persona, archived, provider, model, endpoint_id, number, level_cap, company_id FROM employees WHERE name = ?1",
                 [name],
                 row_to_employee,
             )
@@ -346,7 +391,7 @@ impl Db {
             .lock()
             .unwrap()
             .query_row(
-                "SELECT id, name, role, persona, archived, provider, model, endpoint_id, number, level_cap FROM employees WHERE id = ?1",
+                "SELECT id, name, role, persona, archived, provider, model, endpoint_id, number, level_cap, company_id FROM employees WHERE id = ?1",
                 [id],
                 row_to_employee,
             )
@@ -355,7 +400,7 @@ impl Db {
 
     pub fn list_employees(&self) -> Result<Vec<Employee>> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT id, name, role, persona, archived, provider, model, endpoint_id, number, level_cap FROM employees WHERE archived = 0 AND role != 'guest' ORDER BY created_at")?;
+        let mut stmt = conn.prepare("SELECT id, name, role, persona, archived, provider, model, endpoint_id, number, level_cap, company_id FROM employees WHERE archived = 0 AND role != 'guest' ORDER BY created_at")?;
         let rows = stmt.query_map([], row_to_employee)?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
@@ -599,21 +644,50 @@ fn row_to_task(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
 
 impl Db {
     // ---------- 公司 ----------
-    pub fn company(&self) -> Result<Company> {
-        Ok(self.conn.lock().unwrap().query_row(
-            "SELECT name, description, conventions FROM company WHERE id = 1",
-            [],
-            |r| Ok(Company { name: r.get(0)?, description: r.get(1)?, conventions: r.get(2)? }),
-        )?)
+    pub fn list_companies(&self) -> Result<Vec<Company>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT id, name, description, conventions FROM companies ORDER BY id")?;
+        let rows = stmt.query_map([], row_to_company)?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    pub fn update_company(&self, name: &str, description: &str, conventions: &str) -> Result<()> {
-        if name.trim().is_empty() {
+    pub fn company(&self, id: i64) -> Result<Company> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT id, name, description, conventions FROM companies WHERE id = ?1", [id], row_to_company)
+            .optional()?
+            .context("公司不存在")
+    }
+
+    /// 公司名称去掉首尾空格后不能为空，也不能和别的公司相同（切换时只能靠名称区分）。
+    fn check_company_name(&self, name: &str, except: Option<i64>) -> Result<String> {
+        let name = name.trim();
+        if name.is_empty() {
             anyhow::bail!("公司名称不能为空");
         }
+        if self.list_companies()?.iter().any(|c| c.name == name && Some(c.id) != except) {
+            anyhow::bail!("已经有叫「{name}」的公司了");
+        }
+        Ok(name.to_string())
+    }
+
+    pub fn create_company(&self, name: &str) -> Result<Company> {
+        let name = self.check_company_name(name, None)?;
+        let id = {
+            let conn = self.conn.lock().unwrap();
+            conn.execute("INSERT INTO companies (name, created_at, updated_at) VALUES (?1,?2,?2)", params![name, now_ms()])?;
+            conn.last_insert_rowid()
+        };
+        self.company(id)
+    }
+
+    pub fn update_company(&self, id: i64, name: &str, description: &str, conventions: &str) -> Result<()> {
+        self.company(id)?;
+        let name = self.check_company_name(name, Some(id))?;
         self.conn.lock().unwrap().execute(
-            "UPDATE company SET name = ?1, description = ?2, conventions = ?3, updated_at = ?4 WHERE id = 1",
-            params![name.trim(), description, conventions, now_ms()],
+            "UPDATE companies SET name = ?2, description = ?3, conventions = ?4, updated_at = ?5 WHERE id = ?1",
+            params![id, name, description, conventions, now_ms()],
         )?;
         Ok(())
     }
@@ -688,12 +762,18 @@ impl Db {
 
     // ---------- 项目 ----------
     pub fn create_project(&self, name: &str, description: &str, path: &str) -> Result<Project> {
+        self.create_project_in(DEFAULT_COMPANY, name, description, path)
+    }
+
+    pub fn create_project_in(&self, company_id: i64, name: &str, description: &str, path: &str) -> Result<Project> {
+        self.company(company_id)?;
         if name.trim().is_empty() {
             anyhow::bail!("项目名称不能为空");
         }
         let now = now_ms();
         let p = Project {
             id: uuid::Uuid::new_v4().to_string(),
+            company_id,
             name: name.trim().into(),
             description: description.into(),
             path: path.into(),
@@ -704,9 +784,9 @@ impl Db {
             updated_at: now,
         };
         let res = self.conn.lock().unwrap().execute(
-            "INSERT INTO projects (id, name, description, path, status, created_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?6)",
-            params![p.id, p.name, p.description, p.path, p.status, now],
+            "INSERT INTO projects (id, name, description, path, status, created_at, updated_at, company_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?6,?7)",
+            params![p.id, p.name, p.description, p.path, p.status, now, p.company_id],
         );
         if let Err(rusqlite::Error::SqliteFailure(e, _)) = &res {
             if e.code == rusqlite::ErrorCode::ConstraintViolation {
@@ -820,6 +900,11 @@ impl Db {
         if self.is_member(project_id, employee_id)? {
             anyhow::bail!("该员工已经是项目成员");
         }
+        let employee = self.employee_by_id(employee_id)?.context("员工不存在")?;
+        let project = self.get_project(project_id)?.context("项目不存在")?;
+        if employee.company_id != project.company_id {
+            anyhow::bail!("{} 属于另一家公司，不能加入这个项目", employee.name);
+        }
         self.conn.lock().unwrap().execute(
             "INSERT INTO project_members (project_id, employee_id, role, joined_at) VALUES (?1,?2,?3,?4)",
             params![project_id, employee_id, role, now_ms()],
@@ -892,18 +977,22 @@ impl Db {
     }
 }
 
+fn row_to_company(r: &rusqlite::Row<'_>) -> rusqlite::Result<Company> {
+    Ok(Company { id: r.get(0)?, name: r.get(1)?, description: r.get(2)?, conventions: r.get(3)? })
+}
+
 fn row_to_employee(r: &rusqlite::Row<'_>) -> rusqlite::Result<Employee> {
-    Ok(Employee { id: r.get(0)?, name: r.get(1)?, role: r.get(2)?, persona: r.get(3)?, archived: r.get::<_, i64>(4)? != 0, provider: r.get(5)?, model: r.get(6)?, endpoint_id: r.get(7)?, number: r.get(8)?, level_cap: r.get(9)? })
+    Ok(Employee { id: r.get(0)?, name: r.get(1)?, role: r.get(2)?, persona: r.get(3)?, archived: r.get::<_, i64>(4)? != 0, provider: r.get(5)?, model: r.get(6)?, endpoint_id: r.get(7)?, number: r.get(8)?, level_cap: r.get(9)?, company_id: r.get(10)? })
 }
 
 fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
         id: r.get(0)?, name: r.get(1)?, description: r.get(2)?, path: r.get(3)?,
-        status: r.get(4)?, created_at: r.get(5)?, updated_at: r.get(6)?, onboarding: r.get(7)?, goal: r.get(8)?,
+        status: r.get(4)?, created_at: r.get(5)?, updated_at: r.get(6)?, onboarding: r.get(7)?, goal: r.get(8)?, company_id: r.get(9)?,
     })
 }
 
-const PROJECT_SELECT: &str = "SELECT id, name, description, path, status, created_at, updated_at, onboarding, goal FROM projects";
+const PROJECT_SELECT: &str = "SELECT id, name, description, path, status, created_at, updated_at, onboarding, goal, company_id FROM projects";
 
 fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     Ok(Session {
@@ -1014,7 +1103,7 @@ mod tests {
         let db = Db::open(&dir).unwrap();
         assert_eq!(db.employee_by_name("old").unwrap().unwrap().id, "e");
         assert!(!db.employee_by_name("old").unwrap().unwrap().archived);
-        assert_eq!(db.company().unwrap().name, "我的公司", "升级后自动有公司记录");
+        assert_eq!(db.company(DEFAULT_COMPANY).unwrap().name, "我的公司", "升级后自动有公司记录");
         db.create_task(&sample_task("e", "t1")).unwrap();
         drop(db);
         // 再次打开不会重复迁移
@@ -1025,11 +1114,65 @@ mod tests {
     #[test]
     fn company_exists_and_updates() {
         let db = Db::open_memory().unwrap();
-        assert_eq!(db.company().unwrap().name, "我的公司");
-        db.update_company("Acme", "做事的公司", "所有代码必须有测试").unwrap();
-        let c = db.company().unwrap();
+        assert_eq!(db.company(DEFAULT_COMPANY).unwrap().name, "我的公司");
+        db.update_company(DEFAULT_COMPANY, "Acme", "做事的公司", "所有代码必须有测试").unwrap();
+        let c = db.company(DEFAULT_COMPANY).unwrap();
         assert_eq!((c.name.as_str(), c.conventions.as_str()), ("Acme", "所有代码必须有测试"));
-        assert!(db.update_company("  ", "", "").is_err());
+        assert!(db.update_company(DEFAULT_COMPANY, "  ", "", "").is_err());
+    }
+
+    #[test]
+    fn companies_have_unique_names_and_members_cannot_cross_them() {
+        let db = Db::open_memory().unwrap();
+        let lab = db.create_company(" 实验室 ").unwrap();
+        assert_eq!(lab.name, "实验室");
+        assert!(db.create_company("实验室").is_err(), "重名");
+        assert!(db.update_company(DEFAULT_COMPANY, "实验室", "", "").is_err(), "改名也不能撞名");
+        db.update_company(lab.id, "实验室", "改简介", "").unwrap();
+        assert_eq!(db.list_companies().unwrap().len(), 2);
+        assert!(db.add_employee_in(99, "x", "全栈", "p", "claude").is_err(), "公司不存在");
+        assert!(db.create_project_in(99, "x", "", "/x").is_err(), "公司不存在");
+
+        let main = db.add_employee("alice", "全栈", "p").unwrap();
+        let tester = db.add_employee_in(lab.id, "bob", "全栈", "p", "claude").unwrap();
+        let shop = db.create_project("Shop", "", "/r/shop").unwrap();
+        let toy = db.create_project_in(lab.id, "Toy", "", "/r/toy").unwrap();
+        assert_eq!((db.get_project(&toy.id).unwrap().unwrap().company_id, db.employee_by_id(&tester.id).unwrap().unwrap().company_id), (lab.id, lab.id));
+        db.add_member(&shop.id, &main.id, "developer").unwrap();
+        db.add_member(&toy.id, &tester.id, "developer").unwrap();
+        assert!(db.add_member(&shop.id, &tester.id, "developer").unwrap_err().to_string().contains("另一家公司"));
+        assert!(db.handover_candidates(&main.id).unwrap().is_empty(), "接手人只在本公司里找");
+        assert!(db.check_handover(&shop.id, &main.id, &tester.id, "developer").unwrap_err().to_string().contains("另一家公司"));
+    }
+
+    #[test]
+    fn single_company_data_moves_into_the_first_company() {
+        let dir = std::env::temp_dir().join(format!("crewforge-mig28-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            // 升级前（v27）的库：改过名的公司、一名员工、一个项目、一条公司记忆
+            let c = Connection::open(dir.join("crewforge.db")).unwrap();
+            for m in &MIGRATIONS[..27] {
+                c.execute_batch(m).unwrap();
+            }
+            c.pragma_update(None, "user_version", 27).unwrap();
+            c.execute_batch(
+                "UPDATE company SET name = '老公司', conventions = '要有测试';
+                 INSERT INTO employees (id,name,role,persona,created_at) VALUES ('e','old','r','p',1);
+                 INSERT INTO projects (id,name,path,created_at,updated_at) VALUES ('p','P','/r',1,1);
+                 INSERT INTO memories (id,layer,title,content,status,source_kind,created_by,created_at,updated_at)
+                 VALUES ('m','company','t','c','verified','human','human',1,1);",
+            ).unwrap();
+        }
+        let db = Db::open(&dir).unwrap();
+        let companies = db.list_companies().unwrap();
+        assert_eq!(companies.len(), 1);
+        assert_eq!((companies[0].id, companies[0].name.as_str(), companies[0].conventions.as_str()), (DEFAULT_COMPANY, "老公司", "要有测试"));
+        assert_eq!(db.employee_by_id("e").unwrap().unwrap().company_id, DEFAULT_COMPANY);
+        assert_eq!(db.get_project("p").unwrap().unwrap().company_id, DEFAULT_COMPANY);
+        assert_eq!(db.get_memory("m").unwrap().unwrap().company_id, Some(DEFAULT_COMPANY));
+        drop(db);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

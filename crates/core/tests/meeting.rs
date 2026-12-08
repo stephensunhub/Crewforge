@@ -212,7 +212,7 @@ async fn guest_gets_minimal_context_is_read_only_and_leaves_with_the_meeting() {
     let mut e = setup().await;
     let alice = e.db.add_employee("alice", "全栈", "p").unwrap();
     e.db.add_member(&e.project_id, &alice.id, "lead").unwrap();
-    e.db.update_company("公司", "", "内部规范：所有函数必须有中文注释").unwrap();
+    e.db.update_company(1, "公司", "", "内部规范：所有函数必须有中文注释").unwrap();
     let issue = e.db.create_issue(&e.project_id, "要不要换数据库", "SQLite 还是 Postgres", "technical", false, None, None, None).unwrap();
     let m = e.db.create_meeting(&e.project_id, "design", "选型讨论", None, None, &[issue.id.clone()], 12).unwrap();
     let victim = e.repo.join("hacked.txt");

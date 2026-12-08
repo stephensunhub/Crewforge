@@ -8,8 +8,8 @@ const DAYS: [number, string][] = [[1, "今天"], [7, "近 7 天"], [30, "近 30 
 const stamp = (ts: number) => { const d = new Date(ts); const p = (n: number) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 
 /** 人工介入中心：每一次需要你出手的事汇总在这里；哪类最多，就是最该先自动化的。 */
-export function InterventionsView({ projects, employees, running, events, onOpenWork, onGoScope, onError }: {
-  projects: ProjectSummary[]; employees: Employee[]; running: string[]; events: { id: number; kind: string }[];
+export function InterventionsView({ companyId, projects, employees, running, events, onOpenWork, onGoScope, onError }: {
+  companyId: number; projects: ProjectSummary[]; employees: Employee[]; running: string[]; events: { id: number; kind: string }[];
   onOpenWork: (projectId: string, tab: string) => void; onGoScope: (k: "models" | "settings") => void; onError: (m: string) => void;
 }) {
   const [days, setDays] = useState(7);
@@ -17,7 +17,7 @@ export function InterventionsView({ projects, employees, running, events, onOpen
   const [rep, setRep] = useState<InterventionReport | null>(null);
   const [noting, setNoting] = useState(false);
   const [logOf, setLogOf] = useState<Employee | null>(null);
-  const load = useCallback(() => { void api.interventions(days, cat).then(setRep).catch((e) => onError(String(e))); }, [days, cat, onError]);
+  const load = useCallback(() => { void api.interventions(companyId, days, cat).then(setRep).catch((e) => onError(String(e))); }, [companyId, days, cat, onError]);
   useEffect(() => { load(); }, [load]);
   // 有新的相关事件时刷新
   const last = events.length ? events[events.length - 1].id : 0;

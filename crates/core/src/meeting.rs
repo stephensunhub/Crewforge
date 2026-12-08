@@ -104,9 +104,9 @@ impl Orchestrator {
         if first {
             let role = self.db.list_members(&project.id)?.into_iter().find(|m| m.employee_id == employee.id).map(|m| m.role).unwrap_or_default();
             p.push_str(&format!("[会议] 类型：{}；主题：{}\n项目：{}；你在本项目的角色：{}\n", kind_label(&meeting.kind), meeting.title, project.name, role));
-            let conv = self.db.company()?.conventions;
+            let conv = self.db.company(project.company_id)?.conventions;
             if !conv.trim().is_empty() {
-                p.push_str(&format!("\n公司工程规范：\n{}\n", clip(&conv, 1500)));
+                p.push_str(&format!("\n公司工程规范：\n{}\n", clip(&conv, crate::db::CONVENTIONS_CHARS)));
             }
             if !project.goal.trim().is_empty() {
                 p.push_str(&format!("\n项目目标与硬性约束：\n{}\n", clip(project.goal.trim(), 1500)));

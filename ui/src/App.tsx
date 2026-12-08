@@ -11,6 +11,7 @@ import type { Activity, BlockedMerge, StuckItem, ApprovalReq, Company, EmployeeC
 
 const MAX_EVENTS = 2000;
 const SCOPE_KEY = "crewforge.scope";
+const COMPANY_KEY = "crewforge.company";
 
 type Scope = { kind: "company" } | { kind: "project"; id: string } | { kind: "cost" } | { kind: "models" } | { kind: "settings" };
 
@@ -35,7 +36,10 @@ function SchedChip({ s, onSettings, onAction }: { s: SchedStatus; onSettings: ()
 }
 
 export default function App() {
-  const [company, setCompany] = useState<Company | null>(null);
+  const [companies, setCompanies] = useState<Company[]>([]);
+  // 当前在看哪家公司：只决定界面上列什么，后台工作和待办收件箱不分公司
+  const [companyId, setCompanyId] = useState<number>(() => { try { return Number(localStorage.getItem(COMPANY_KEY)) || 1; } catch { return 1; } });
+  useEffect(() => { try { localStorage.setItem(COMPANY_KEY, String(companyId)); } catch { /* 忽略 */ } }, [companyId]);
   const [cards, setCards] = useState<EmployeeCard[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -68,12 +72,15 @@ export default function App() {
   const [meetingFocus, setMeetingFocus] = useState<string | null>(null);
 
   const employees = useMemo(() => cards.map((c) => c.employee), [cards]);
+  const company = companies.find((c) => c.id === companyId) ?? companies[0] ?? null;
+  const companyCards = useMemo(() => cards.filter((c) => c.employee.company_id === company?.id), [cards, company?.id]);
+  const companyProjects = useMemo(() => projects.filter((p) => p.project.company_id === company?.id), [projects, company?.id]);
   const nameById = useMemo(() => new Map(employees.map((e) => [e.id, e.name])), [employees]);
 
   const reloadStatic = useCallback(async () => {
     try {
-      const [c, cs, ps] = await Promise.all([api.company(), api.employeeCards(), api.projects()]);
-      setCompany(c); setCards(cs); setProjects(ps);
+      const [c, cs, ps] = await Promise.all([api.companies(), api.employeeCards(), api.projects()]);
+      setCompanies(c); setCards(cs); setProjects(ps);
     } catch (e) { setError(String(e)); }
   }, []);
 
@@ -131,6 +138,10 @@ export default function App() {
 
   // 当前项目被归档或不存在时，回到公司页
   const currentProject = scope.kind === "project" ? projects.find((p) => p.project.id === scope.id) : undefined;
+  // 从待办收件箱、前进后退进到别的公司的项目时，当前公司跟着切过去
+  const projectCompany = currentProject?.project.company_id;
+  useEffect(() => { if (projectCompany) setCompanyId(projectCompany); }, [projectCompany]);
+  const switchCompany = (id: number) => { setCompanyId(id); setProjQuery(""); setScope({ kind: "company" }); };
   useEffect(() => {
     if (ready && scope.kind === "project" && !currentProject) setScope({ kind: "company" });
   }, [ready, scope, currentProject]);
@@ -354,17 +365,22 @@ export default function App() {
 
       <div className="shell">
       <aside className={`projbar ${sideOpen ? "" : "slim"}`}>
-          <button className={`scope ${scope.kind === "company" ? "on" : ""}`} onClick={() => setScope({ kind: "company" })} title={company?.name ?? "公司"}><span className="scope-name">{company?.name ?? "公司"}</span></button>
-          <div className="projbar-head"><span>项目 · {projects.length}</span></div>
-          {projects.length > 6 && <input className="projbar-search" placeholder="搜索项目" value={projQuery} onChange={(e) => setProjQuery(e.target.value)} />}
+          {companies.length > 1 && (
+            <select className="company-select" value={company?.id ?? ""} onChange={(e) => switchCompany(Number(e.target.value))} title="切换公司">
+              {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          )}
+          <button className={`scope company-home ${scope.kind === "company" ? "on" : ""}`} onClick={() => setScope({ kind: "company" })} title={company?.name ?? "公司"}><span className="scope-name">{companies.length > 1 ? "公司主页" : company?.name ?? "公司"}</span></button>
+          <div className="projbar-head"><span>项目 · {companyProjects.length}</span></div>
+          {companyProjects.length > 6 && <input className="projbar-search" placeholder="搜索项目" value={projQuery} onChange={(e) => setProjQuery(e.target.value)} />}
           <div className="projbar-list">
-            {projects.filter((p) => !projQuery.trim() || p.project.name.toLowerCase().includes(projQuery.trim().toLowerCase())).map((p) => (
+            {companyProjects.filter((p) => !projQuery.trim() || p.project.name.toLowerCase().includes(projQuery.trim().toLowerCase())).map((p) => (
               <button key={p.project.id} className={`scope ${scope.kind === "project" && scope.id === p.project.id ? "on" : ""}`} onClick={() => openProject(p.project.id)} title={p.project.name}>
                 <span className="scope-name">{p.project.name}</span>{p.active_tasks > 0 && <i className="pip" title={`${p.active_tasks} 个进行中任务`} />}
               </button>
             ))}
-            {projects.length > 0 && projQuery.trim() && !projects.some((p) => p.project.name.toLowerCase().includes(projQuery.trim().toLowerCase())) && <div className="hint" style={{ padding: "6px 10px" }}>没有匹配的项目</div>}
-            {projects.length === 0 && <div className="hint" style={{ padding: "6px 10px" }}>还没有项目</div>}
+            {companyProjects.length > 0 && projQuery.trim() && !companyProjects.some((p) => p.project.name.toLowerCase().includes(projQuery.trim().toLowerCase())) && <div className="hint" style={{ padding: "6px 10px" }}>没有匹配的项目</div>}
+            {companyProjects.length === 0 && <div className="hint" style={{ padding: "6px 10px" }}>还没有项目</div>}
           </div>
         <div className="projbar-foot">
           <button className={`scope ${scope.kind === "models" ? "on" : ""}`} onClick={() => setScope({ kind: "models" })} title="模型：LLM 通道、端点和每个通道里的模型"><span className="foot-ico">◈</span><span className="scope-name foot-label">模型</span></button>
@@ -385,12 +401,12 @@ export default function App() {
       {error && <div className="banner"><span>{error}</span><button onClick={() => setError("")}>✕</button></div>}
 
       <main className="content">
-        {scope.kind === "company" && (
-          <CompanyView tab={companyTab} cards={cards} projects={projects} company={company} running={running} activities={activities} onOpenWork={openWork} events={events}
+        {scope.kind === "company" && company && (
+          <CompanyView key={company.id} tab={companyTab} cards={companyCards} projects={companyProjects} company={company} companies={companies} onSwitchCompany={setCompanyId} running={running} activities={activities} onOpenWork={openWork} events={events}
             onOpenProject={openProject} onGoScope={(k) => { setScope({ kind: k }); setInbox(false); }} onChanged={() => void reloadStatic()} onError={setError} />
         )}
         {scope.kind === "project" && currentProject && (
-          <ProjectView key={currentProject.project.id} tab={projectTab} summary={currentProject} employees={employees} events={events}
+          <ProjectView key={currentProject.project.id} tab={projectTab} summary={currentProject} employees={employees.filter((e) => e.company_id === currentProject.project.company_id)} events={events}
             nameById={nameById} running={running} activities={activities} approvals={approvals} concurrency={concurrency}
             meetingFocus={meetingFocus} onFocusHandled={() => setMeetingFocus(null)} onOpenMeeting={(id) => { setProjectTab("meetings"); setMeetingFocus(id); }} onGoOnboarding={() => setProjectTab("onboarding")} onGoTab={(t) => setProjectTab(t)}
             onDecide={(a, allow) => void decide(a, allow)} onChanged={() => void reloadStatic()} onError={setError}
