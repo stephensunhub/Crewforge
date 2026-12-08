@@ -122,7 +122,14 @@ impl CopilotParser {
     pub fn feed(&mut self, line: &str) -> Vec<AgentEvent> {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return vec![] };
         let mut out = Vec::new();
-        if !self.started {
+        // 模型回复了（或成功结束）才算会话建好：访问被拒等情况下 CLI 也会先输出几行，
+        // 当时就记下的话，重试会续接一个空会话，丢掉只在新会话里给的角色设定和项目上下文
+        let confirmed = match v["type"].as_str() {
+            Some("assistant.message") => true,
+            Some("result") => v["exitCode"].as_i64().unwrap_or(0) == 0,
+            _ => false,
+        };
+        if confirmed && !self.started {
             self.started = true;
             out.push(AgentEvent::Init { session_id: self.session_id.clone() });
         }
@@ -306,5 +313,20 @@ mod tests {
         let AgentEvent::Result(r2) = p2.feed(r#"{"type":"result","exitCode":2}"#).pop().unwrap() else { panic!() };
         assert!(r2.is_error && r2.subtype == "exit_2");
         assert!(p2.feed("not json").is_empty());
+    }
+
+    #[test]
+    fn a_run_that_never_got_a_reply_does_not_count_as_a_session() {
+        let mut p = CopilotParser::new("sid".into());
+        let before_reply = [
+            r#"{"type":"session.mcp_server_status_changed","data":{},"ephemeral":true}"#,
+            r#"{"type":"user.message","data":{"content":"做点事"}}"#,
+        ];
+        assert!(before_reply.iter().all(|l| p.feed(l).is_empty()));
+        let ev = p.feed(r#"{"type":"result","exitCode":1}"#);
+        assert!(matches!(ev.as_slice(), [AgentEvent::Result(r)] if r.is_error), "{ev:?}");
+        // 没有回复内容但成功结束的，仍然算建好了
+        let ev = CopilotParser::new("s".into()).feed(r#"{"type":"result","exitCode":0}"#);
+        assert!(matches!(ev.as_slice(), [AgentEvent::Init { .. }, AgentEvent::Result(_)]), "{ev:?}");
     }
 }
