@@ -1,0 +1,287 @@
+//! 业务地图和技术地图：文字是正本（格式固定），SVG 由这里按文字生成。
+
+use crate::{files, markdown};
+use anyhow::Result;
+use serde::Serialize;
+use std::path::Path;
+
+pub const TECH: &str = "docs/技术地图.md";
+pub const BUSINESS: &str = "docs/业务地图.md";
+const TECH_SVG: &str = "docs/图/技术地图.svg";
+const BUSINESS_SVG: &str = "docs/图/业务地图.svg";
+
+/// 给写地图的角色看的格式说明。和 `check_links.py`、项目 AGENTS.md 模板里的要求一致。
+pub const FORMAT: &str = "两张地图格式固定，系统按它画图：\n\
+- docs/技术地图.md 里有一张表头为 `| 模块 | 负责 | 不负责 | 允许依赖 |` 的表。模块列写实际路径（目录或文件），允许依赖列写其他模块的路径，没有写“—”。\n\
+- docs/业务地图.md 里有 `## 功能` 一节，用缩进两格的 `- ` 列表写功能结构，有用例的节点写成 `- 名称 → [用例](用例/文件.md)`；协作关系另写一行 `协作：甲 → 乙、丙`。状态机、资金流向等另起小节自由写。\n\
+- 图（docs/图/）由系统生成，不要手画。";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Module {
+    /// 实际路径
+    pub path: String,
+    pub duty: String,
+    pub excludes: String,
+    pub depends: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Node {
+    pub name: String,
+    /// 用例文件，相对 docs/
+    pub cases: String,
+    pub children: Vec<Node>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Tech {
+    pub modules: Vec<Module>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Business {
+    pub nodes: Vec<Node>,
+    /// 协作关系原文（“推送 → 资讯、分析”）
+    pub links: Vec<String>,
+}
+
+fn cells(line: &str) -> Option<Vec<String>> {
+    let line = line.trim().strip_prefix('|')?;
+    let line = line.strip_suffix('|').unwrap_or(line);
+    Some(line.split('|').map(|c| c.trim().to_string()).collect())
+}
+
+pub fn parse_tech(text: &str) -> Result<Tech, String> {
+    let lines = markdown::lines(text);
+    let header = lines
+        .iter()
+        .position(|(_, l)| cells(l).is_some_and(|c| c == ["模块", "负责", "不负责", "允许依赖"]))
+        .ok_or("没有找到表头为“模块 | 负责 | 不负责 | 允许依赖”的表")?;
+    let path = |text: &str| text.trim().trim_matches('`').trim_end_matches('/').to_string();
+    let modules: Vec<Module> = lines[header + 1..]
+        .iter()
+        .map_while(|(_, l)| cells(l))
+        // 分隔行
+        .filter(|c| !c.iter().all(|x| x.chars().all(|ch| ch == '-' || ch == ':')))
+        .map(|c| {
+            let get = |i: usize| c.get(i).cloned().unwrap_or_default();
+            let depends = get(3).split(['、', '，', ',']).map(path).filter(|d| !matches!(d.as_str(), "" | "—" | "-" | "无")).collect();
+            Module { path: path(&get(0)), duty: get(1), excludes: get(2), depends }
+        })
+        .filter(|m| !m.path.is_empty())
+        .collect();
+    if modules.is_empty() {
+        return Err("模块表里还没有内容".into());
+    }
+    Ok(Tech { modules })
+}
+
+pub fn parse_business(text: &str) -> Result<Business, String> {
+    let lines = markdown::lines(text);
+    let start = lines.iter().position(|(_, l)| l.trim_end() == "## 功能").ok_or("没有找到“## 功能”一节")?;
+    // (缩进, 节点)；缩进更深的归到前面最近的浅一层
+    let mut stack: Vec<(usize, Node)> = Vec::new();
+    let mut nodes = Vec::new();
+    fn close(stack: &mut Vec<(usize, Node)>, nodes: &mut Vec<Node>, indent: usize) {
+        while stack.last().is_some_and(|(i, _)| *i >= indent) {
+            let (_, done) = stack.pop().expect("刚判断过非空");
+            match stack.last_mut() {
+                Some((_, parent)) => parent.children.push(done),
+                None => nodes.push(done),
+            }
+        }
+    }
+    for (_, line) in lines[start + 1..].iter().take_while(|(_, l)| !l.starts_with("## ")) {
+        let Some(item) = line.trim_start().strip_prefix("- ") else { continue };
+        let indent = line.len() - line.trim_start().len();
+        let (name, link) = item.split_once('→').unwrap_or((item, ""));
+        let cases = link.split_once("](").and_then(|(_, rest)| rest.split_once(')')).map(|(target, _)| target.trim().to_string()).unwrap_or_default();
+        close(&mut stack, &mut nodes, indent);
+        stack.push((indent, Node { name: name.trim().to_string(), cases, children: Vec::new() }));
+    }
+    close(&mut stack, &mut nodes, 0);
+    if nodes.is_empty() {
+        return Err("“## 功能”一节里还没有列表".into());
+    }
+    let links = lines
+        .iter()
+        .filter_map(|(_, l)| l.trim().strip_prefix("协作：").or_else(|| l.trim().strip_prefix("协作:")))
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    Ok(Business { nodes, links })
+}
+
+fn read(root: &Path, path: &str) -> Option<String> {
+    std::fs::read_to_string(root.join(path)).ok().filter(|t| !t.trim().is_empty())
+}
+
+/// 已经写了、但格式认不出的地图。没写的不算问题。
+pub fn problems(root: &Path) -> Vec<String> {
+    let tech = read(root, TECH).and_then(|t| parse_tech(&t).err()).map(|e| format!("{TECH}：{e}"));
+    let business = read(root, BUSINESS).and_then(|t| parse_business(&t).err()).map(|e| format!("{BUSINESS}：{e}"));
+    tech.into_iter().chain(business).collect()
+}
+
+/// 按文字重新生成图，返回有变化的文件。认不出格式的地图保留原来的图。
+pub fn write_svgs(root: &Path) -> Result<Vec<String>> {
+    let tech = read(root, TECH).and_then(|t| parse_tech(&t).ok()).map(|m| (TECH_SVG, tech_svg(&m)));
+    let business = read(root, BUSINESS).and_then(|t| parse_business(&t).ok()).map(|m| (BUSINESS_SVG, business_svg(&m)));
+    let mut changed = Vec::new();
+    for (path, svg) in tech.into_iter().chain(business) {
+        if std::fs::read_to_string(root.join(path)).is_ok_and(|old| old == svg) {
+            continue;
+        }
+        files::write_atomic(&root.join(path), &svg)?;
+        changed.push(path.to_string());
+    }
+    Ok(changed)
+}
+
+// ---- 画图：扁平样式，浅色背景，连线不穿过节点 ----
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// 粗略的文字宽度：汉字等按一个字号，其余按 0.6 个。
+fn width(text: &str, size: f32) -> f32 {
+    text.chars().map(|c| if c.is_ascii() { size * 0.6 } else { size }).sum()
+}
+
+fn fit(text: &str, size: f32, max: f32) -> String {
+    if width(text, size) <= max {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        if width(&out, size) + size * 2.0 > max {
+            break;
+        }
+        out.push(c);
+    }
+    out + "…"
+}
+
+fn document(width: f32, height: f32, body: &str) -> String {
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" height=\"{height}\" font-family=\"sans-serif\">\n\
+         <rect width=\"{width}\" height=\"{height}\" fill=\"#ffffff\"/>\n{body}</svg>\n"
+    )
+}
+
+fn boxed(x: f32, y: f32, w: f32, h: f32) -> String {
+    format!("<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" rx=\"6\" fill=\"#f2f5fa\" stroke=\"#4a6fa5\"/>\n")
+}
+
+fn label(x: f32, y: f32, size: f32, color: &str, text: &str) -> String {
+    format!("<text x=\"{x}\" y=\"{y}\" font-size=\"{size}\" fill=\"{color}\">{}</text>\n", escape(text))
+}
+
+/// 缩进树：一行一个节点，竖线走在子节点左边。
+fn business_svg(map: &Business) -> String {
+    const ROW: f32 = 40.0;
+    const INDENT: f32 = 40.0;
+    const BOX: f32 = 220.0;
+    fn draw(node: &Node, depth: usize, row: &mut usize, body: &mut String, max_depth: &mut usize) -> f32 {
+        let (x, y) = (20.0 + depth as f32 * INDENT, 20.0 + *row as f32 * ROW);
+        *row += 1;
+        *max_depth = (*max_depth).max(depth);
+        body.push_str(&boxed(x, y, BOX, 28.0));
+        body.push_str(&label(x + 10.0, y + 19.0, 13.0, "#1f2933", &fit(&node.name, 13.0, BOX - 20.0)));
+        for child in &node.children {
+            let child_y = draw(child, depth + 1, row, body, max_depth);
+            body.push_str(&format!("<path d=\"M{} {} V{} H{}\" fill=\"none\" stroke=\"#8a8f98\"/>\n", x + 14.0, y + 28.0, child_y + 14.0, x + INDENT));
+        }
+        y
+    }
+    let (mut row, mut depth, mut body) = (0, 0, String::new());
+    for node in &map.nodes {
+        draw(node, 0, &mut row, &mut body, &mut depth);
+    }
+    let mut y = 20.0 + row as f32 * ROW + 14.0;
+    let mut w = 40.0 + depth as f32 * INDENT + BOX;
+    for link in &map.links {
+        let text = format!("协作：{link}");
+        w = f32::max(w, width(&text, 13.0) + 40.0);
+        body.push_str(&label(20.0, y, 13.0, "#4a6fa5", &text));
+        y += 22.0;
+    }
+    document(w, y + 6.0, &body)
+}
+
+/// 模块排成一列，依赖画成右侧的弧线（从依赖方指向被依赖方）。
+fn tech_svg(map: &Tech) -> String {
+    const BOX: f32 = 420.0;
+    const HEIGHT: f32 = 52.0;
+    const ROW: f32 = 68.0;
+    let top = |i: usize| 20.0 + i as f32 * ROW;
+    let mut body = String::from(
+        "<defs><marker id=\"end\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\">\
+         <path d=\"M0 0 L10 5 L0 10 z\" fill=\"#c9822b\"/></marker></defs>\n",
+    );
+    for (i, m) in map.modules.iter().enumerate() {
+        let y = top(i);
+        body.push_str(&boxed(20.0, y, BOX, HEIGHT));
+        body.push_str(&label(32.0, y + 21.0, 14.0, "#1f2933", &fit(&m.path, 14.0, BOX - 24.0)));
+        body.push_str(&label(32.0, y + 41.0, 12.0, "#5b6570", &fit(&m.duty, 12.0, BOX - 24.0)));
+    }
+    let right = 20.0 + BOX;
+    let mut reach: f32 = 0.0;
+    for (i, m) in map.modules.iter().enumerate() {
+        for name in &m.depends {
+            let Some(j) = map.modules.iter().position(|o| &o.path == name).filter(|j| *j != i) else { continue };
+            let bulge = 30.0 + 22.0 * i.abs_diff(j) as f32;
+            reach = reach.max(bulge);
+            let (from, to) = (top(i) + HEIGHT / 2.0 - 8.0, top(j) + HEIGHT / 2.0 + 8.0);
+            let control = right + bulge;
+            body.push_str(&format!(
+                "<path d=\"M{right} {from} C{control} {from} {control} {to} {right} {to}\" fill=\"none\" stroke=\"#c9822b\" marker-end=\"url(#end)\"/>\n"
+            ));
+        }
+    }
+    let height = top(map.modules.len()) + 20.0;
+    body.push_str(&label(20.0, height - 14.0, 11.0, "#8a8f98", "弧线箭头：依赖方 → 被依赖方"));
+    document(right + reach + 30.0, height, &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TECH_TEXT: &str = "# 技术地图\n\n## 模块\n\n| 模块 | 负责 | 不负责 | 允许依赖 |\n|---|---|---|---|\n| `src/refund/` | 判断能否退款 | 打款 | src/base |\n| src/base | 金额与时间 | 业务规则 | — |\n\n## 设计约束\n\n| 约束 | 检查方式 |\n|---|---|\n| 纯函数 | 人审 |\n";
+    const BUSINESS_TEXT: &str = "# 业务地图\n\n## 功能\n\n- 资讯\n  - 采集 → [用例](用例/采集.md)\n- 推送\n  - 实时 <推送> → [用例](用例/推送.md)\n\n协作：推送 → 资讯\n\n## 状态机\n- 这行不是功能\n";
+
+    #[test]
+    fn parses_the_fixed_format() {
+        let tech = parse_tech(TECH_TEXT).unwrap();
+        assert_eq!(tech.modules.iter().map(|m| m.path.as_str()).collect::<Vec<_>>(), ["src/refund", "src/base"]);
+        assert_eq!(tech.modules[0].depends, ["src/base"]);
+        assert!(tech.modules[1].depends.is_empty());
+
+        let business = parse_business(BUSINESS_TEXT).unwrap();
+        assert_eq!(business.nodes.iter().map(|n| n.name.as_str()).collect::<Vec<_>>(), ["资讯", "推送"]);
+        assert_eq!((business.nodes[0].children[0].name.as_str(), business.nodes[0].children[0].cases.as_str()), ("采集", "用例/采集.md"));
+        assert_eq!(business.links, ["推送 → 资讯"]);
+
+        // 试验项目里出现过的写法认不出
+        assert!(parse_tech("| 模块 | 职责 | 非职责 |\n|---|---|---|\n| a | b | c |\n").is_err());
+        assert!(parse_business("## 功能结构\n\n| 功能 | 输入 |\n").is_err());
+    }
+
+    #[test]
+    fn svgs_are_generated_once_and_only_for_readable_maps() {
+        let dir = tempfile::tempdir().unwrap();
+        files::write_atomic(&dir.path().join(TECH), TECH_TEXT).unwrap();
+        files::write_atomic(&dir.path().join(BUSINESS), "# 业务地图\n随便写的\n").unwrap();
+        assert_eq!(write_svgs(dir.path()).unwrap(), [TECH_SVG]);
+        assert!(write_svgs(dir.path()).unwrap().is_empty(), "内容没变就不重写");
+        assert_eq!(problems(dir.path()).len(), 1);
+
+        files::write_atomic(&dir.path().join(BUSINESS), BUSINESS_TEXT).unwrap();
+        assert_eq!(write_svgs(dir.path()).unwrap(), [BUSINESS_SVG]);
+        let svg = std::fs::read_to_string(dir.path().join(BUSINESS_SVG)).unwrap();
+        assert!(svg.starts_with("<svg xmlns=") && svg.contains("viewBox") && svg.contains("实时 &lt;推送&gt;"), "{svg}");
+        assert!(problems(dir.path()).is_empty());
+    }
+}

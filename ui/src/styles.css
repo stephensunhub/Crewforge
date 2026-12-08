@@ -515,6 +515,9 @@ button.u-cell:hover { background: var(--panel-2); }
 .studio-doc + .studio-doc { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
 .studio-task { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .studio-line { padding: 2px 0; white-space: pre-wrap; }
+.studio-tree { list-style: none; margin: 0; padding-left: 18px; }
+.studio-tree li { padding: 3px 0; }
+.studio-tree .link.on { font-weight: 600; }
 .studio-revise { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px; align-items: start; }
 .note.bad { padding: 8px 12px; border-radius: 8px; }
 .studio-prepare { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }

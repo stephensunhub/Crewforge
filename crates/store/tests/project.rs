@@ -234,7 +234,7 @@ fn written_documents_pass_link_check_and_broken_links_fail() {
         .unwrap();
     repo.set_task_state("001-1", TaskState::Done, None).unwrap();
     repo.create_bug("超期仍可退款", &case.id, "第 8 天还能申请。").unwrap();
-    write(root, "docs/业务地图.md", "# 业务地图\n\n- 订单\n  - 退款 → [用例](用例/退款.md)\n\n`[示例](不存在.md)`\n");
+    write(root, "docs/业务地图.md", "# 业务地图\n\n## 功能\n\n- 订单\n  - 退款 → [用例](用例/退款.md)\n\n`[示例](不存在.md)`\n");
     ok(root, "scripts/check", &[]);
 
     let links = ["scripts/check_links.py"];
@@ -242,7 +242,14 @@ fn written_documents_pass_link_check_and_broken_links_fail() {
     fails(root, "python3", &links, "链接指向不存在的文件");
     write(root, "docs/业务地图.md", "# 业务地图\n\n- 退款 C-退款-009 的规则\n");
     fails(root, "python3", &links, "引用的用例不存在：C-退款-009");
+    write(root, "docs/业务地图.md", "# 业务地图\n\n| 功能 | 现状 |\n");
+    fails(root, "python3", &links, "docs/业务地图.md 格式认不出");
     std::fs::remove_file(root.join("docs/业务地图.md")).unwrap();
+    write(root, "docs/技术地图.md", "# 技术地图\n\n| 模块 | 职责 |\n|---|---|\n");
+    fails(root, "python3", &links, "docs/技术地图.md 格式认不出");
+    write(root, "docs/技术地图.md", "# 技术地图\n\n| 模块 | 负责 | 不负责 | 允许依赖 |\n|---|---|---|---|\n");
+    ok(root, "python3", &links);
+    std::fs::remove_file(root.join("docs/技术地图.md")).unwrap();
 
     write(root, "docs/bug/B002-没写用例.md", "# B002 没写用例\n状态：未修复\n");
     fails(root, "python3", &links, "没有写它对应的用例");

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ChatDetail, Company, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
+import type { ChatDetail, Company, Maps, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -24,6 +24,7 @@ export const api = {
   preparation: (projectId: string) => invoke<PreparationDetail>("studio_preparation", { projectId }),
   discuss: (projectId: string, message: string) => invoke<void>("studio_discuss", { projectId, message }),
   confirm: (projectId: string) => invoke<void>("studio_confirm", { projectId }),
+  maps: (projectId: string) => invoke<Maps>("studio_maps", { projectId }),
   chat: (projectId: string) => invoke<ChatDetail>("studio_chat", { projectId }),
   chatSend: (projectId: string, message: string) => invoke<void>("studio_chat_send", { projectId, message }),
   chatAccept: (projectId: string) => invoke<void>("studio_chat_accept", { projectId }),

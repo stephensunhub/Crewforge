@@ -6,7 +6,7 @@ use crewforge_store::repo::{NewRequirement, NewTask, Repo, TaskState};
 use crewforge_studio::flow::{self, Observer};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
-use crewforge_studio::{implement, prepare};
+use crewforge_studio::{implement, maps, prepare};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -104,7 +104,7 @@ impl Fixture {
         let t = self.tmp.path().display();
         let script = format!(
             "#!/bin/sh\nT='{t}'\nread -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
-             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *我确认*) mkdir -p docs; echo '# 技术地图' > docs/技术地图.md ;; esac ;;\nesac\n\
+             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *我确认*) mkdir -p docs; echo '# 技术地图' > docs/技术地图.md ;; *地图*) if [ -f \"$T/maps.sh\" ]; then . \"$T/maps.sh\"; fi ;; esac ;;\nesac\n\
              echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{reply}\",\"usage\":{{}}}}'\n"
         );
         let path = self.tmp.path().join("fake");
@@ -254,4 +254,46 @@ async fn discussion_changes_nothing_until_confirmed() {
     prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.unwrap();
     assert!(prepare::state(&f.app, &f.project).unwrap().documented);
     assert!(f.main_has("docs/技术地图.md"));
+}
+
+const MAPS: &str = "mkdir -p docs
+printf '# 技术地图\\n\\n| 模块 | 负责 | 不负责 | 允许依赖 |\\n|---|---|---|---|\\n| src | 退款 | 打款 | — |\\n| gone | 不存在 | — | — |\\n' > docs/技术地图.md
+printf '# 业务地图\\n\\n## 功能\\n\\n- 订单\\n  - 退款 → [用例](用例/退款.md)\\n' > docs/业务地图.md
+";
+
+#[tokio::test]
+async fn finished_requirement_updates_the_maps_and_draws_them() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    // 第一次写成认不出的格式，被退回后改对
+    write(f.tmp.path(), "maps.sh", &format!("if [ -e \"$T/again\" ]; then\n{MAPS}else\n  touch \"$T/again\"; mkdir -p docs; echo '# 业务地图' > docs/业务地图.md\nfi\n"));
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "完成");
+    assert_eq!(f.runs("architect"), 2);
+    for path in ["docs/技术地图.md", "docs/图/技术地图.svg", "docs/图/业务地图.svg"] {
+        assert!(f.main_has(path), "主分支缺少 {path}");
+    }
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "", "图已经提交");
+
+    let view = maps::view(&f.project).await.unwrap();
+    assert_eq!((view.tech.problem.as_str(), view.business.problem.as_str()), ("", ""));
+    assert!(view.cases["用例/退款.md"].contains("C-退款-001"));
+    assert_eq!(view.missing.iter().map(|m| m.path.as_str()).collect::<Vec<_>>(), ["gone"]);
+    assert!(view.unlisted.is_empty(), "{:?}", view.unlisted);
+}
+
+#[tokio::test]
+async fn unreadable_maps_keep_the_requirement_open() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    write(f.tmp.path(), "maps.sh", "mkdir -p docs; echo '# 业务地图' > docs/业务地图.md\n");
+    let error = f.run().await.unwrap_err().to_string();
+    assert!(error.contains("地图没更新好"), "{error}");
+    assert_eq!(f.view().summary.status, "实施中");
+    assert!(f.main_has("src/a.py"), "任务本身已经合并");
+
+    // 改对后继续就完成
+    write(f.tmp.path(), "maps.sh", MAPS);
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "完成");
 }

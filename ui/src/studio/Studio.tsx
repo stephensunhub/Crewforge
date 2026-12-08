@@ -1,4 +1,4 @@
-// 公司与项目、需求列表、Spec 页（设计 → 复核 → 用例 → 批准 → 任务）、对话页（小改动）。
+// 公司与项目、需求列表、Spec 页（设计 → 复核 → 用例 → 批准 → 任务）、对话页（小改动）、地图页。
 // 模型、用量、设置在侧栏底部。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -8,7 +8,7 @@ import { SettingsView } from "../SettingsView";
 import { useNavHistory } from "../useNav";
 import { UsageView } from "../UsageView";
 import { api } from "./api";
-import type { Approval, ChatDetail, Company, Detail, Doc, Overview, PreparationDetail, Project, Summary } from "./types";
+import type { Approval, ChatDetail, Company, MapNode, Maps, Detail, Doc, Overview, PreparationDetail, Project, Summary } from "./types";
 
 const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
 const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成" };
@@ -17,6 +17,8 @@ const TABS: Tab[] = ["需求", "设计", "复核意见", "用例", "任务", "�
 
 /** 选中的是对话而不是某个需求。和后端的键一致。 */
 const CHAT = "vibe";
+/** 选中的是地图页。 */
+const MAPS = "maps";
 
 type Dialog =
   | { kind: "company" }
@@ -42,6 +44,7 @@ export default function Studio() {
   const [detail, setDetail] = useState<Detail | null>(null);
   const [preparation, setPreparation] = useState<PreparationDetail | null>(null);
   const [chat, setChat] = useState<ChatDetail | null>(null);
+  const [maps, setMaps] = useState<Maps | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
@@ -62,8 +65,9 @@ export default function Studio() {
       }
       const list = await api.requirements(projectId);
       const prepared = await api.preparation(projectId);
-      const id = requirementId === CHAT || list.some((r) => r.id === requirementId) ? requirementId : list[list.length - 1]?.id ?? "";
-      const found = id && id !== CHAT ? await api.requirement(projectId, id) : null;
+      const id = requirementId === CHAT || requirementId === MAPS || list.some((r) => r.id === requirementId) ? requirementId : list[list.length - 1]?.id ?? "";
+      const found = id && id !== CHAT && id !== MAPS ? await api.requirement(projectId, id) : null;
+      const drawn = id === MAPS ? await api.maps(projectId) : null;
       const talk = id === CHAT ? await api.chat(projectId) : null;
       // 读取期间换了项目或需求就丢掉这次结果
       if (selection.current.projectId !== projectId || selection.current.requirementId !== requirementId) return;
@@ -72,6 +76,7 @@ export default function Studio() {
       setRequirementId(id);
       setDetail(found);
       setChat(talk);
+      setMaps(drawn);
     } catch (e) {
       fail(e);
     }
@@ -97,7 +102,7 @@ export default function Studio() {
     (l) => l.page || `${l.projectId}/${l.requirementId}`,
     (l) => {
       setPage(l.page); setInbox(false); setError("");
-      if (l.projectId !== selection.current.projectId) { setRequirements([]); setChat(null); }
+      if (l.projectId !== selection.current.projectId) { setRequirements([]); setChat(null); setMaps(null); }
       setDetail(null); setProjectId(l.projectId); setRequirementId(l.requirementId);
       void reload();
     },
@@ -114,7 +119,7 @@ export default function Studio() {
   const openProject = (id: string) => {
     setPage("");
     try { localStorage.setItem("studio.project", id); } catch { /* 记不住就算了 */ }
-    setDetail(null); setChat(null); setPreparation(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
+    setDetail(null); setChat(null); setMaps(null); setPreparation(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
   };
 
   const act = async (run: () => Promise<unknown>) => {
@@ -231,6 +236,10 @@ export default function Studio() {
                     <b>对话</b>
                     <span className="hint">小改动直接说{overview.running.some(([p, q]) => p === project.id && q === CHAT) ? " · 执行中" : ""}</span>
                   </button>
+                  <button className={`studio-item ${requirementId === MAPS ? "on" : ""}`} onClick={() => { setDetail(null); setRequirementId(MAPS); }}>
+                    <b>地图</b>
+                    <span className="hint">业务功能和代码模块</span>
+                  </button>
                   {requirements.length === 0 && <div className="hint">还没有需求。用一句话提一个。</div>}
                   {requirements.map((r) => (
                     <button key={r.id} className={`studio-item ${r.id === requirementId ? "on" : ""}`} onClick={() => { setDetail(null); setRequirementId(r.id); }}>
@@ -249,7 +258,8 @@ export default function Studio() {
                     onConvert={(name) => act(async () => { const made = await api.chatConvert(project.id, name); setChat(null); setRequirementId(made.id); selection.current = { projectId: project.id, requirementId: made.id }; })}
                   />
                 )}
-                {detail && requirementId !== CHAT && (
+                {requirementId === MAPS && maps && <MapsPage key={project.id} maps={maps} />}
+                {detail && requirementId !== CHAT && requirementId !== MAPS && (
                   <Spec
                     key={`${project.id}/${detail.view.summary.id}`}
                     detail={detail}
@@ -382,6 +392,66 @@ function Chat({ detail, onSend, onAccept, onClose, onConvert }: {
           {view.id && <button className="btn" disabled={running} onClick={onClose}>{view.status === "待审" ? "丢弃并结束" : "结束对话"}</button>}
         </div>
       )}
+    </div>
+  );
+}
+
+function Tree({ nodes, picked, onPick }: { nodes: MapNode[]; picked: MapNode | null; onPick: (node: MapNode) => void }) {
+  return (
+    <ul className="studio-tree">
+      {nodes.map((n, i) => {
+        const name = n.cases
+          ? <button className={`link ${picked === n ? "on" : ""}`} onClick={(e) => { e.preventDefault(); onPick(n); }}>{n.name}</button>
+          : <span>{n.name}</span>;
+        return (
+          <li key={i}>
+            {n.children.length === 0 ? name : <details open><summary>{name}</summary><Tree nodes={n.children} picked={picked} onPick={onPick} /></details>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function MapsPage({ maps }: { maps: Maps }) {
+  const [tab, setTab] = useState<"业务地图" | "技术地图">("业务地图");
+  const [picked, setPicked] = useState<MapNode | null>(null);
+  const { business, tech, cases, missing, unlisted } = maps;
+  const current = tab === "业务地图" ? business : tech;
+
+  return (
+    <div className="studio-detail">
+      <div className="tabbar">
+        {(["业务地图", "技术地图"] as const).map((t) => <button key={t} className={`tab ${t === tab ? "on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
+      </div>
+      <div className="studio-body">
+        {!current.raw ? <div className="hint">还没有{tab}。需求的任务做完后由架构师写。</div>
+          : current.problem ? <>
+            <div className="note warn">格式认不出，下面是原文：{current.problem}。下一个需求完成时架构师会按固定格式重写。</div>
+            <div className="md"><Md text={current.raw} /></div>
+          </>
+          : tab === "业务地图" ? <>
+            <Tree nodes={business.parsed.nodes} picked={picked} onPick={setPicked} />
+            {business.parsed.links.map((l) => <div key={l} className="hint">协作：{l}</div>)}
+            {picked && (
+              <section className="studio-doc">
+                <div className="hint">{picked.name} · docs/{picked.cases}</div>
+                <div className="md"><Md text={cases[picked.cases] ?? "（读不到这个文件）"} /></div>
+              </section>
+            )}
+          </>
+          : <>
+            {tech.parsed.modules.map((m) => (
+              <details key={m.path} className="studio-task">
+                <summary><b>{m.path}</b> {m.duty}{missing.some((x) => x.path === m.path) && <span className="badge">仓库里没有</span>}</summary>
+                <div className="hint">不负责：{m.excludes || "—"}</div>
+                <div className="hint">允许依赖：{m.depends.join("、") || "—"}</div>
+              </details>
+            ))}
+            {unlisted.length > 0 && <div className="note warn">这些代码没有任何模块覆盖：{unlisted.join("、")}</div>}
+          </>}
+      </div>
+      <div className="hint">文字是正本（docs/{tab}.md），图在 docs/图/，合并时按文字生成。</div>
     </div>
   );
 }

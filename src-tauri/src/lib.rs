@@ -43,6 +43,7 @@ pub fn run() {
             studio::studio_preparation,
             studio::studio_discuss,
             studio::studio_confirm,
+            studio::studio_maps,
             studio::studio_chat,
             studio::studio_chat_send,
             studio::studio_chat_accept,

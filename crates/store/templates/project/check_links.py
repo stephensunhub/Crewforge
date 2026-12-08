@@ -7,6 +7,7 @@
   - bug 文件头没有写“用例：”
   - 任务文件没有同编号的需求文件
   - Markdown 里的相对链接指向不存在的文件
+  - 业务地图缺“## 功能”一节，或技术地图缺“模块 | 负责 | 不负责 | 允许依赖”表（有这两个文件时）
 代码块和行内代码里的内容不检查。退出码：0 通过；1 有问题。
 """
 import os
@@ -18,6 +19,10 @@ CASE_ID = re.compile(r"(?<![A-Za-z0-9])C-\w[\w-]*?-\d{3,}(?!\d)")
 CASE_HEADING = re.compile(r"^##\s+(C-\w[\w-]*?-\d{3,})(?!\d)")
 CASE_META = re.compile(r"^类型\s*[:：]\s*(集成|单元)\s+验证\s*[:：]\s*(自动|人工)")
 LINK = re.compile(r"\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^)\s]+)[^)\n]*\)")
+MAPS = (
+    ("docs/技术地图.md", re.compile(r"^\|\s*模块\s*\|\s*负责\s*\|\s*不负责\s*\|\s*允许依赖\s*\|", re.M), "表头为“模块 | 负责 | 不负责 | 允许依赖”的表"),
+    ("docs/业务地图.md", re.compile(r"^## 功能\s*$", re.M), "“## 功能”一节"),
+)
 REFERENCING = ("docs/需求/", "docs/任务/", "docs/bug/", "docs/技术设计/", "docs/业务地图.md", "docs/技术地图.md")
 
 
@@ -84,6 +89,12 @@ def main():
         task = re.match(r"docs/任务/(\d+)-", path)
         if task and task.group(1) not in requirements:
             errors.append(f"{path} 没有编号 {task.group(1)} 的需求文件")
+
+    for path, pattern, wanted in MAPS:
+        if path in files:
+            text = "\n".join(line for _, line in prose(path))
+            if text.strip() and not pattern.search(text):
+                errors.append(f"{path} 格式认不出：需要{wanted}")
 
     for error in errors:
         print(f"✗ {error}")

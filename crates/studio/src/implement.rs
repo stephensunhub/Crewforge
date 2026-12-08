@@ -155,6 +155,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             if !open.is_empty() {
                 bail!("剩下的任务互相依赖，没有可以开始的：{}", open.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join("、"));
             }
+            update_maps(app, &work, approver, observer).await?;
             flow::set_status(&work.worktree, id, DONE).await?;
             flow::merge(project, &work.branch, &format!("合并需求 {id}：完成")).await?;
             observer.changed();
@@ -172,6 +173,30 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         }
         flow::merge(project, &work.branch, &format!("合并任务 {}：{}", task.id, task.title)).await?;
     }
+}
+
+/// 任务都做完后让架构师对照实际代码更新两张地图（设计第 5.1 节第 8 步）。
+async fn update_maps<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let mut instruction = String::from(
+        "这个需求的任务都做完了。对照实际代码和用例，核对并更新 docs/技术地图.md 和 docs/业务地图.md（没有就新建）。\
+         只改地图和相关的文档链接，不改代码、测试、用例和状态；确实不用改时说明原因。",
+    );
+    let mut reason = String::new();
+    for _ in 0..2 {
+        let out = execute(app, work, work.id, Role::Architect, &instruction, Mode::Normal, "maps", approver, observer).await?;
+        ensure_ok(&out, Role::Architect)?;
+        let problems = crewforge_store::maps::problems(&work.worktree);
+        reason = if problems.is_empty() {
+            match check_green(work).await {
+                Ok(()) => return Ok(()),
+                Err(e) => format!("{e:#}"),
+            }
+        } else {
+            problems.join("\n")
+        };
+        instruction = format!("系统检查没通过，请改地图：\n{reason}");
+    }
+    bail!("任务都已合并，但地图没更新好，点“继续实施”重试：{reason}")
 }
 
 /// 需要人看时把状态改成待审并停下。

@@ -449,6 +449,10 @@ pub(crate) async fn merge(project: &Project, branch: &str, title: &str) -> Resul
         let _ = git(repo, &["merge", "--abort"]).await;
         return Err(e.context(format!("把 {branch} 合进主分支失败")));
     }
+    // 图跟着文字走：合并后按主分支上的地图重新生成
+    for path in crewforge_store::maps::write_svgs(repo).context("合并成功了，但生成地图失败")? {
+        commit_file(repo, &repo.join(&path), "按地图生成图").await?;
+    }
     Ok(())
 }
 

@@ -16,6 +16,11 @@ pub fn system(role: Role, duty: &str, workdir: &Path) -> String {
          改完不用提交，系统会核对改动并提交。结束时说明做了什么、验证了什么、没做什么。",
         duty
     );
+    // 会写地图的执行带上格式说明
+    if role == Role::Architect || duty == VIBE_DUTY {
+        text.push_str("\n\n");
+        text.push_str(crewforge_store::maps::FORMAT);
+    }
     // 项目里没有框架副本时就不带
     let core = std::fs::read_to_string(workdir.join("agent-playbook/core.md")).unwrap_or_default();
     let picked: Vec<String> = role.protocol_sections().iter().filter_map(|name| section(&core, name)).collect();

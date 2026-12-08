@@ -8,7 +8,7 @@ use crewforge_store::app::{AppData, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::prepare::{self, Preparation};
-use crewforge_studio::{implement, session::PREPARE, vibe};
+use crewforge_studio::{implement, maps, session::PREPARE, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use serde::Serialize;
@@ -766,4 +766,10 @@ pub async fn studio_chat_convert(handle: AppHandle, studio: State<'_, Studio>, p
     let summary = vibe::convert(&mut app, &target, &name).await.map_err(text)?;
     start(handle, studio.inner().clone(), project_id, summary.id.clone(), Action::Advance)?;
     Ok(summary)
+}
+
+#[tauri::command]
+pub async fn studio_maps(project_id: String) -> Result<maps::View> {
+    let app = data()?;
+    maps::view(&project(&app, &project_id)?).await.map_err(text)
 }
