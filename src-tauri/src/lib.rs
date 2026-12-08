@@ -1,12 +1,17 @@
 //! Tauri 外壳：只做桥接。所有业务逻辑在 crewforge-core。
 
+// 旧版命令和定时器暂时保留、不再被调用，重写完成后整体删除
+#[allow(dead_code)]
 mod approval;
+#[allow(dead_code)]
 mod commands;
+#[allow(dead_code)]
 mod state;
+mod studio;
 
 use crewforge_core::db::{Db, default_data_dir};
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 pub fn run() {
     // 从 Finder 启动时 PATH 极简，先还原成用户登录 shell 的 PATH，员工进程才找得到 claude/cargo/git/npm
@@ -19,80 +24,25 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&data_dir);
             let _reaped = crewforge_core::proc_registry::init(&data_dir);
             let db = Arc::new(Db::open(&data_dir)?);
-            // 把事件表里的新增事件推送给界面。不用进程内的钩子：MCP 服务器和命令行是别的进程，
-            // 它们写入的事件只有通过读库才看得到。
-            let interrupted = db.take_orphaned_autopilot_runs().unwrap_or_default();
-            let _ = db.close_orphaned_standups();
-            let _ = db.close_orphaned_reviews();
-            crewforge_core::keep_awake::set_enabled(db.keep_awake_setting());
-            let st = state::AppState::new(db.clone(), &data_dir);
-            let sched = st.sched.clone();
-            let handle = app.handle().clone();
-            let poll_db = db.clone();
-            std::thread::spawn(move || {
-                let mut last = poll_db.max_event_id().unwrap_or(0);
-                let mut tick = 0u32;
-                loop {
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    if let Ok(events) = poll_db.events_after(last, 500) {
-                        for e in events {
-                            last = e.id;
-                            // 新的额度读数：让排队的任务立刻重新评估
-                            if e.kind == "rate_limit" {
-                                sched.nudge();
-                            }
-                            let _ = handle.emit("crewforge://event", &e);
-                        }
-                    }
-                    // 调度状态变化（含额度窗口到期自动恢复）时发布事件；每 3 秒检查一次
-                    tick += 1;
-                    if tick % 10 == 0 {
-                        sched.publish_if_changed();
-                    }
-                }
-            });
-            app.manage(st);
-            // 上次被中断的自主推进批次：按项目设置接着推进（默认开启）
-            tauri::async_runtime::spawn(commands::resume_interrupted_autopilots(app.handle().clone(), interrupted));
-            // 对齐会定时：启动一分钟后开始，每 10 分钟检查一次哪些项目到点
-            let tick_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                loop {
-                    commands::align_tick(&tick_handle).await;
-                    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-                }
-            });
-            // 卡住检测：每分钟一次，后端自己查，窗口开不开都一样
-            let stuck_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
-                loop {
-                    commands::stuck_tick(&stuck_handle).await;
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                }
-            });
-            // 定时任务：每分钟看一次有没有到点的，到点就在计划里建条目
-            let sched_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(45)).await;
-                loop {
-                    commands::schedule_tick(&sched_handle).await;
-                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
-                }
-            });
-            // 没在自主推进的项目：每 5 分钟给未排期的条目排一次期
-            let backlog_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(120)).await;
-                loop {
-                    commands::backlog_tick(&backlog_handle).await;
-                    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-                }
-            });
+            // 界面已换成新版（studio.rs）。旧版的事件推送、对齐会、卡住检测、定时任务、排期和
+            // 自主推进恢复都不再启动：没有界面时它们不应继续调用模型、也不改旧数据。旧代码在重写完成后删除。
+            app.manage(state::AppState::new(db, &data_dir));
+            app.manage(studio::Studio::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            studio::studio_overview,
+            studio::studio_create_company,
+            studio::studio_standards,
+            studio::studio_set_standards,
+            studio::studio_create_project,
+            studio::studio_requirements,
+            studio::studio_requirement,
+            studio::studio_create_requirement,
+            studio::studio_advance,
+            studio::studio_approve,
+            studio::studio_revise,
+            studio::studio_respond_approval,
             commands::list_action_items,
             commands::list_project_actions,
             commands::set_action_status,

@@ -1,0 +1,318 @@
+// 新版界面：公司与项目、需求列表、Spec 页（设计 → 复核 → 用例 → 批准 → 任务）。
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import { Field, Md, Modal, formatApprovalInput } from "../common";
+import { api } from "./api";
+import type { Approval, Company, Detail, Doc, Overview, Project, Summary } from "./types";
+
+const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施"];
+const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪" };
+type Tab = "需求" | "设计" | "复核意见" | "用例" | "任务" | "动态";
+const TABS: Tab[] = ["需求", "设计", "复核意见", "用例", "任务", "动态"];
+
+type Dialog =
+  | { kind: "company" }
+  | { kind: "project"; company: Company }
+  | { kind: "standards"; company: Company }
+  | { kind: "requirement"; project: Project };
+
+const remembered = () => {
+  try { return localStorage.getItem("studio.project") ?? ""; } catch { return ""; }
+};
+
+export default function Studio() {
+  const [overview, setOverview] = useState<Overview>({ companies: [], projects: [], approvals: [], running: [] });
+  const [projectId, setProjectId] = useState(remembered);
+  const [requirements, setRequirements] = useState<Summary[]>([]);
+  const [requirementId, setRequirementId] = useState("");
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [error, setError] = useState("");
+  const selection = useRef({ projectId, requirementId });
+  selection.current = { projectId, requirementId };
+
+  const fail = (e: unknown) => setError(String(e));
+
+  const reload = useCallback(async () => {
+    const { projectId, requirementId } = selection.current;
+    try {
+      const next = await api.overview();
+      setOverview(next);
+      if (!next.projects.some((p) => p.id === projectId)) {
+        setRequirements([]); setDetail(null);
+        return;
+      }
+      const list = await api.requirements(projectId);
+      const id = list.some((r) => r.id === requirementId) ? requirementId : list[list.length - 1]?.id ?? "";
+      const found = id ? await api.requirement(projectId, id) : null;
+      // 读取期间换了项目或需求就丢掉这次结果
+      if (selection.current.projectId !== projectId || selection.current.requirementId !== requirementId) return;
+      setRequirements(list);
+      setRequirementId(id);
+      setDetail(found);
+    } catch (e) {
+      fail(e);
+    }
+  }, []);
+
+  useEffect(() => { void reload(); }, [projectId, requirementId, reload]);
+
+  useEffect(() => {
+    // 执行时事件很密，合并成最多每 300ms 读一次
+    let timer: number | undefined;
+    const off = api.onChanged(() => {
+      timer ??= window.setTimeout(() => { timer = undefined; void reload(); }, 300);
+    });
+    return () => { window.clearTimeout(timer); void off.then((f) => f()); };
+  }, [reload]);
+
+  const openProject = (id: string) => {
+    try { localStorage.setItem("studio.project", id); } catch { /* 记不住就算了 */ }
+    setDetail(null); setRequirements([]); setRequirementId(""); setProjectId(id); setError("");
+  };
+
+  const act = async (run: () => Promise<unknown>) => {
+    setError("");
+    try { await run(); await reload(); } catch (e) { fail(e); }
+  };
+
+  const project = overview.projects.find((p) => p.id === projectId);
+  const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand"><img src="/logo.png" alt="" /><div><b>Crewforge</b><span>spec 与角色</span></div></div>
+        {overview.approvals.length > 0 && <div className="top-right"><span className="badge">等你审批 {overview.approvals.length}</span></div>}
+      </header>
+      {error && <div className="banner"><span style={{ whiteSpace: "pre-wrap" }}>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
+      <div className="shell">
+        <aside className="projbar">
+          <div className="projbar-head"><span>公司 · {overview.companies.length}</span></div>
+          <div className="projbar-list">
+            {overview.companies.map((c) => (
+              <div className="company-group" key={c.id}>
+                <div className="studio-company">
+                  <b className="scope-name" title={c.name}>{c.name}</b>
+                  <button className="link" onClick={() => setDialog({ kind: "standards", company: c })}>规范</button>
+                  <button className="link" onClick={() => setDialog({ kind: "project", company: c })}>＋项目</button>
+                </div>
+                {overview.projects.filter((p) => p.company_id === c.id).map((p) => (
+                  <button key={p.id} className={`scope company-project ${p.id === projectId ? "on" : ""}`} onClick={() => openProject(p.id)} title={p.path}>
+                    <span className="scope-name">{p.name}</span>
+                    {overview.running.some(([id]) => id === p.id) && <i className="pip" title="执行中" />}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+          <button className="scope" onClick={() => setDialog({ kind: "company" })}>＋ 创建公司</button>
+        </aside>
+        <main className="shell-main">
+          {overview.approvals.length > 0 && (
+            <div className="approvals">
+              {overview.approvals.map((a) => (
+                <ApprovalCard key={a.id} approval={a} project={nameOf(a.project_id)} onDecide={(allow) => act(() => api.respondApproval(a.id, allow))} />
+              ))}
+            </div>
+          )}
+          {!project ? (
+            <div className="placeholder">
+              <img src="/logo.png" alt="" />
+              <h2>{overview.companies.length === 0 ? "先创建一家公司" : "选一个项目"}</h2>
+              <div className="hint">新版从空白开始：项目内容放在仓库的 Markdown 里。旧版的数据原样保留，这里看不到。</div>
+            </div>
+          ) : (
+            <div className="page">
+              <div className="page-head">
+                <div><h2>{project.name}</h2><div className="hint path-line">{project.path}</div></div>
+                <button className="btn primary" onClick={() => setDialog({ kind: "requirement", project })}>新需求</button>
+              </div>
+              <div className="studio-spec">
+                <div className="studio-list">
+                  {requirements.length === 0 && <div className="hint">还没有需求。用一句话提一个。</div>}
+                  {requirements.map((r) => (
+                    <button key={r.id} className={`studio-item ${r.id === requirementId ? "on" : ""}`} onClick={() => { setDetail(null); setRequirementId(r.id); }}>
+                      <b>{r.id} {r.name}</b>
+                      <span className="hint">{r.level} · {STEP_LABEL[r.status] ?? r.status}{overview.running.some(([p, q]) => p === project.id && q === r.id) ? " · 执行中" : ""}</span>
+                    </button>
+                  ))}
+                </div>
+                {detail && (
+                  <Spec
+                    key={`${project.id}/${detail.view.summary.id}`}
+                    detail={detail}
+                    onAdvance={() => act(() => api.advance(project.id, detail.view.summary.id))}
+                    onApprove={() => act(() => api.approve(project.id, detail.view.summary.id))}
+                    onRevise={(role, comment) => act(() => api.revise(project.id, detail.view.summary.id, role, comment))}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+      {dialog && (
+        <Dialogs
+          dialog={dialog}
+          onClose={() => setDialog(null)}
+          onProject={(id) => { setDialog(null); openProject(id); void reload(); }}
+          onRequirement={(id) => { setDialog(null); setDetail(null); setRequirementId(id); }}
+          onDone={() => { setDialog(null); void reload(); }}
+        />
+      )}
+    </div>
+  );
+}
+
+function ApprovalCard({ approval, project, onDecide }: { approval: Approval; project: string; onDecide: (allow: boolean) => void }) {
+  return (
+    <div className="apv">
+      <b>{approval.role}请求执行 {approval.tool}</b>
+      <div className="hint">{project} · 需求 {approval.requirement} · {approval.reason}</div>
+      <pre>{formatApprovalInput(approval.tool, approval.input)}</pre>
+      <div className="btns">
+        <button className="btn primary" onClick={() => onDecide(true)}>允许</button>
+        <button className="btn danger" onClick={() => onDecide(false)}>拒绝</button>
+      </div>
+    </div>
+  );
+}
+
+function Spec({ detail, onAdvance, onApprove, onRevise }: {
+  detail: Detail;
+  onAdvance: () => void;
+  onApprove: () => void;
+  onRevise: (role: string, comment: string) => Promise<void> | void;
+}) {
+  const { view, running, activity } = detail;
+  const status = view.summary.status;
+  const step = STEPS.indexOf(status);
+  const [tab, setTab] = useState<Tab>("需求");
+  const [role, setRole] = useState("架构师");
+  const [comment, setComment] = useState("");
+  const beforeApproval = step >= 0 && step <= STEPS.indexOf("待批准");
+
+  const docs = (list: Doc[], empty: string): ReactNode =>
+    list.length === 0 ? <div className="hint">{empty}</div> : list.map((d) => (
+      <section key={d.path} className="studio-doc">
+        <div className="hint">{d.path}</div>
+        <div className="md"><Md text={d.content} /></div>
+      </section>
+    ));
+
+  return (
+    <div className="studio-detail">
+      <div className="studio-steps">
+        {STEPS.map((s, i) => (
+          <span key={s} className={`studio-step ${i < step || status === "待实施" ? "done" : i === step ? "now" : ""}`}>{STEP_LABEL[s]}</span>
+        ))}
+      </div>
+      {view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
+      <div className="studio-actions">
+        {running ? <span className="status run">执行中…{activity.length > 0 && ` ${activity[activity.length - 1].slice(0, 80)}`}</span>
+          : status === "待批准" ? <>
+            <button className="btn primary" onClick={onApprove}>批准设计和用例</button>
+            <span className="hint">批准后设计和用例合进主分支，然后拆任务。先看一下“复核意见”。</span>
+          </>
+          : status === "待实施" ? <span className="hint">任务清单已合进主分支。实现和测试是下一步功能，这里还不能执行。</span>
+          : <><button className="btn primary" onClick={onAdvance}>继续</button><span className="hint">从当前这一步接着执行</span></>}
+        <span className="hint" style={{ marginLeft: "auto" }}>分支 {view.branch}</span>
+      </div>
+      <div className="tabbar">
+        {TABS.map((t) => <button key={t} className={`tab ${t === tab ? "on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
+      </div>
+      <div className="studio-body">
+        {tab === "需求" && docs([view.requirement], "")}
+        {tab === "设计" && docs(view.designs, "还没有技术设计。")}
+        {tab === "复核意见" && (view.review ? <div className="md"><Md text={view.review} /></div> : <div className="hint">开发还没复核。</div>)}
+        {tab === "用例" && docs(view.cases, "还没有用例。")}
+        {tab === "任务" && (view.tasks.length === 0 ? <div className="hint">批准之后由架构师拆任务。</div> : view.tasks.map((t) => (
+          <div key={t.id} className="studio-task">
+            <span className="badge">{t.state}</span> <b>{t.id}</b> {t.title}
+            <div className="hint">{t.cases.length > 0 && `用例 ${t.cases.join("、")}`}{t.depends.length > 0 && ` · 依赖 ${t.depends.join("、")}`}</div>
+          </div>
+        )))}
+        {tab === "动态" && (activity.length === 0 ? <div className="hint">本次打开应用后还没有执行记录。</div> : activity.map((line, i) => <div key={i} className="mono studio-line">{line}</div>))}
+      </div>
+      {beforeApproval && !running && (
+        <div className="studio-revise">
+          <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="让谁修改">
+            <option>架构师</option>
+            <option>测试</option>
+          </select>
+          <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder="写下要改什么：设计找架构师，用例找测试" />
+          <button className="btn" disabled={!comment.trim()} onClick={async () => { await onRevise(role, comment); setComment(""); }}>让它修改</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Dialogs({ dialog, onClose, onProject, onRequirement, onDone }: {
+  dialog: Dialog;
+  onClose: () => void;
+  onProject: (id: string) => void;
+  onRequirement: (id: string) => void;
+  onDone: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [text, setText] = useState("");
+  const [parent, setParent] = useState("");
+  const [folder, setFolder] = useState("");
+  const [level, setLevel] = useState("M");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (dialog.kind === "standards") api.standards(dialog.company.id).then(setText, (e) => setError(String(e)));
+  }, [dialog]);
+
+  const submit = async () => {
+    setBusy(true); setError("");
+    try {
+      if (dialog.kind === "company") { await api.createCompany(name, text); onDone(); }
+      else if (dialog.kind === "standards") { await api.setStandards(dialog.company.id, text); onDone(); }
+      else if (dialog.kind === "project") {
+        const path = `${parent.replace(/\/$/, "")}/${folder.trim()}`;
+        onProject((await api.createProject(dialog.company.id, name, text, path)).id);
+      } else onRequirement((await api.createRequirement(dialog.project.id, name, level, text)).id);
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  };
+
+  const title = { company: "创建公司", project: "新项目", standards: "公司工程规范", requirement: "新需求" }[dialog.kind];
+  const ready = dialog.kind === "standards" || (name.trim() !== "" && (dialog.kind !== "project" || (parent !== "" && folder.trim() !== "")) && (dialog.kind !== "requirement" || text.trim() !== ""));
+
+  return (
+    <Modal title={title} onClose={onClose} width={520}>
+      <div className="form">
+        {dialog.kind !== "standards" && <Field label="名称"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>}
+        {dialog.kind === "company" && <Field label="说明"><input value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+        {dialog.kind === "standards" && <Field label="工程规范" hint="最多 100 行、5000 字。只影响之后新建的项目。"><textarea rows={14} style={{ maxHeight: 360 }} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+        {dialog.kind === "project" && <>
+          <Field label="目标"><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="这个项目给谁用、解决什么问题" /></Field>
+          <Field label="放在哪个文件夹下">
+            <div className="row">
+              <input value={parent} onChange={(e) => setParent(e.target.value)} placeholder="/Users/…/workspace" />
+              <button type="button" className="btn" onClick={async () => { const dir = await open({ directory: true }); if (typeof dir === "string") setParent(dir); }}>选择</button>
+            </div>
+          </Field>
+          <Field label="项目文件夹名" hint="新建一个空文件夹；已有代码的项目暂时不支持导入。"><input value={folder} onChange={(e) => setFolder(e.target.value)} /></Field>
+        </>}
+        {dialog.kind === "requirement" && <>
+          <Field label="一句话需求"><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="例如：支付后 7 天内可以全额退款" /></Field>
+          <Field label="级别" hint="小改动（S 级）以后走对话模式，还没实现。"><select value={level} onChange={(e) => setLevel(e.target.value)}><option>M</option><option>L</option><option>高风险</option></select></Field>
+          <div className="hint">提交后会自动执行：架构师写设计 → 开发复核 → 测试写用例，然后停下等你批准。会消耗模型额度。</div>
+        </>}
+        {error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
+        <div className="form-btns">
+          <button className="btn" onClick={onClose}>取消</button>
+          <button className="btn primary" disabled={!ready || busy} onClick={submit}>{dialog.kind === "requirement" ? "提交并开始" : "确定"}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
