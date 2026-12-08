@@ -9,6 +9,7 @@ ui/ (React + TS)  ──invoke──▶  src-tauri (Tauri 2 外壳)  ──▶  
                               后台定时器                        └── 员工 CLI 子进程（claude / copilot）
 crates/store: 新版文件存储（design-spec-vibe.md 第 1 步），应用尚未使用
 crates/engine: 执行部件（provider/、policy.rs、proc_registry.rs、workspace.rs），core 按原路径转出
+crates/studio: 角色与会话（design-spec-vibe.md 第 2 步），用 store 和 engine；入口是 crewforge v2
 crates/cli: crewforge 命令行 + `mcp-serve`（员工用的团队协作工具 MCP 服务器）
 ```
 

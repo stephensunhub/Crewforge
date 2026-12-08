@@ -25,7 +25,7 @@ npm run tauri dev                                    # 开发运行（beforeDevC
 
 ## 架构
 
-五个 crate + 前端（其中 `crates/store` 是按 `docs/design-spec-vibe.md` 重写的文件存储，不依赖 SQLite 和 core，现有应用还没用它）、`crates/engine`（CLI 进程与协议、审批策略、进程登记、git 工作区，不依赖数据库；`core` 按原模块路径转出，它的测试要用 `-p crewforge-engine` 跑）。其余三个：`crates/core`（全部业务逻辑，SQLite 用 rusqlite bundled）、`crates/cli`（`crewforge` 命令行，同时提供员工用的 `mcp-serve` 子命令）、`src-tauri`（Tauri 命令薄封装 + 后台定时器）、`ui/`（React，`api.ts` 是 `invoke` 封装，`types.ts` 是后端结构的镜像）。加一个功能通常要同时改四处：core 的函数、`src-tauri/src/commands.rs` 的命令、`lib.rs` 里的 `generate_handler!` 注册、`ui/src/api.ts` 与 `types.ts`。
+六个 crate + 前端（其中 `crates/store` 是按 `docs/design-spec-vibe.md` 重写的文件存储，不依赖 SQLite 和 core，现有应用还没用它）、`crates/engine`（CLI 进程与协议、审批策略、进程登记、git 工作区，不依赖数据库；`core` 按原模块路径转出，它的测试要用 `-p crewforge-engine` 跑）、`crates/studio`（新版的角色与会话，只依赖 store 和 engine，入口是 `crewforge v2`）。其余三个：`crates/core`（全部业务逻辑，SQLite 用 rusqlite bundled）、`crates/cli`（`crewforge` 命令行，同时提供员工用的 `mcp-serve` 子命令）、`src-tauri`（Tauri 命令薄封装 + 后台定时器）、`ui/`（React，`api.ts` 是 `invoke` 封装，`types.ts` 是后端结构的镜像）。加一个功能通常要同时改四处：core 的函数、`src-tauri/src/commands.rs` 的命令、`lib.rs` 里的 `generate_handler!` 注册、`ui/src/api.ts` 与 `types.ts`。
 
 **事件表是主干。** 几乎所有动作都 `append_event`（`events` 表，同时写 `events.jsonl`）。`src-tauri/src/lib.rs` 里一个线程每 300ms 读新事件推给界面。工作日志、"正在做什么"、人工介入中心、卡住检测、计划页的等待原因都是从事件**读取时汇总**出来的，不是各自存表。系统发起的调用（裁决、整理、会议）事件里 `project_id` 为空、只有 `attr_project`（成本归属），任务开始事件里的 `origin`（空=人 / `autopilot` / `system`）决定群聊里显示"你 →"还是"自主推进 →"。
 

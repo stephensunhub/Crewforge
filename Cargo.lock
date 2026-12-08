@@ -421,6 +421,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "crewforge-core",
+ "crewforge-store",
+ "crewforge-studio",
  "serde_json",
  "tempfile",
  "tokio",

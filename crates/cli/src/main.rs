@@ -14,8 +14,11 @@
 //!   crewforge merge <任务ID> [--ack]      合并任务（squash）；评审里还有未处理的“合并前”行动项时默认拦下，--ack 表示明知如此仍然合并
 //!   crewforge abandon <任务ID>            放弃任务（保留分支）
 //!   crewforge events [条数]
+//!   crewforge v2 …                      新版：公司、项目、需求、按角色执行（见 v2.rs）
 //!
 //! 数据目录：环境变量 CREWFORGE_HOME，默认为系统数据目录下的 Crewforge。
+
+mod v2;
 
 use anyhow::{Result, bail};
 use crewforge_core::db::Db;
@@ -76,6 +79,10 @@ async fn main() -> Result<()> {
     // MCP 服务器模式：由 Claude Code 启动，stdout 只能输出协议消息，所以要在任何其他初始化之前处理
     if args.first().map(String::as_str) == Some("mcp-serve") {
         return crewforge_core::mcp::run_from_args(&args[1..]);
+    }
+    // 新版命令不碰旧版数据库
+    if args.first().map(String::as_str) == Some("v2") {
+        return v2::main(&args[1..]).await;
     }
     let data_dir = crewforge_core::db::default_data_dir();
     let db = Arc::new(Db::open(&data_dir)?);
