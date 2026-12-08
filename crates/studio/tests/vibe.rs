@@ -135,6 +135,18 @@ async fn small_change_is_checked_and_merged_and_the_chat_continues() {
 }
 
 #[tokio::test]
+async fn merged_waivers_are_not_listed_again() {
+    let mut f = fixture(true);
+    f.fake(CHANGE, "文档无需更新（代码）：测试夹具里的第一条");
+    f.send("加一个函数").await.unwrap();
+    assert_eq!(f.view().waivers.len(), 1, "刚合并的这次仍然列出");
+
+    f.fake("echo '# 说明' >> src/a.py", "改好了");
+    f.send("加个注释").await.unwrap();
+    assert!(f.view().waivers.is_empty(), "{:?}", f.view().waivers);
+}
+
+#[tokio::test]
 async fn unhandled_docs_block_the_merge() {
     let mut f = fixture(true);
     f.fake(UNMAPPED, "完成");

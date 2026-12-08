@@ -83,6 +83,25 @@ fn protected_patterns(project: &Project) -> Result<Vec<String>> {
     Ok(strings(&all["protected"]))
 }
 
+/// 要给人看的豁免：还没合并的，加上最近一次合并带进去的；再提新要求时已合并的不再列。
+fn pending_waivers(app: &AppData, project: &Project, chat: &str) -> Result<Vec<String>> {
+    let mut waivers = Vec::new();
+    let mut merged = false;
+    for e in app.events()?.events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())) {
+        let ours = e.data["chat"] == chat || e.data["requirement"] == chat;
+        match e.kind.as_str() {
+            "vibe_merged" if ours => merged = true,
+            "vibe_message" if ours && merged && e.data["from"] == "人" => {
+                waivers.clear();
+                merged = false;
+            }
+            "waiver" if ours => waivers.extend(e.data["text"].as_str().map(str::to_string)),
+            _ => {}
+        }
+    }
+    Ok(waivers)
+}
+
 pub fn view(app: &AppData, project: &Project) -> Result<View> {
     let events = events_of(app, project)?;
     let id = current(&events).unwrap_or_default();
@@ -92,13 +111,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
         .filter(|e| e.kind == "vibe_message" && e.data["chat"] == id.as_str())
         .map(|e| Message { from: e.data["from"].as_str().unwrap_or_default().into(), text: e.data["text"].as_str().unwrap_or_default().into() })
         .collect();
-    let waivers = app
-        .events()?
-        .events
-        .into_iter()
-        .filter(|e| e.kind == "waiver" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id.as_str())
-        .filter_map(|e| e.data["text"].as_str().map(str::to_string))
-        .collect();
+    let waivers = pending_waivers(app, project, &id)?;
     Ok(View {
         status: if id.is_empty() { String::new() } else { status_of(&events, &id) },
         reason: state.and_then(|s| s["reason"].as_str()).unwrap_or_default().into(),
@@ -288,6 +301,7 @@ async fn merge(app: &mut AppData, project: &Project, work: &Work<'_>, chat: &str
         .take(50)
         .collect();
     flow::merge(project, &work.branch, &format!("对话修改：{title}")).await?;
+    app.append_event("vibe_merged", Some(&project.id), json!({"chat": chat, "files": files}))?;
     say(app, project, chat, "系统", &format!("检查通过，已合进主分支：{}", files.join("、")))?;
     set_state(app, project, chat, OPEN, "", json!({}))
 }
