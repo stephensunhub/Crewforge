@@ -1,4 +1,4 @@
-//! 第 1 步的完成标准：不用数据库建公司和项目；新项目的检查能运行；改代码不改文档会失败。
+//! 第 1 步的完成标准：不用数据库建公司和项目；新项目的检查能运行；改代码不改文档会失败（合并前）。
 //! 用真实的 git 和 python3。
 
 use crewforge_store::app::AppData;
@@ -85,6 +85,8 @@ fn company_and_project_live_in_plain_files() {
         assert!(f.project.join(path).is_file(), "缺少 {path}");
     }
     assert!(f.project.join(".claude/rules/公司规范.md").is_file(), "软链应指向 rules/");
+    let entry = std::fs::read_to_string(f.project.join("AGENTS.md")).unwrap();
+    assert!(entry.contains("(rules/公司规范.md)"), "{entry}");
     assert!(!f.project.join("docs/需求").exists(), "没有内容的目录不创建");
     assert_eq!(ok(&f.project, "git", &["status", "--porcelain"]), "");
     assert_eq!(ok(&f.project, "git", &["config", "core.hooksPath"]).trim(), ".githooks");
@@ -94,6 +96,8 @@ fn company_and_project_live_in_plain_files() {
 fn bad_input_is_refused() {
     let f = new_project("");
     assert!(!f.project.join("rules").exists());
+    let entry = std::fs::read_to_string(f.project.join("AGENTS.md")).unwrap();
+    assert!(!entry.contains("公司规范") && !entry.contains("{{"), "{entry}");
     let mut app = AppData::open(&f.data).unwrap();
     let company = app.companies().unwrap().remove(0);
     assert!(app.create_company("示例公司", "").is_err());
@@ -158,17 +162,55 @@ fn changing_mapped_code_without_docs_fails_alignment() {
     ok(root, "git", &["add", "-A"]);
     ok(root, "git", &["commit", "-q", "-m", "加支付"]);
 
+    ok(root, "git", &["switch", "-q", "-c", "work"]);
+
     write(root, "src/pay.py", "LIMIT_DAYS = 30\n");
-    let align = ["agent-playbook/scripts/check_knowledge.py", "--changed", "HEAD"];
+    let align = ["agent-playbook/scripts/check_knowledge.py", "--changed", "main"];
     fails(root, "python3", &align, "对应文档未改");
-    // commit-msg hook 同样拦住
+    // 提交不拦对齐，合并前的 verify 拦
     ok(root, "git", &["add", "-A"]);
-    fails(root, "git", &["commit", "-q", "-m", "改期限"], "对应文档未改");
+    ok(root, "git", &["commit", "-q", "-m", "改期限"]);
+    fails(root, "python3", &align, "对应文档未改");
 
     write(root, "docs/技术设计/支付.md", "# 支付\n\n超过 30 天不可退款。\n");
     ok(root, "python3", &align);
+}
+
+/// spec 流程：设计先提交，实现后提交，不需要豁免。
+#[test]
+fn design_committed_before_code_needs_no_waiver() {
+    let f = new_project("");
+    let root = &f.project;
+    let map = std::fs::read_to_string(root.join("knowledge-map.json")).unwrap().replacen(
+        "\"map\": [",
+        "\"map\": [\n    { \"name\": \"支付\", \"code\": [\"src/*\"], \"docs\": [\"docs/技术设计/支付.md\"] },",
+        1,
+    );
+    write(root, "knowledge-map.json", &map);
+    let gates = std::fs::read_to_string(root.join("quality-gates.json")).unwrap().replace(
+        r#""unit": { "status": "待定", "due": "第一段业务逻辑完成时" }"#,
+        r#""unit": { "status": "不适用", "reason": "本测试只看对齐检查" }"#,
+    );
+    write(root, "quality-gates.json", &gates);
+    ok(root, "git", &["commit", "-q", "-a", "-m", "登记对应关系"]);
+    ok(root, "git", &["switch", "-q", "-c", "work"]);
+    write(root, "docs/技术设计/支付.md", "# 支付\n\n超过 7 天不可退款。\n");
     ok(root, "git", &["add", "-A"]);
-    ok(root, "git", &["commit", "-q", "-m", "改期限"]);
+    ok(root, "git", &["commit", "-q", "-m", "设计"]);
+    write(root, "src/pay.py", "LIMIT_DAYS = 7\n");
+    ok(root, "git", &["add", "-A"]);
+    ok(root, "git", &["commit", "-q", "-m", "实现"]);
+    ok(root, "scripts/verify", &["main"]);
+}
+
+/// hook 仍然跑规则守卫。
+#[test]
+fn commit_hook_still_blocks_skipped_tests() {
+    let f = new_project("");
+    let root = &f.project;
+    write(root, "tests/test_pay.py", "import unittest\n\n@unittest.skip(\"x\")\ndef test_pay():\n    pass\n");
+    ok(root, "git", &["add", "-A"]);
+    fails(root, "git", &["commit", "-q", "-m", "加测试"], "新增了跳过");
 }
 
 /// Rust 写出的文件要能过项目里的链接检查。
