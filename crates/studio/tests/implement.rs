@@ -6,7 +6,7 @@ use crewforge_store::repo::{NewRequirement, NewTask, Repo, TaskState};
 use crewforge_studio::flow::{self, Observer};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
-use crewforge_studio::{auto, docs, implement, maps, prepare};
+use crewforge_studio::{auto, docs, implement, maps};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -104,7 +104,7 @@ impl Fixture {
         let t = self.tmp.path().display();
         let script = format!(
             "#!/bin/sh\nT='{t}'\nread -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
-             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *我确认*) mkdir -p docs/技术设计; echo '# 技术地图' > docs/技术地图.md; if [ -f \"$T/bad-overall\" ]; then echo '# 总体设计' > docs/技术设计/总体设计.md; else cp \"$T/overall.md\" docs/技术设计/总体设计.md; fi ;; *地图*) if [ -f \"$T/maps.sh\" ]; then . \"$T/maps.sh\"; fi ;; esac ;;\nesac\n\
+             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *地图*) if [ -f \"$T/maps.sh\" ]; then . \"$T/maps.sh\"; fi ;; esac ;;\nesac\n\
              echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{reply}\",\"usage\":{{}}}}'\n"
         );
         let path = self.tmp.path().join("fake");
@@ -239,66 +239,25 @@ async fn missing_test_setup_is_done_first_and_reviewed() {
     assert!(f.main_has("tests/test_smoke.py") && f.main_has("src/a.py"));
 }
 
-#[tokio::test]
-async fn discussion_changes_nothing_until_confirmed() {
-    let mut f = fixture("M", true).await;
-    std::fs::write(f.tmp.path().join("overall.md"), OVERALL_DOC).unwrap();
-    f.fake("true", "true", "建议用 Python");
-    assert!(!prepare::state(&f.app, &f.project).unwrap().documented);
-    assert!(prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.is_err(), "还没讨论过");
-    prepare::discuss(&mut f.app, &f.project, "做个命令行小工具", &Deny, &Quiet).await.unwrap();
-    prepare::discuss(&mut f.app, &f.project, "不要第三方依赖", &Deny, &Quiet).await.unwrap();
-    let state = prepare::state(&f.app, &f.project).unwrap();
-    let from: Vec<&str> = state.messages.iter().map(|m| m.from.as_str()).collect();
-    assert_eq!(from, ["人", "架构师", "人", "架构师"]);
-    assert!(!state.documented);
-    // 执行记录里人说的话和架构师的回复按时间排在一起
-    let log = crewforge_studio::transcript::read(f.app.root(), &f.project.id, "prepare", 400).unwrap();
-    let said: Vec<&str> = log.iter().filter(|e| e.kind == "human").filter_map(|e| e.data["text"].as_str()).collect();
-    assert_eq!(said, ["做个命令行小工具", "不要第三方依赖"]);
-    assert!(log.iter().position(|e| e.kind == "human").unwrap() < log.iter().position(|e| e.kind == "run_start").unwrap());
-    prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.unwrap();
-    assert!(prepare::state(&f.app, &f.project).unwrap().documented);
-    assert!(f.main_has("docs/技术地图.md"));
-    let log = crewforge_studio::transcript::read(f.app.root(), &f.project.id, "prepare", 400).unwrap();
-    assert_eq!(log.iter().filter(|e| e.kind == "human").last().and_then(|e| e.data["text"].as_str()), Some("确认，写进文档"));
-}
-
 const OVERALL_DOC: &str = "# 总体设计\n\n## 目标与约束\n\n命令行小工具。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n";
 
 #[tokio::test]
-async fn a_new_project_needs_an_overall_design_before_requirements() {
+async fn finishing_an_initial_requirement_creates_a_valid_overall_design() {
     let mut f = fixture("M", true).await;
-    std::fs::write(f.tmp.path().join("overall.md"), OVERALL_DOC).unwrap();
-    f.fake("true", "true", "建议用 Python");
-    // 什么都没有的新项目：不能提需求
-    assert!(!prepare::state(&f.app, &f.project).unwrap().overall);
-    assert!(prepare::ensure_ready(&f.project).is_err());
-
-    // 架构师写出的总体设计格式不对：不合并，说明缺什么
-    std::fs::write(f.tmp.path().join("bad-overall"), "").unwrap();
-    prepare::discuss(&mut f.app, &f.project, "做个命令行小工具", &Deny, &Quiet).await.unwrap();
-    let refused = prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.unwrap_err().to_string();
-    assert!(refused.contains("没有合并") && refused.contains("技术栈") && refused.contains("总体架构"), "{refused}");
-    assert!(!f.main_has("docs/技术设计/总体设计.md") && !f.main_has("docs/技术地图.md"), "格式不对时什么都没合进主分支");
-    assert!(prepare::ensure_ready(&f.project).is_err());
-
-    // 补充意见后写对了：合并，门禁放行
-    std::fs::remove_file(f.tmp.path().join("bad-overall")).unwrap();
-    prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.unwrap();
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    write(f.tmp.path(), "overall.md", OVERALL_DOC);
+    // 第一次写的总体设计缺小节，系统退回；改对后并入主分支
+    write(f.tmp.path(), "maps.sh", &format!("{MAPS}mkdir -p docs/技术设计\nif [ -e \"$T/again\" ]; then cp \"$T/overall.md\" docs/技术设计/总体设计.md; else touch \"$T/again\"; echo '# 总体设计' > docs/技术设计/总体设计.md; fi\n"));
+    assert!(!f.main_has("docs/技术设计/总体设计.md"));
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+    assert_eq!(f.runs("architect"), 2, "格式不对被退回一次");
     assert!(f.main_has("docs/技术设计/总体设计.md"));
-    let state = prepare::state(&f.app, &f.project).unwrap();
-    assert!(state.overall && state.documented);
-    prepare::ensure_ready(&f.project).unwrap();
-}
-
-#[tokio::test]
-async fn an_old_project_with_a_tech_map_is_not_blocked() {
-    let f = fixture("M", true).await;
-    std::fs::create_dir_all(f.project.path.join("docs")).unwrap();
-    std::fs::write(f.project.path.join("docs/技术地图.md"), "# 技术地图\n").unwrap();
-    prepare::ensure_ready(&f.project).unwrap();
-    assert!(!prepare::state(&f.app, &f.project).unwrap().overall, "老项目没有总体设计，界面仍提示可以补写");
+    let merged = std::fs::read_to_string(f.project.path.join("docs/技术设计/总体设计.md")).unwrap();
+    assert!(crewforge_store::maps::overall_problems(&merged).is_empty(), "{merged}");
+    // 文档页把它单独成组
+    let docs = docs::view(&f.app, &f.project).await.unwrap();
+    assert!(docs.files.iter().any(|d| d.path == "docs/技术设计/总体设计.md" && d.group == "总体设计" && d.map.children.iter().any(|c| c.label == "技术栈")));
 }
 
 const MAPS: &str = "mkdir -p docs

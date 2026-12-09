@@ -182,7 +182,7 @@ async fn update_maps<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: 
         "这个需求的任务都做完了。对照实际代码和用例做三件事：\n\
          1. 把需求设计 {design}（没有这个文件就跳过）里实际落地的内容并进 docs/技术设计/ 下的现行设计（按主题分文件，只写系统现在怎么运作，没有就新建）；需求设计本身不改。\n\
          2. 核对并更新 docs/技术地图.md 和 docs/业务地图.md（没有就新建）。\n\
-         3. 如果这个需求改变了总体设计（{overall}）里的技术栈、版本或总体架构，一并更新，格式不变；没变就不动。\n\
+         3. 总体设计（{overall}）：已有就核对，这个需求改变了技术栈、版本或总体架构就更新；还没有、而需求设计里定下了技术栈或总体架构（例如项目初始化）就新建。格式见系统提示；没变就不动。\n\
          只改这些文档和相关链接，不改代码、测试、用例和状态；确实不用改时说明原因。",
         overall = crewforge_store::maps::OVERALL,
     );
@@ -190,7 +190,11 @@ async fn update_maps<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: 
     for _ in 0..2 {
         let out = execute(app, work, work.id, Role::Architect, &instruction, Mode::Normal, "maps", approver, observer).await?;
         ensure_ok(&out, Role::Architect)?;
-        let problems = crewforge_store::maps::problems(&work.worktree);
+        let mut problems = crewforge_store::maps::problems(&work.worktree);
+        // 总体设计写了就要合格；没写不算问题
+        if let Ok(text) = std::fs::read_to_string(work.worktree.join(crewforge_store::maps::OVERALL)) {
+            problems.extend(crewforge_store::maps::overall_problems(&text).into_iter().map(|p| format!("{}：{p}", crewforge_store::maps::OVERALL)));
+        }
         reason = if problems.is_empty() {
             match check_green(work).await {
                 Ok(()) => return Ok(()),
@@ -199,7 +203,7 @@ async fn update_maps<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: 
         } else {
             problems.join("\n")
         };
-        instruction = format!("系统检查没通过，请改地图：\n{reason}");
+        instruction = format!("系统检查没通过，请改文档（地图或总体设计）：\n{reason}");
     }
     bail!("任务都已合并，但地图没更新好，点“继续实施”重试：{reason}")
 }

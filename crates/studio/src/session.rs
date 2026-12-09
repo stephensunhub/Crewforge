@@ -137,12 +137,9 @@ impl Mode {
     }
 }
 
-/// 项目准备阶段的执行对象：不属于任何需求。
-pub const PREPARE: &str = "prepare";
-
 pub struct Request<'a> {
     pub project: &'a Project,
-    /// 需求编号（001）、任务编号（001-2），或 [`PREPARE`]
+    /// 需求编号（001）、任务编号（001-2），或对话编号（v1）
     pub target: &'a str,
     pub role: Role,
     pub instruction: &'a str,
@@ -175,9 +172,9 @@ pub async fn run<A: Approver>(
     let Request { project, target, role, instruction, mode, purpose } = *request;
     let read_only = mode == Mode::ReadOnly;
     let requirement = target.split('-').next().unwrap_or(target);
-    // 对话（v1）和项目准备不对应需求文件
+    // 对话（v1）不对应需求文件
     let chat = is_chat(target);
-    if target != PREPARE && !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
+    if !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
     let mut config = role::load_config(app.root(), role)?;
@@ -190,7 +187,7 @@ pub async fn run<A: Approver>(
     let (worktree, branch) = prepare_worktree(app.root(), &project.path, requirement).await?;
 
     let repo = Repo::open(&worktree)?;
-    let found = if target == PREPARE || chat {
+    let found = if chat {
         None
     } else {
         Some(repo.requirement(requirement).with_context(|| format!("分支 {branch} 里没有需求 {requirement}。需求文件要先提交到项目仓库"))?)
@@ -449,7 +446,6 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
     let manager = WorkspaceManager::new(data_root);
     let worktree = manager.worktree_path(repo, requirement);
     let branch = match requirement {
-        PREPARE => PREPARE.to_string(),
         chat if is_chat(chat) => format!("vibe/{}", &chat[1..]),
         number => format!("req/{number}"),
     };

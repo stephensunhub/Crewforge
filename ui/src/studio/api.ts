@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ResumeTarget, Delta, Entry, FileContent, Found, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary, Proposal } from "./types";
+import type { ResumeTarget, Delta, Entry, FileContent, Found, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -23,9 +23,6 @@ export const api = {
   accept: (projectId: string, requirement: string) => invoke<void>("studio_accept", { projectId, requirement }),
   unblock: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_unblock", { projectId, requirement, role, comment }),
-  preparation: (projectId: string) => invoke<PreparationDetail>("studio_preparation", { projectId }),
-  discuss: (projectId: string, message: string) => invoke<void>("studio_discuss", { projectId, message }),
-  confirm: (projectId: string) => invoke<void>("studio_confirm", { projectId }),
   auto: (projectId: string) => invoke<AutoDetail>("studio_auto", { projectId }),
   setAuto: (projectId: string, enabled: boolean, maxCalls: number) => invoke<void>("studio_set_auto", { projectId, enabled, maxCalls }),
   files: (projectId: string, workspace: string) => invoke<Listing>("studio_files", { projectId, workspace }),

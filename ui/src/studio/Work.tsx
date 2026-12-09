@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
-import type { ChatDetail, Detail, Doc, Entry, Live, MapNode, PreparationDetail, Proposal } from "./types";
+import type { ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
 export const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
 export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成", 待确认拆分: "确认拆分", 已拆分: "已拆分" };
@@ -158,14 +158,14 @@ function Composer({ value, onChange, placeholder, onSubmit, children }: { value:
 /** 需求名放进文件名，去掉不能用的字符。 */
 const nameFrom = (goal: string) => goal.split("\n")[0].replace(/[\\/:*?"<>|#\s]+/g, "").slice(0, 16);
 
-export function NewRequirement({ onCreate, locked, onPrepare }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void; /** 新项目还没有总体设计，先不能提需求 */ locked: boolean; onPrepare: () => void }) {
-  const [goal, setGoal] = useState("");
-  const [name, setName] = useState("");
-  const [level, setLevel] = useState("M");
+export function NewRequirement({ onCreate, draft }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void; /** 预填的内容（项目初始化等） */ draft: { name: string; level: string; goal: string } }) {
+  const [goal, setGoal] = useState(draft.goal);
+  const [name, setName] = useState(draft.name);
+  const [level, setLevel] = useState(draft.level);
   const [busy, setBusy] = useState(false);
   const finalName = name.trim() || nameFrom(goal);
   const submit = async () => {
-    if (locked || !goal.trim() || !finalName || busy) return;
+    if (!goal.trim() || !finalName || busy) return;
     setBusy(true);
     await onCreate(finalName, level, goal);
     setBusy(false);
@@ -177,18 +177,12 @@ export function NewRequirement({ onCreate, locked, onPrepare }: { onCreate: (nam
           <b>新需求</b>
           <div className="hint">说一句要做什么。架构师写设计、开发复核、测试写用例，然后停下等你批准。会消耗模型额度。</div>
           <div className="hint">小改动用上面的 Vibe，不用建需求。</div>
-          {locked && (
-            <div className="note warn">
-              这个项目还没有总体设计（技术栈、版本、总体架构），需求要在它的基础上写。先和架构师定下来。
-              <div className="studio-actions"><button className="btn primary" onClick={onPrepare}>开始项目准备</button></div>
-            </div>
-          )}
         </div>
       </Stream>
       <Composer value={goal} onChange={setGoal} placeholder="例如：支付后 7 天内可以全额退款" onSubmit={submit}>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={nameFrom(goal) || "名称（可不填）"} aria-label="需求名称" />
         <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="级别"><option>M</option><option>L</option><option>高风险</option></select>
-        <button className="btn primary" disabled={locked || !goal.trim() || busy} onClick={submit}>开始</button>
+        <button className="btn primary" disabled={!goal.trim() || busy} onClick={submit}>开始</button>
       </Composer>
     </>
   );
@@ -309,48 +303,6 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   );
 }
 
-/** 项目准备：和架构师讨论技术栈和架构，确认后它写进文档并合进主分支。 */
-export function PrepareChat({ detail, entries, live, onStop, onSend, onConfirm }: {
-  detail: PreparationDetail;
-  entries: Entry[];
-  live: Live;
-  onStop: () => void;
-  onSend: (message: string) => Promise<void> | void;
-  onConfirm: () => void;
-}) {
-  const { running } = detail;
-  const { messages, documented } = detail.state;
-  const [message, setMessage] = useState("");
-  const answered = messages.some((m) => m.from === "架构师");
-  const send = async () => {
-    if (running || !message.trim()) return;
-    await onSend(message);
-    setMessage("");
-  };
-  return (
-    <>
-      <Stream version={`${messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}`}>
-        <div className="chat-intro hint">
-          {documented
-            ? "这个项目已经有技术地图，但还没有总体设计。可以补写：架构师会按现有代码和文档整理，确认后合进主分支，不影响已有需求。"
-            : "先和架构师定下总体设计：用什么语言、什么版本、什么框架，整体由哪些部分组成。确认后它写进总体设计和技术地图并合进主分支；做完这一步才能提需求。"}
-          会消耗模型额度。
-        </div>
-        {/* 旧的讨论没有执行记录时，只显示文字 */}
-        {entries.length === 0
-          ? messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}><Md text={m.text} compact /></Bubble>)
-          : <Transcript entries={entries} live={live} running={running} />}
-        {running && <Running onStop={onStop} />}
-      </Stream>
-      <Composer value={message} onChange={setMessage} onSubmit={send} placeholder={answered ? "回答它的问题，或提出修改" : "说说想做什么、有什么技术偏好"}>
-        <button className="btn" disabled={running || !answered} onClick={onConfirm}>确认，写进文档</button>
-        <span className="spacer" />
-        <button className="btn primary" disabled={running || !message.trim()} onClick={send}>发给架构师</button>
-      </Composer>
-    </>
-  );
-}
-
 export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onClose, onConvert }: {
   detail: ChatDetail;
   entries: Entry[];
@@ -366,17 +318,21 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
   const [name, setName] = useState("");
   const escalated = view.status === "需升级";
 
-  if (!view.ready) {
-    return <Stream version="no-gate"><div className="chat-intro hint">这个项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好。</div></Stream>;
-  }
+  // 还没有单元测试命令时不能用对话改：输入框保留但禁用，原因写在上面
+  const locked = !view.ready;
   const send = async () => {
-    if (running || !message.trim()) return;
+    if (locked || running || !message.trim()) return;
     await onSend(message);
     setMessage("");
   };
   return (
     <>
       <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.status}`}>
+        {locked && (
+          <div className="note warn">
+            这个项目还没有单元测试命令，现在不能用对话改。先建“项目初始化”需求，实施时系统会让开发搭好测试框架，之后就能在这里直接说。
+          </div>
+        )}
         <div className="chat-intro hint">
           一个开发会话直接改代码、测试和文档，检查通过就合进主分支；改了用例或检查配置时停下给你看。会消耗模型额度。
           {view.protected.length === 0 ? " 还没有登记高风险路径（quality-gates.json 的 protected），现在不会按路径拦截。" : ` 高风险路径：${view.protected.join("、")}。`}
@@ -405,10 +361,10 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
         )}
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
-      <Composer value={message} onChange={setMessage} onSubmit={send} placeholder={escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
+      <Composer value={message} onChange={setMessage} onSubmit={send} placeholder={locked ? "还没有单元测试命令，先建项目初始化需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
         {view.id && <button className="link" disabled={running} onClick={onClose}>{view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}</button>}
         <span className="spacer" />
-        <button className="btn primary" disabled={running || escalated || !message.trim()} onClick={send}>发给开发</button>
+        <button className="btn primary" disabled={locked || running || escalated || !message.trim()} onClick={send}>发给开发</button>
       </Composer>
     </>
   );

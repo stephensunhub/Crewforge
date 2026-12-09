@@ -8,9 +8,8 @@ use crewforge_engine::sandbox::{self, BUILTIN_DOMAINS};
 use crewforge_store::app::{AppData, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
-use crewforge_studio::prepare::{self, Preparation};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::{auto, docs, files, implement, session::PREPARE, standards, transcript, vibe};
+use crewforge_studio::{auto, docs, files, implement, standards, transcript, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -151,8 +150,6 @@ enum Action {
     Implement,
     Accept,
     Unblock(Role, String),
-    Discuss(String),
-    Confirm,
     Chat(String),
     ChatAccept,
 }
@@ -210,8 +207,6 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Implement => implement::run(&mut app, &target, &id, &host, &host).await,
             Action::Accept => implement::accept(&mut app, &target, &id, &host, &host).await,
             Action::Unblock(role, comment) => implement::unblock(&mut app, &target, &id, role, &comment, &host, &host).await,
-            Action::Discuss(message) => prepare::discuss(&mut app, &target, &message, &host, &host).await,
-            Action::Confirm => prepare::confirm(&mut app, &target, &host, &host).await,
             Action::Chat(message) => vibe::send(&mut app, &target, &message, &host, &host).await,
             Action::ChatAccept => vibe::accept(&mut app, &target, &host).await,
         };
@@ -481,7 +476,6 @@ pub async fn studio_create_requirement(
     goal: String,
 ) -> Result<Summary> {
     let target = project(&data()?, &project_id)?;
-    prepare::ensure_ready(&target).map_err(text)?;
     let summary = flow::create_requirement(&target, &name, &level, &goal).await.map_err(text)?;
     start(handle, studio.inner().clone(), project_id, summary.id.clone(), Action::Advance)?;
     Ok(summary)
@@ -804,33 +798,6 @@ pub async fn studio_unblock(
     start(handle, studio.inner().clone(), project_id, requirement, Action::Unblock(role, comment))
 }
 
-#[derive(Serialize)]
-pub struct PreparationDetail {
-    state: Preparation,
-    running: bool,
-}
-
-#[tauri::command]
-pub async fn studio_preparation(studio: State<'_, Studio>, project_id: String) -> Result<PreparationDetail> {
-    let app = data()?;
-    let state = prepare::state(&app, &project(&app, &project_id)?).map_err(text)?;
-    let running = studio.0.lock().unwrap().running.contains(&(project_id, PREPARE.to_string()));
-    Ok(PreparationDetail { state, running })
-}
-
-#[tauri::command]
-pub async fn studio_discuss(handle: AppHandle, studio: State<'_, Studio>, project_id: String, message: String) -> Result<()> {
-    if message.trim().is_empty() {
-        return Err("请写下要说的话".into());
-    }
-    start(handle, studio.inner().clone(), project_id, PREPARE.to_string(), Action::Discuss(message))
-}
-
-#[tauri::command]
-pub async fn studio_confirm(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
-    start(handle, studio.inner().clone(), project_id, PREPARE.to_string(), Action::Confirm)
-}
-
 // ---- 对话 ----
 
 #[derive(Serialize)]
@@ -861,7 +828,6 @@ pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, proj
     if message.trim().is_empty() {
         return Err("请写下要改什么".into());
     }
-    prepare::ensure_ready(&project(&data()?, &project_id)?).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(message))
 }
 
@@ -968,8 +934,8 @@ pub async fn studio_reveal(project_id: String, workspace: String, path: String) 
 #[tauri::command]
 pub async fn studio_transcript(project_id: String, thread: String) -> Result<Vec<transcript::Entry>> {
     let app = data()?;
-    // 编号只能是需求号、对话号或项目准备，避免拼出别的路径
-    let valid = thread == PREPARE || (!thread.is_empty() && thread.strip_prefix('v').unwrap_or(&thread).chars().all(|c| c.is_ascii_digit()));
+    // 编号只能是需求号或对话号，避免拼出别的路径
+    let valid = !thread.is_empty() && thread.strip_prefix('v').unwrap_or(&thread).chars().all(|c| c.is_ascii_digit());
     if !valid {
         return Err(format!("编号不对：{thread}"));
     }

@@ -12,13 +12,11 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
-import { NewRequirement, PrepareChat, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
-import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, PreparationDetail, ResumeTarget, Standards, Summary } from "./types";
+import { NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
+import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
-/** 项目准备对话在后端的键。 */
-const PREPARE = "prepare";
 /** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）；"ovr:小节"（空是总体设计全文）。 */
 const DOC = "doc:";
 const FILE = "file:";
@@ -26,11 +24,12 @@ const STD = "std:";
 const OVR = "ovr:";
 
 type Tab = "总体设计" | "需求" | "文档" | "目录" | "规范";
-type Mode = "spec" | "vibe" | "prepare";
+type Mode = "spec" | "vibe";
 type Dialog =
   | { kind: "company" }
   | { kind: "project"; company: Company }
   | { kind: "standards"; company: Company };
+type Draft = { key: number; name: string; level: string; goal: string };
 type Page = "" | "models" | "usage" | "settings";
 
 /** 线性图标，跟随文字颜色。 */
@@ -62,6 +61,7 @@ const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string 
   { page: "settings", icon: "settings", label: "设置" },
 ];
 const QUIET: Live = { text: "", thinking: "" };
+const INITIAL = { name: "项目初始化", level: "L", goal: "确定这个项目的语言、版本、框架、数据库等基础设施和总体架构（每项选型写清原因，需要我拍板的列出来），并搭好一个能构建、能测试的最小骨架。" };
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 记不住就算了 */ } };
 const remembered = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
 
@@ -89,7 +89,6 @@ export default function Studio() {
   const [terminalOpen, setTerminalOpen] = useState(false);
   /** 按“项目/需求或对话”存正在生成的文字 */
   const [lives, setLives] = useState<Record<string, Live>>({});
-  const [preparation, setPreparation] = useState<PreparationDetail | null>(null);
   const [autoState, setAutoState] = useState<AutoDetail | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState("");
@@ -121,7 +120,6 @@ export default function Studio() {
         return;
       }
       const list = await api.requirements(at.projectId);
-      const prepared = await api.preparation(at.projectId);
       const pushing = await api.auto(at.projectId);
       // 整套文档读起来比其他内容重：执行中又没在看文档时沿用上次的
       const busy = next.running.some(([p]) => p === at.projectId);
@@ -133,14 +131,13 @@ export default function Studio() {
       const files = at.tab === "目录" ? await api.files(at.projectId, at.workspace).catch(() => null) : null;
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
-      const thread = at.mode === "vibe" ? talk?.view.id ?? "" : at.mode === "prepare" ? PREPARE : now;
+      const thread = at.mode === "vibe" ? talk?.view.id ?? "" : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
-      // 项目准备没有自己的工作区，不能接管
-      const sessions = thread && thread !== PREPARE ? await api.resumable(at.projectId, thread) : [];
+      const sessions = thread ? await api.resumable(at.projectId, thread) : [];
       if (stale()) return;
       setEntries(log); setResumable(sessions);
       if (rules) setStandards(rules);
-      setRequirements(list); setPreparation(prepared); setAutoState(pushing);
+      setRequirements(list); setAutoState(pushing);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setContent(file);
       if (at.tab === "目录") { if (files) setListing(files); else if (at.workspace) setWorkspace(""); }
@@ -194,7 +191,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setContent(null); setAutoState(null); setPreparation(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setContent(null); setAutoState(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -235,7 +232,11 @@ export default function Studio() {
     if (project !== projectId) openProject(project);
     if (item === CHAT) openChat(); else { openRequirement(item); setRightOpen(true); }
   };
-  const newRequirement = () => { setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
+  /** 新需求输入框里预填的内容；key 变了就重新填 */
+  const [draft, setDraft] = useState<Draft>({ key: 0, name: "", level: "M", goal: "" });
+  const newRequirement = () => { setDraft((d) => ({ key: d.key + 1, name: "", level: "M", goal: "" })); setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
+  /** 总体设计要经过“项目初始化”这个需求定下来：语言、版本、框架、基础设施、总体架构和最小骨架 */
+  const startInitial = () => { setDraft((d) => ({ key: d.key + 1, ...INITIAL })); setPage(""); setTab("需求"); setShown("req"); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
     setPage("");
     if (next === "需求" && shown.startsWith(OVR)) setShown("req");
@@ -262,6 +263,7 @@ export default function Studio() {
   const onRequirement = docPicked === null && !filePicked && stdPicked === null && !shown.startsWith(OVR);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
+  const initial = requirements.find((r) => r.name === INITIAL.name);
   const approvals = overview.approvals.length > 0 && (
     <div className="approvals">
       {overview.approvals.map((a) => (
@@ -269,13 +271,7 @@ export default function Studio() {
       ))}
     </div>
   );
-  /** 还没有总体设计（或正在执行）时才有“准备”；新项目提需求前必须先做完 */
-  const preparing = project && preparation && (!preparation.state.overall || preparation.running);
-  const needsOverall = !!preparation && !preparation.state.documented && !preparation.state.overall;
   const chatShown = rightOpen && project && !page;
-  // 技术地图写好后，停在“准备”上的退回 Spec
-  useEffect(() => { if (mode === "prepare" && preparation && !preparing) setMode("spec"); }, [mode, preparation, preparing]);
-  const goPrepare = () => { setPage(""); setMode("prepare"); setRightOpen(true); };
   if (terminalOpen) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
   const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
@@ -446,8 +442,8 @@ export default function Studio() {
                 {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
                   : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
               </div>
-            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={docs?.files.find((f) => f.path === OVERALL_PATH)} section="" onPrepare={goPrepare} />
-            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={docs?.files.find((f) => f.path === OVERALL_PATH)} section={ovrPicked} onPrepare={goPrepare} />
+            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={docs?.files.find((f) => f.path === OVERALL_PATH)} section="" existing={initial} onCreate={startInitial} />
+            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={docs?.files.find((f) => f.path === OVERALL_PATH)} section={ovrPicked} existing={initial} onCreate={startInitial} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
@@ -479,28 +475,16 @@ export default function Studio() {
               <div className="seg wide-seg" role="tablist" aria-label="对话方式">
                 <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")}>Spec</button>
                 <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")}>Vibe{running(CHAT) ? " · 执行中" : ""}</button>
-                {preparing && <button role="tab" aria-selected={mode === "prepare"} className={mode === "prepare" ? "on" : ""} onClick={() => setMode("prepare")}>准备{running(PREPARE) ? " · 执行中" : ""}</button>}
               </div>
               <div className="chat-subject">
-                {mode === "prepare" ? <span className="hint">定技术栈和架构</span>
-                  : mode === "vibe" ? <span className="hint">小改动直接说</span>
+                {mode === "vibe" ? <span className="hint">小改动直接说</span>
                   : composing || !detail ? <span className="hint">新需求</span>
                   : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement}>＋新需求</button></>}
                 {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)}>返回 {detail.view.summary.id}</button>}
               </div>
             </div>
             {approvals}
-            {mode === "prepare" && preparation ? (
-              <PrepareChat
-                key={project.id}
-                detail={preparation}
-                entries={entries}
-                live={lives[`${project.id}/${PREPARE}`] ?? QUIET}
-                onStop={() => act(() => api.stop(project.id, PREPARE))}
-                onSend={(message) => act(() => api.discuss(project.id, message))}
-                onConfirm={() => act(() => api.confirm(project.id))}
-              />
-            ) : mode === "vibe" ? (chat ? (
+            {mode === "vibe" ? (chat ? (
               <VibeChat
                 key={`${project.id}/${chat.view.id}`}
                 detail={chat}
@@ -514,7 +498,7 @@ export default function Studio() {
               />
             ) : <div className="stream hint">加载中…</div>)
               : composing || (!detail && requirements.length === 0) ? (
-                <NewRequirement key={project.id} locked={needsOverall} onPrepare={goPrepare} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
+                <NewRequirement key={`${project.id}/${draft.key}`} draft={draft} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
               ) : detail ? (
                 <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}
