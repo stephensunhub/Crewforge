@@ -164,7 +164,7 @@ function FilterSelect({ label, icon, value, groups, onChange }: { icon: string; 
 
 // ---------- 请求明细 ----------
 type ColId = "time" | "engine" | "employee" | "subject" | "model" | "cost" | "input" | "output" | "cacheRead" | "cacheWrite" | "hit" | "speed" | "ttft" | "dur" | "status";
-const COL_ICON: Record<string, string> = { time: "calendar", engine: "gear", employee: "person", subject: "tag", model: "cube", cost: "coin", input: "download", output: "upload", cacheRead: "eye", cacheWrite: "pencil", hit: "percent", speed: "bolt", ttft: "flag", dur: "clock", status: "check-circle" };
+const COL_ICON: Record<string, string> = { time: "calendar", engine: "gear", employee: "person", subject: "tag", model: "cube", cost: "coin", input: "download", output: "upload", cacheRead: "cache-read", cacheWrite: "cache-write", hit: "percent", speed: "bolt", ttft: "stopwatch", dur: "clock", status: "check-circle" };
 const COLS: { id: ColId; label: string; on: boolean; locked?: boolean }[] = [
   { id: "time", label: "时间", on: true, locked: true }, { id: "engine", label: "引擎", on: true }, { id: "employee", label: "角色", on: true },
   { id: "subject", label: "用途 / 内容", on: true }, { id: "model", label: "模型", on: true }, { id: "cost", label: "费用", on: true },
@@ -248,7 +248,7 @@ function LogTable({ filter, refreshKey, onOpen }: { filter: UsageFilter; refresh
 // ---------- 请求详情 ----------
 function Detail({ r, onClose }: { r: CallRec; onClose: () => void }) {
   const sp = speedOf(r);
-  const ROW_ICON: Record<string, string> = { 时间: "calendar", 引擎: "gear", 角色: "person", 项目: "folder", 用途: "tag", 内容: "doc", 模型: "cube", "事件 ID": "dot", 会话: "chat", 新输入: "download", 输出: "upload", 缓存读: "eye", 缓存写: "pencil", 命中率: "percent", 真实总量: "layers", 估算费用: "coin", 高级请求: "coin", 耗时: "clock", 首字时间: "flag", 输出速度: "bolt" };
+  const ROW_ICON: Record<string, string> = { 时间: "calendar", 引擎: "gear", 角色: "person", 项目: "folder", 用途: "tag", 内容: "doc", 模型: "cube", "事件 ID": "dot", 会话: "chat", 新输入: "download", 输出: "upload", 缓存读: "cache-read", 缓存写: "cache-write", 命中率: "percent", 真实总量: "layers", 估算费用: "coin", 高级请求: "coin", 耗时: "clock", 首字时间: "stopwatch", 输出速度: "bolt" };
   const row = (k: string, v: React.ReactNode) => <tr><td className="hint" style={{ width: 120 }}>{ROW_ICON[k] ? <StateIcon name={ROW_ICON[k]} label={k} /> : k}</td><td>{v}</td></tr>;
   return (
     <div className="u-drawer-wrap" onClick={onClose}>
@@ -292,7 +292,7 @@ function StatsTable({ groups, nameLabel }: { groups: CostGroup[]; nameLabel: str
   return (
     <div style={{ overflowX: "auto" }}>
       <table className="cost-table u-table">
-        <thead><tr><Th icon={TAB_ICON_BY_LABEL[nameLabel] ?? "tag"} label={nameLabel} /><Th icon="list" label="请求" /><Th icon="layers" label="Token 总量" /><Th icon="download" label="新输入" /><Th icon="upload" label="输出" /><Th icon="eye" label="缓存读" /><Th icon="pencil" label="缓存写" /><Th icon="percent" label="命中率" /><Th icon="coin" label="费用" /><Th icon="avg" label="平均费用/次" /><Th icon="check-circle" label="成功率" /></tr></thead>
+        <thead><tr><Th icon={TAB_ICON_BY_LABEL[nameLabel] ?? "tag"} label={nameLabel} /><Th icon="list" label="请求" /><Th icon="layers" label="Token 总量" /><Th icon="download" label="新输入" /><Th icon="upload" label="输出" /><Th icon="cache-read" label="缓存读" /><Th icon="cache-write" label="缓存写" /><Th icon="percent" label="命中率" /><Th icon="coin" label="费用" /><Th icon="coin-avg" label="平均费用/次" /><Th icon="check-circle" label="成功率" /></tr></thead>
         <tbody>{groups.map((g) => {
           const t = g.totals, tk = t.turns_with_tokens > 0, co = t.turns_with_cost > 0;
           return (
