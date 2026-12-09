@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// 内置副本的版本，要和 templates/agent-playbook/CHANGELOG.md 最新一节一致。
-pub const PLAYBOOK_VERSION: &str = "0.12";
+pub const PLAYBOOK_VERSION: &str = "0.13";
 
 macro_rules! playbook {
     ($($path:literal),* $(,)?) => {

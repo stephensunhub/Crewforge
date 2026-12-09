@@ -43,6 +43,7 @@ pub fn run() {
             studio::studio_auto,
             studio::studio_set_auto,
             studio::studio_arch,
+            studio::studio_create_scaffold,
             studio::studio_arch_send,
             studio::studio_arch_accept,
             studio::studio_arch_compact,

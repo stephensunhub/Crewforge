@@ -33,6 +33,11 @@ pub const DIVIDED: &str = "已拆分";
 
 const SPLIT_PREFIX: &str = "需要拆需求：";
 
+/// 搭项目骨架的需求：级别写“架构”，只能从“总体设计”里创建；需求和任务都由架构师做，不经开发和测试。
+pub const ARCH_LEVEL: &str = "架构";
+const SCAFFOLD_NAME: &str = "项目骨架";
+const SCAFFOLD_GOAL: &str = "按总体设计搭好项目骨架：建工程结构、配置和脚本，接好构建、运行和测试，让项目有一个能通过的冒烟测试和已接入的单元测试门禁。只搭骨架，不实现业务功能。";
+
 /// 这个状态的需求不会再往下走。
 pub fn finished(status: &str) -> bool {
     status == DONE || status == DIVIDED
@@ -133,6 +138,17 @@ pub async fn create_requirement(project: &Project, name: &str, level: &str, goal
     })?;
     commit_file(&project.path, &requirement.path, &format!("需求 {}：{}", requirement.id, requirement.name)).await?;
     Ok(summary(&requirement))
+}
+
+/// 按总体设计建骨架需求。要先有总体设计；一个项目只建一个。
+pub async fn create_scaffold(project: &Project) -> Result<Summary> {
+    if !project.path.join(crewforge_store::maps::OVERALL).is_file() {
+        bail!("还没有总体设计。先在“总体设计”标签的架构会话里和架构师定下来，再建骨架需求");
+    }
+    if let Some(existing) = Repo::open(&project.path)?.requirements()?.into_iter().find(|r| r.level == ARCH_LEVEL) {
+        bail!("已经有骨架需求 {} {}", existing.id, existing.name);
+    }
+    create_requirement(project, SCAFFOLD_NAME, ARCH_LEVEL, SCAFFOLD_GOAL).await
 }
 
 pub fn list(data_root: &Path, project: &Project) -> Result<Vec<Summary>> {
@@ -442,16 +458,21 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         match requirement.status.as_str() {
             DESIGN => {
                 let design = design_path(&requirement)?;
-                let mut instruction = format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。");
+                let arch = requirement.level == ARCH_LEVEL;
+                let mut instruction = if arch {
+                    format!("整理这个需求并写设计。这是搭项目骨架的需求，需求和它的任务都由你（架构师）来做。依据是总体设计（docs/技术设计/总体设计.md，已经定好，不要改它）。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：要建哪些目录、模块和配置，构建、运行、测试的命令，测试框架和测试门禁怎么接（scripts/check、quality-gates.json、knowledge-map.json），怎么验证骨架可用。这一步不改 docs/技术设计/ 和地图，不写代码，不拆任务，不改状态。总体设计里没说清、你替提出人定下的地方要列出来。")
+                } else { format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。") };
                 let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
-                if declined {
+                if arch {
+                    // 骨架需求不拆
+                } else if declined {
                     instruction.push_str("\n\n提出人已经决定按一个需求写，不要再建议拆分。");
                 } else {
                     instruction.push_str(&format!("\n\n动笔前先判断：这个需求里如果有两件可以各自单独上线的事，就什么文件都不要改，回复第一行写“{SPLIT_PREFIX}”，之后每个建议的需求单独一行，写成“- 名称：业务目标”。只是涉及多个模块不算。"));
                 }
                 let out = step(app, project, id, Role::Architect, &instruction, "design", approver, observer).await?;
                 ensure_committed(&out, Role::Architect)?;
-                if !declined && out.result.text.trim_start().starts_with(SPLIT_PREFIX) {
+                if !arch && !declined && out.result.text.trim_start().starts_with(SPLIT_PREFIX) {
                     let items = parse_proposals(&out.result.text);
                     if items.len() < 2 {
                         bail!("架构师建议拆需求，但没有按“- 名称：目标”列出至少两个。它的回复：{}", out.result.text);
@@ -460,7 +481,13 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     set_status(&worktree, id, CONFIRM_SPLIT).await?;
                 } else {
                     ensure_one_design(project, &branch, &design, &out).await?;
-                    set_status(&worktree, id, REVIEW).await?;
+                    if arch {
+                        // 需求和任务都是架构师的：不经开发复核和测试写用例，设计写完直接等批准
+                        record_changes(project, &worktree, id).await?;
+                        set_status(&worktree, id, APPROVAL).await?;
+                    } else {
+                        set_status(&worktree, id, REVIEW).await?;
+                    }
                 }
             }
             REVIEW => {
@@ -483,7 +510,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 merge(project, &branch, &format!("合并需求 {id}：设计和用例")).await?;
                 if repo.tasks(id)?.is_empty() {
                     let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
-                    let instruction = format!("设计和用例已经批准。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过，没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个批准的用例至少被一个任务覆盖。不要改设计和用例。");
+                    let instruction = format!("设计和用例已经批准。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过，没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个批准的用例至少被一个任务覆盖（没有用例的需求，括号不写）。不要改设计和用例。");
                     let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
                     ensure_committed(&out, Role::Architect)?;
                     if repo.tasks(id)?.is_empty() {

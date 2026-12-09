@@ -139,8 +139,10 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             MERGE_REVIEW => return Ok(()),
             other => bail!("现在的状态是“{other}”，任务清单批准后才能实施"),
         }
-        if gate(&work.worktree)?.is_none() {
-            setup_tests(app, &work, approver, observer).await?;
+        let arch = requirement.level == flow::ARCH_LEVEL;
+        // 骨架需求本身就是去接测试门禁的，不要求先有
+        if !arch && gate(&work.worktree)?.is_none() {
+            setup_tests(app, &work, Role::Developer, Mode::Setup, approver, observer).await?;
             observer.changed();
             continue;
         }
@@ -155,6 +157,19 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             if !open.is_empty() {
                 bail!("剩下的任务互相依赖，没有可以开始的：{}", open.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join("、"));
             }
+            if arch {
+                // 骨架做完：测试门禁要接上并通过；合并前一定给人看一次
+                if gate(&work.worktree)?.is_none() {
+                    setup_tests(app, &work, Role::Architect, Mode::Scaffold, approver, observer).await?;
+                    return Ok(());
+                }
+                check_green(&work).await.map_err(|e| e.context("骨架做完后检查没通过"))?;
+                if !accepted(app, project, id)? {
+                    flow::set_status(&work.worktree, id, MERGE_REVIEW).await?;
+                    observer.changed();
+                    return Ok(());
+                }
+            }
             update_maps(app, &work, approver, observer).await?;
             flow::set_status(&work.worktree, id, DONE).await?;
             flow::merge(project, &work.branch, &format!("合并需求 {id}：完成")).await?;
@@ -165,6 +180,12 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         // 测试已经写好、做到一半的任务不并主分支，免得别处来的测试改动被当成开发改的
         if last_phase(app, project, &task.id)?.is_none_or(|p| p["phase"] != "implement") {
             sync_with_base(&work).await?;
+        }
+        if arch {
+            // 骨架需求：架构师亲自做，不写测试先行；任务先留在需求分支上，等人看过一起合并
+            build_scaffold_task(app, &work, &task, approver, observer).await?;
+            observer.changed();
+            continue;
         }
         build_task(app, &work, &task, approver, observer).await?;
         observer.changed();
@@ -248,17 +269,40 @@ pub(crate) fn gate(worktree: &Path) -> Result<Option<Gate>> {
     }
 }
 
-/// 项目还没有测试命令：让开发搭好，配置改动停下给人看。
-async fn setup_tests<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+/// 这个需求已经被人看过并同意合并过。
+fn accepted(app: &AppData, project: &Project, id: &str) -> Result<bool> {
+    Ok(app.events()?.events.iter().any(|e| e.kind == "merge_accepted" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id))
+}
+
+/// 骨架需求里的一个任务：由架构师亲自做。
+async fn build_scaffold_task<A: Approver>(app: &mut AppData, work: &Work<'_>, task: &Task, approver: &A, observer: &dyn Observer) -> Result<()> {
+    if task.state != TaskState::InProgress {
+        work.set_task(&task.id, TaskState::InProgress, None).await?;
+        observer.changed();
+    }
+    let design = flow::design_path(&work.requirement()?)?;
+    let instruction = format!(
+        "这个任务由你亲自搭：{} {}。按总体设计（docs/技术设计/总体设计.md）和这个需求的设计 {design}，建工程结构、配置和脚本。\n\
+         需要单元测试的：建一个能通过的冒烟测试，把测试命令接进 scripts/check，在 quality-gates.json 把 unit 标为“已接入”，填 command、entry、count_pattern、injection（真的故意弄失败一次确认 check 非零退出；需要编译的语言另填 build_command）；在 knowledge-map.json 登记代码目录和对应文档。\n\
+         只搭骨架，不实现业务功能，不改总体设计。做完运行 scripts/check。",
+        task.id, task.title
+    );
+    let out = execute(app, work, &task.id, Role::Architect, &instruction, Mode::Scaffold, "scaffold", approver, observer).await?;
+    ensure_ok(&out, Role::Architect)?;
+    work.set_task(&task.id, TaskState::Done, None).await
+}
+
+/// 项目还没有测试命令：由指定的角色搭好，配置改动停下给人看。
+async fn setup_tests<A: Approver>(app: &mut AppData, work: &Work<'_>, role: Role, mode: Mode, approver: &A, observer: &dyn Observer) -> Result<()> {
     let instruction = "这个项目还没有单元测试命令。按技术地图和技术设计里定的技术栈搭好：\n\
         1. 建最小的工程结构和一个能通过的冒烟测试；\n\
         2. 把测试命令接进 scripts/check；\n\
         3. 在 quality-gates.json 把 unit 标为“已接入”，填 command、entry、count_pattern、injection（真的故意弄失败一次确认 check 非零退出）；需要编译的语言另填 build_command（只构建不跑测试，包括测试代码的编译）；\n\
         4. 在 knowledge-map.json 登记代码目录和对应文档。\n不要实现业务功能。做完运行 scripts/check。";
-    let out = execute(app, work, work.id, Role::Developer, instruction, Mode::Setup, "setup", approver, observer).await?;
-    ensure_ok(&out, Role::Developer)?;
+    let out = execute(app, work, work.id, role, instruction, mode, "setup", approver, observer).await?;
+    ensure_ok(&out, role)?;
     if gate(&work.worktree)?.is_none() {
-        bail!("开发没有把单元测试门禁接上。它的回复：{}", out.result.text);
+        bail!("{}没有把单元测试门禁接上。它的回复：{}", role.name(), out.result.text);
     }
     check_green(work).await.map_err(|e| e.context("测试框架搭好后检查没通过"))?;
     note_waivers(app, work, &out).await?;

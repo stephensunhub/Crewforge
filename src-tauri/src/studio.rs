@@ -493,6 +493,15 @@ pub async fn studio_advance(handle: AppHandle, studio: State<'_, Studio>, projec
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
+/// 按总体设计建骨架需求（架构师做需求和任务），建完就开始写设计。只能从“总体设计”里建。
+#[tauri::command]
+pub async fn studio_create_scaffold(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<Summary> {
+    let target = project(&data()?, &project_id)?;
+    let summary = flow::create_scaffold(&target).await.map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, summary.id.clone(), Action::Advance)?;
+    Ok(summary)
+}
+
 /// 按建议拆需求，接着做第一个新需求。
 #[tauri::command]
 pub async fn studio_confirm_split(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, proposals: Option<Vec<flow::Proposal>>) -> Result<Summary> {

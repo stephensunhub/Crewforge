@@ -354,3 +354,33 @@ async fn the_split_can_be_edited_before_confirming() {
     assert_eq!(flow::list(f.app.root(), &f.project).unwrap()[0].status, "已拆分");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
 }
+
+#[tokio::test]
+async fn a_scaffold_requirement_goes_straight_to_approval_with_only_the_architect() {
+    let mut f = fixture();
+    // 没有总体设计不能建
+    assert!(flow::create_scaffold(&f.project).await.unwrap_err().to_string().contains("还没有总体设计"));
+    std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
+    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n\n## 目标与约束\n\n给谁用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n").unwrap();
+    git(&f.project.path, &["add", "-A"]);
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "总体设计", "--no-verify"]);
+
+    let made = flow::create_scaffold(&f.project).await.unwrap();
+    assert_eq!((made.name.as_str(), made.level.as_str()), ("项目骨架", "架构"));
+    assert!(flow::create_scaffold(&f.project).await.unwrap_err().to_string().contains("已经有骨架需求"), "只建一个");
+
+    f.fake("mkdir -p docs/设计; echo '# 设计' > docs/设计/001-项目骨架.md", "true", TESTER, SPLIT);
+    let seen = Roles::default();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待批准", "{}", view.error);
+    // 需求和设计都是架构师的：没有开发复核，也没有测试写用例；也不会建议拆分
+    assert_eq!(*seen.0.lock().unwrap(), ["架构师"]);
+    assert!(view.review.is_empty() && view.cases.is_empty());
+    assert!(view.requirement.content.contains("改动设计：[001-项目骨架](../设计/001-项目骨架.md)"), "{}", view.requirement.content);
+
+    // 批准后任务也由架构师拆
+    flow::approve(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待实施", "{}", f.view().error);
+    assert_eq!(*seen.0.lock().unwrap(), ["架构师", "架构师"]);
+}

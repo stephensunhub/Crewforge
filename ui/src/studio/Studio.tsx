@@ -264,6 +264,8 @@ export default function Studio() {
   const ovrFile = docs?.files.find((f) => f.path === OVERALL_PATH);
   /** 右边的对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
   const archChat = tab === "总体设计";
+  const scaffold = requirements.find((r) => r.level === "架构");
+  const createScaffold = () => act(async () => { const made = await api.createScaffold(project!.id); setTab("需求"); openRequirement(made.id); });
   const approvals = overview.approvals.length > 0 && (
     <div className="approvals">
       {overview.approvals.map((a) => (
@@ -446,8 +448,8 @@ export default function Studio() {
                 {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
                   : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
               </div>
-            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" />
-            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} />
+            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} />
+            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (

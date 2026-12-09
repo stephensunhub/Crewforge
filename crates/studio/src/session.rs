@@ -123,6 +123,8 @@ pub enum Mode {
     Vibe,
     /// 架构会话：架构师只改项目级的架构文档（总体设计、技术地图、现行设计）
     Arch,
+    /// 骨架需求：架构师亲自搭工程、配置、脚本和测试门禁（和对话里的开发一样不限文件，总体设计除外）
+    Scaffold,
 }
 
 impl Mode {
@@ -138,7 +140,7 @@ impl Mode {
                 if path.starts_with("docs/技术设计/") || path == "docs/技术地图.md" { Access::Allowed } else { Access::Forbidden }
             }
             Mode::ReadOnly => Access::Forbidden,
-            Mode::Vibe if usual == Access::Forbidden => Access::Allowed,
+            Mode::Vibe | Mode::Scaffold if usual == Access::Forbidden => Access::Allowed,
             Mode::Setup if usual == Access::Forbidden && !cases_or_bugs => Access::Allowed,
             Mode::Stubs if usual == Access::Forbidden && !path.ends_with(".md") => Access::NeedsReview,
             _ => usual,
@@ -231,6 +233,7 @@ pub async fn run<A: Approver>(
     let duty = match mode {
         Mode::Vibe => prompt::VIBE_DUTY,
         Mode::Arch => prompt::ARCH_DUTY,
+        Mode::Scaffold => prompt::SCAFFOLD_DUTY,
         _ => role.duty(),
     };
     let system = prompt::system(role, duty, &worktree);

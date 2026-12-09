@@ -104,7 +104,7 @@ impl Fixture {
         let t = self.tmp.path().display();
         let script = format!(
             "#!/bin/sh\nT='{t}'\nread -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
-             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *地图*) if [ -f \"$T/maps.sh\" ]; then . \"$T/maps.sh\"; fi ;; esac ;;\nesac\n\
+             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *亲自搭*) if [ -f \"$T/scaffold.sh\" ]; then . \"$T/scaffold.sh\"; fi ;; *地图*) if [ -f \"$T/maps.sh\" ]; then . \"$T/maps.sh\"; fi ;; esac ;;\nesac\n\
              echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{reply}\",\"usage\":{{}}}}'\n"
         );
         let path = self.tmp.path().join("fake");
@@ -239,6 +239,43 @@ async fn missing_test_setup_is_done_first_and_reviewed() {
     assert!(f.main_has("tests/test_smoke.py") && f.main_has("src/a.py"));
 }
 
+
+#[tokio::test]
+async fn a_scaffold_requirement_is_built_by_the_architect_and_always_reviewed() {
+    let mut f = fixture("架构", false).await;
+    let wired = f.tmp.path().join("wired");
+    for path in ["quality-gates.json", "knowledge-map.json", "scripts/check"] {
+        write(&wired, path, &std::fs::read_to_string(f.project.path.join(path)).unwrap());
+    }
+    wire(&wired);
+    // 架构师做这个任务时一次搭好：工程、冒烟测试和已接入的测试门禁
+    write(f.tmp.path(), "scaffold.sh", "cp \"$T/wired/quality-gates.json\" \"$T/wired/knowledge-map.json\" .; cp \"$T/wired/scripts/check\" scripts/check; mkdir -p tests src; cp \"$T/wired/tests/test_smoke.py\" tests/; echo 'x = 1' > src/app.py\n");
+    f.fake("exit 1", "exit 1", "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    // 没经过测试和开发；批准之前主分支上什么都没有
+    assert_eq!((f.runs("tester"), f.runs("developer")), (0, 0));
+    assert!(f.runs("architect") >= 1);
+    assert!(!f.main_has("tests/test_smoke.py") && !f.main_has("src/app.py"));
+    assert!(f.view().tasks.iter().all(|t| t.state == "完成"), "{:?}", f.view().tasks);
+
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+    assert!(f.main_has("tests/test_smoke.py") && f.main_has("src/app.py"));
+    assert_eq!((f.runs("tester"), f.runs("developer")), (0, 0), "之后也没有");
+}
+
+#[tokio::test]
+async fn a_scaffold_requirement_without_a_working_gate_is_not_merged() {
+    let mut f = fixture("架构", false).await;
+    // 架构师什么都没接：做完时门禁还是待定，系统让架构师接上，仍然要人看
+    write(f.tmp.path(), "scaffold.sh", "mkdir -p src; echo 'x = 1' > src/app.py\n");
+    f.fake("exit 1", "exit 1", "完成");
+    let result = f.run().await;
+    assert!(result.is_err(), "门禁没接上不能往下走");
+    assert!(!f.main_has("src/app.py"));
+    assert_eq!((f.runs("tester"), f.runs("developer")), (0, 0));
+}
 
 const MAPS: &str = "mkdir -p docs
 printf '# 技术地图\\n\\n| 模块 | 负责 | 不负责 | 允许依赖 |\\n|---|---|---|---|\\n| src | 退款 | 打款 | — |\\n| gone | 不存在 | — | — |\\n' > docs/技术地图.md

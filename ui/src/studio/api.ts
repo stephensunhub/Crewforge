@@ -32,6 +32,7 @@ export const api = {
   docs: (projectId: string) => invoke<Docs>("studio_docs", { projectId }),
   projectStandards: (projectId: string) => invoke<Standards>("studio_project_standards", { projectId }),
   arch: (projectId: string) => invoke<ArchDetail>("studio_arch", { projectId }),
+  createScaffold: (projectId: string) => invoke<Summary>("studio_create_scaffold", { projectId }),
   archSend: (projectId: string, message: string) => invoke<void>("studio_arch_send", { projectId, message }),
   archAccept: (projectId: string) => invoke<void>("studio_arch_accept", { projectId }),
   archCompact: (projectId: string) => invoke<void>("studio_arch_compact", { projectId }),

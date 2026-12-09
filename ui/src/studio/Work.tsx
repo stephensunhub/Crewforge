@@ -17,12 +17,14 @@ export function Diff({ text }: { text: string }) {
   return <pre className="diff">{text.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>;
 }
 
-function Progress({ status }: { status: string }) {
-  const step = STEPS.indexOf(status === "待审" ? "实施中" : status === "待确认拆分" ? "设计" : status);
+function Progress({ status, level }: { status: string; level: string }) {
+  // 骨架需求的需求和任务都是架构师的，没有开发复核和测试写用例
+  const steps = level === "架构" ? STEPS.filter((s) => s !== "复核" && s !== "用例") : STEPS;
+  const step = steps.indexOf(status === "待审" ? "实施中" : status === "待确认拆分" ? "设计" : status);
   const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分") ? status : s];
   return (
     <ol className="progress" aria-label="进度">
-      {STEPS.map((s, i) => (
+      {steps.map((s, i) => (
         <li key={s} className={i < step || status === "完成" ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
           <i aria-hidden="true" />{label(s, i)}
         </li>
@@ -103,7 +105,7 @@ export function RequirementView({ detail, item, onPick }: { detail: Detail; item
         </div>
         {docs && <ViewToggle mode={mode} onChange={setMode} />}
       </div>
-      {item === "req" && view.summary.status !== "已拆分" && <Progress status={view.summary.status} />}
+      {item === "req" && view.summary.status !== "已拆分" && <Progress status={view.summary.status} level={view.summary.level} />}
       {item === "req" && (
         <div className="tabbar">
           {TABS.map((t) => <button key={t} className={`tab ${t === tab ? "on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
@@ -293,7 +295,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         placeholder={blocked ? "写下你的决定和意见" : writing ? "写下要改什么：设计找架构师，用例找测试" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "已拆分" ? "这个需求已经拆分" : "批准之后这里不能再改设计和用例"}>
         <label className="hint">给
           <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
-            {(blocked ? ["开发", "测试"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
+            {(blocked ? ["开发", "测试"] : view.summary.level === "架构" ? ["架构师"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
           </select>
         </label>
         <span className="spacer" />
@@ -379,7 +381,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
       <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.status}`}>
         {locked && (
           <div className="note warn">
-            这个项目还没有单元测试命令，现在不能用对话改。先建一个需求（比如搭项目骨架），实施时系统会搭好测试框架，之后就能在这里直接说。
+            这个项目还没有单元测试命令，现在不能用对话改。先在“总体设计”里按总体设计创建骨架需求，搭好测试框架后就能在这里直接说。
           </div>
         )}
         <div className="chat-intro hint">
@@ -410,7 +412,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
         )}
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
-      <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先建一个需求搭好" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
+      <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
         {view.id && <button className="link" disabled={running} onClick={onClose}>{view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}</button>}
         <span className="spacer" />
         <button className="btn primary" disabled={locked || running || escalated || !message.trim()} onClick={send}>发给开发</button>
