@@ -18,10 +18,15 @@ export function Diff({ text }: { text: string }) {
   return <pre className="diff">{text.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>;
 }
 
-function Progress({ status, level }: { status: string; level: string }) {
-  // 骨架需求的需求和任务都是架构师的，没有开发复核和测试写用例
+/** 当前在第几步：骨架需求的需求和任务都是架构师的，没有开发复核和测试写用例。 */
+export function stepOf(status: string, level: string) {
   const steps = level === "架构" ? STEPS.filter((s) => s !== "复核" && s !== "用例" && s !== "测试") : STEPS;
   const step = steps.indexOf(status === "待审" ? (level === "架构" ? "实施中" : "测试") : status === "待确认拆分" || status === "待确认架构" ? "设计" : status === "待批准" ? "拆任务" : status);
+  return { steps, step };
+}
+
+function Progress({ status, level }: { status: string; level: string }) {
+  const { steps, step } = stepOf(status, level);
   const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认架构") ? status : s];
   return (
     <ol className="progress" aria-label="进度">

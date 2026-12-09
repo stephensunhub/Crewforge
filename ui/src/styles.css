@@ -434,3 +434,4 @@ button.u-cell:hover { background: var(--panel-2); }
 .page { overflow-wrap: anywhere; }
 .u-table td, .u-table th { overflow-wrap: normal; }
 .mitem-group { padding: 10px 10px 2px; color: var(--muted); font-size: 11px; letter-spacing: .06em; }
+.step-no { font-variant-numeric: tabular-nums; margin-right: 2px; }

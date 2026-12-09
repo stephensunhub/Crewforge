@@ -14,7 +14,7 @@ import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
-import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
+import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
 import type { AgentSession, Approval, AutoDetail, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
@@ -424,7 +424,7 @@ export default function Studio() {
                   <div key={r.id}>
                     <button className={`nav-item ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
                       <span className="scope-name">{r.id} {r.name}</span>
-                      <ReqState status={r.status} running={running(r.id)} />
+                      <ReqState status={r.status} level={r.level} running={running(r.id)} />
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
                       <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} />
@@ -600,15 +600,17 @@ export default function Studio() {
 }
 
 /** 需求的状态：一个图标，具体是哪一步放在悬停提示里（详情页上方有进度条）。 */
-function ReqState({ status, running }: { status: string; running: boolean }) {
-  const label = running ? "执行中" : STEP_LABEL[status] ?? status;
+function ReqState({ status, level, running }: { status: string; level: string; running: boolean }) {
+  const { steps, step } = stepOf(status, level);
+  const no = step >= 0 && status !== "完成" ? `${step + 1}/${steps.length}` : "";
+  const label = `${running ? "执行中 · " : ""}${no ? `第 ${no} 步 ` : ""}${STEP_LABEL[status] ?? status}`;
   const [icon, tone] = running ? ["spinner", "attention"]
     : status === "完成" ? ["check-circle", "done"]
     : status === "已拆分" ? ["branch", ""]
     : status === "待确认拆分" || status === "待确认架构" ? ["alert", "attention"]
     : status === "实施中" ? ["circle", "attention"]
     : ["play", "attention"];
-  return <span className={`nav-state ${tone}`}><StateIcon name={icon} label={label} spin={running} /></span>;
+  return <span className={`nav-state ${tone}`}>{no && <span className="step-no">{no} </span>}<StateIcon name={icon} label={label} spin={running} /></span>;
 }
 
 /** 任务的状态：已完成 / 阻塞 / 进行中 / 待开始。 */
