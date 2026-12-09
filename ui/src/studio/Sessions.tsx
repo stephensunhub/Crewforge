@@ -41,7 +41,7 @@ export function SessionList({ sessions, picked, onPick }: { sessions: AgentSessi
   const rest = sessions.filter((s) => !s.active);
   return (
     <>
-      {active.length > 0 && <details className="nav-group" open><summary>活跃<span className="nav-state done">{active.length}</span></summary>{active.map(row)}</details>}
+      {active.length > 0 && <details className="nav-group" open><summary><StateIcon name="bolt" label="活跃" /><span className="nav-state done">{active.length}</span></summary>{active.map(row)}</details>}
       <details className="nav-group" open><summary>{active.length > 0 ? "其他会话" : "全部会话"}<span className="nav-state">{rest.length}</span></summary>{rest.map(row)}</details>
     </>
   );

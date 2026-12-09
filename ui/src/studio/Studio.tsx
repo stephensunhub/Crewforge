@@ -261,6 +261,7 @@ export default function Studio() {
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
+  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", split: "branch", arch: "arch", chat: "alert", stopped: "stop" } as const;
   const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", split: "等你确认拆分", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
@@ -341,13 +342,13 @@ export default function Studio() {
             {waiting === 0 && <div className="hint" style={{ padding: "10px 0" }}>现在没有需要你处理的事项。</div>}
             {overview.approvals.map((a) => (
               <div className="inbox-item" key={a.id}>
-                <div><span className="badge">审批</span> {a.role}请求执行 {a.tool}<span className="hint"> · {nameOf(a.project_id)}</span></div>
+                <div><span className="badge"><StateIcon name="shield" label="审批" /></span> {a.role}请求执行 {a.tool}<span className="hint"> · {nameOf(a.project_id)}</span></div>
                 <div className="btns"><button className="btn primary" onClick={() => openItem(a.project_id, a.requirement)} title="去处理" aria-label="去处理"><StateIcon name="next" /></button></div>
               </div>
             ))}
             {overview.attention.map((x) => (
               <div className="inbox-item" key={`${x.project_id}/${x.requirement}`}>
-                <div><span className="badge">{attentionLabel[x.kind]}</span> {x.kind === "chat" ? "" : x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
+                <div><span className="badge"><StateIcon name={ATTENTION_ICON[x.kind]} label={attentionLabel[x.kind]} /></span> {x.kind === "chat" ? "" : x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
                 <div className="btns"><button className="btn primary" onClick={() => openItem(x.project_id, x.requirement)} title="去看看" aria-label="去看看"><StateIcon name="next" /></button></div>
               </div>
             ))}
@@ -413,9 +414,9 @@ export default function Studio() {
                 const item = (key: string, label: string) => (
                   <button key={key} className={`nav-item ${!page && ovrPicked === key ? "on" : ""}`} onClick={() => show(OVR + key)}><span className="scope-name">{label}</span></button>
                 );
-                return !docs ? <div className="hint nav-empty">加载中…</div>
+                return !docs ? <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>
                   : !file ? <div className="hint nav-empty">还没有总体设计</div>
-                  : <>{ovrDraft && <div className="hint nav-empty">草稿，等你批准</div>}{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
+                  : <>{ovrDraft && <div className="hint nav-empty"><StateIcon name="pencil" label="草稿，等你批准" /></div>}{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
               })() : tab === "需求" ? <>
                 {requirements.length === 0 && <div className="hint nav-empty">还没有需求</div>}
                 {requirements.map((r) => (
@@ -459,9 +460,9 @@ export default function Studio() {
                   <span className="scope-name">结构自检</span>
                   <span className={`nav-state ${standards.structure.ran && standards.structure.ok && !standards.structure.outdated ? "done" : "attention"}`}>{!standards.structure.ran ? <StateIcon name="circle" label="未运行" /> : standards.structure.ok ? (standards.structure.outdated ? <StateIcon name="alert" label="内置框架版本更新，副本旧了" /> : <StateIcon name="check-circle" label="通过" />) : <><StateIcon name="alert" label={`${standards.structure.problems.length} 项问题`} />{standards.structure.problems.length}</>}</span>
                 </button>
-              </> : <div className="hint nav-empty">加载中…</div>)
+              </> : <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>)
               : tab === "会话" ? <SessionList sessions={agentSessions} picked={sesPicked ?? agentSessions[0]?.id ?? ""} onPick={(id) => show(SES + id)} />
-              : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onOpen={(path, at = 0) => { setLine(at); show(FILE + path); }} onSearch={(query) => api.search(projectId, workspace, query)} /> : <div className="hint nav-empty">加载中…</div>}
+              : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onOpen={(path, at = 0) => { setLine(at); show(FILE + path); }} onSearch={(query) => api.search(projectId, workspace, query)} /> : <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>}
             </div>
           </aside>
         )}
@@ -540,7 +541,7 @@ export default function Studio() {
                 onDiscard={() => act(() => api.archDiscard(project.id))}
                 onCompact={() => act(() => api.archCompact(project.id))}
               />
-            ) : <div className="stream hint">加载中…</div>)
+            ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>)
               : mode === "vibe" ? (chat ? (
               <VibeChat
                 key={`${project.id}/${chat.view.id}`}
@@ -553,7 +554,7 @@ export default function Studio() {
                 onClose={() => act(() => api.chatClose(project.id))}
                 onConvert={(name) => act(async () => { const made = await api.chatConvert(project.id, name); openRequirement(made.id); })}
               />
-            ) : <div className="stream hint">加载中…</div>)
+            ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>)
               : composing || (!detail && requirements.length === 0) ? (
                 <NewRequirement key={project.id} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
               ) : detail ? (
@@ -576,7 +577,7 @@ export default function Studio() {
                   onResumeArch={() => act(() => api.archResume(project.id, detail.view.summary.id))}
                   onDeclineArch={() => act(() => api.archDecline(project.id, detail.view.summary.id))}
                 />
-              ) : <div className="stream hint">加载中…</div>}
+              ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>}
           {questions}
           </aside>
         )}

@@ -25,7 +25,7 @@ export function OverallPage({ file, section, scaffold, onScaffold, draft, onAcce
       <div className="center-body">
         {draft && (
           <div className="note warn">
-            <b>草稿：</b>这是架构师写的，还没写进项目，主分支上现在没有总体设计。看过没问题就写进项目；要改的话在右边的架构会话里说。
+            <b><StateIcon name="pencil" label="草稿" />：</b>这是架构师写的，还没写进项目，主分支上现在没有总体设计。看过没问题就写进项目；要改的话在右边的架构会话里说。
             <div className="studio-actions"><button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /></button></div>
           </div>
         )}

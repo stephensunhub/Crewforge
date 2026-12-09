@@ -140,7 +140,7 @@ export function FileView({ path, content, where, line, onReveal }: { path: strin
         </div>
       </div>
       <div className="center-body wide-body">
-        {!content ? <div className="hint">加载中…</div>
+        {!content ? <div className="hint"><StateIcon name="spinner" label="加载中" spin /></div>
           : content.note ? <div className="hint">{content.note}</div>
           : markdown && mode === "text" ? <Md text={content.text} />
           : (

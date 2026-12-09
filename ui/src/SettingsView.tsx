@@ -25,7 +25,7 @@ export function SettingsView({ onError }: { onError: (m: string) => void }) {
     try { await run(); await load(); } catch (e) { onError(String(e)); }
   };
 
-  if (!page || !draft) return <div className="hint" style={{ padding: 20 }}>加载中…</div>;
+  if (!page || !draft) return <div className="hint" style={{ padding: 20 }}><StateIcon name="spinner" label="加载中" spin /></div>;
   const saved = page.settings;
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
   const number = (key: "concurrency" | "silence_minutes" | "pause_at_percent", min: number, max: number) => (

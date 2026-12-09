@@ -221,7 +221,7 @@ function LogTable({ filter, refreshKey, onOpen }: { filter: UsageFilter; refresh
           )}
         </div>
       </div>
-      {!data ? <div className="hint" style={{ padding: 16 }}>加载中…</div> : data.rows.length === 0 ? <div className="hint" style={{ padding: 16 }}>没有符合条件的调用。</div> : (
+      {!data ? <div className="hint" style={{ padding: 16 }}><StateIcon name="spinner" label="加载中" spin /></div> : data.rows.length === 0 ? <div className="hint" style={{ padding: 16 }}>没有符合条件的调用。</div> : (
         <div style={{ overflowX: "auto" }}>
           <table className="cost-table u-table">
             <thead><tr>{visible.map((c) => <th key={c.id}>{c.label}</th>)}</tr></thead>
@@ -348,7 +348,7 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
   const lastLoaded = useRef(Date.now());
   useEffect(() => { if (ov) lastLoaded.current = Date.now(); }, [ov]);
 
-  if (!ov) return <div className="hint" style={{ padding: 20 }}>加载中…</div>;
+  if (!ov) return <div className="hint" style={{ padding: 20 }}><StateIcon name="spinner" label="加载中" spin /></div>;
   const t = ov.summary;
   const counts: Record<Tab, number | null> = { logs: t.turns, model: ov.models.length, employee: ov.employees.length, project: ov.projects.length, purpose: null };
   const clearAll = () => { setProvider(null); setEmployee(null); setProject(null); setModel(null); setPurpose(null); setStatus(null); };

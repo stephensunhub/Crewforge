@@ -32,7 +32,7 @@ export function ModelsView({ onError }: { onError: (m: string) => void }) {
     }
   };
 
-  if (!page) return <div className="hint" style={{ padding: 20 }}>加载中…</div>;
+  if (!page) return <div className="hint" style={{ padding: 20 }}><StateIcon name="spinner" label="加载中" spin /></div>;
   const engine = page.engines.find((e) => e.provider === selected);
 
   return (
@@ -115,7 +115,7 @@ function EnginePanel({ engine, models, busy, act }: { engine: Engine; models: Mo
       <section className="panel-box">
         <h4 className="group-title">状态</h4>
         <table className="cost-table"><tbody>
-          <tr><td><b>可执行文件</b></td><td>{engine.installed ? <span>已检测到 · {engine.version}</span> : <span className="bad">没有检测到可用的 {engine.provider}</span>}</td></tr>
+          <tr><td><b>可执行文件</b></td><td>{engine.installed ? <span><StateIcon name="check-circle" label="已检测到" /> {engine.version}</span> : <span className="bad"><StateIcon name="alert" label={`没有检测到可用的 ${engine.provider}`} /></span>}</td></tr>
           <tr><td><b>路径</b></td><td>
             {copilot ? (
               <div style={{ display: "flex", gap: 8 }}>
