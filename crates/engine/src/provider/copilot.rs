@@ -163,6 +163,16 @@ impl CopilotParser {
                     });
                 }
             }
+            // 工具跑完：成功时结果在 result.content，失败时原因在 error.message
+            Some("tool.execution_complete") => {
+                let ok = d["success"].as_bool().unwrap_or(true);
+                let content = if ok {
+                    d["result"]["content"].as_str().or_else(|| d["result"]["detailedContent"].as_str())
+                } else {
+                    d["error"]["message"].as_str().or_else(|| d["result"]["content"].as_str())
+                };
+                out.push(AgentEvent::ToolResult { id: d["toolCallId"].as_str().unwrap_or_default().into(), content: content.unwrap_or_default().into(), is_error: !ok });
+            }
             Some("session.usage_checkpoint") => {
                 self.nano_aiu = d["totalNanoAiu"].as_u64().or(self.nano_aiu);
                 self.premium = d["totalPremiumRequests"].as_f64().or(self.premium);
@@ -315,6 +325,17 @@ mod tests {
         let AgentEvent::Result(r2) = p2.feed(r#"{"type":"result","exitCode":2}"#).pop().unwrap() else { panic!() };
         assert!(r2.is_error && r2.subtype == "exit_2");
         assert!(p2.feed("not json").is_empty());
+    }
+
+    #[test]
+    fn parses_tool_results_and_failures() {
+        // 字段结构取自本机 Copilot 会话记录里的 tool.execution_complete（2026-12-09，内容为示例）
+        let mut p = CopilotParser::new("sid".into());
+        let ok = r#"{"type":"tool.execution_complete","data":{"toolCallId":"t1","model":"m","success":true,"result":{"content":"a.txt","detailedContent":"a.txt\n"}}}"#;
+        assert_eq!(p.feed(ok), vec![AgentEvent::ToolResult { id: "t1".into(), content: "a.txt".into(), is_error: false }]);
+        let failed = r#"{"type":"tool.execution_complete","data":{"toolCallId":"t2","success":false,"error":{"message":"Permission denied","code":"denied"}}}"#;
+        assert_eq!(p.feed(failed), vec![AgentEvent::ToolResult { id: "t2".into(), content: "Permission denied".into(), is_error: true }]);
+        assert!(p.feed(r#"{"type":"tool.execution_complete","data":{}}"#).len() == 1, "字段缺失也不会崩，按空结果处理");
     }
 
     #[test]
