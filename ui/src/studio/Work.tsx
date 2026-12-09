@@ -200,7 +200,11 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
       </Stream>
       <Composer value={goal} onChange={setGoal} placeholder="例如：支付后 7 天内可以全额退款" onSubmit={submit}>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={nameFrom(goal) || "名称（可不填）"} aria-label="需求名称" />
-        <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="级别"><option>M</option><option>L</option><option>高风险</option></select>
+        <div className="seg" role="group" aria-label="级别">
+          {([["M", "level-m", "M：一般需求"], ["L", "level-l", "L：较大的需求"], ["高风险", "alert", "高风险：合并前要你看过改动"]] as const).map(([k, icon, tip]) => (
+            <button key={k} className={level === k ? "on" : ""} aria-pressed={level === k} onClick={() => setLevel(k)} title={tip} aria-label={tip}><StateIcon name={icon} /></button>
+          ))}
+        </div>
         <button className="btn primary" disabled={!goal.trim() || busy} onClick={submit} title="开始" aria-label="开始"><StateIcon name="play" /></button>
       </Composer>
     </>
