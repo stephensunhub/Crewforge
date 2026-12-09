@@ -595,6 +595,8 @@ export default function Studio() {
   );
 }
 
+const LEVEL_ICON: Record<string, string> = { M: "level-m", L: "level-l", 高风险: "alert", 架构: "arch" };
+
 /** 需求的状态：一个图标，具体是哪一步放在悬停提示里（详情页上方有进度条）。 */
 function ReqState({ status, level, running }: { status: string; level: string; running: boolean }) {
   const { steps, step } = stepOf(status, level);
@@ -606,7 +608,7 @@ function ReqState({ status, level, running }: { status: string; level: string; r
     : status === "待确认拆分" || status === "待确认架构" ? ["alert", "attention"]
     : status === "实施中" ? ["circle", "attention"]
     : ["play", "attention"];
-  return <span className={`nav-state ${tone}`}>{no && <span className="step-no">{no} </span>}<StateIcon name={icon} label={label} spin={running} /></span>;
+  return <span className={`nav-state ${tone}`}><StateIcon name={LEVEL_ICON[level] ?? "dot"} label={`级别：${level}`} /> {no && <span className="step-no">{no} </span>}<StateIcon name={icon} label={label} spin={running} /></span>;
 }
 
 /** 任务的状态：已完成 / 阻塞 / 进行中 / 待开始。 */
