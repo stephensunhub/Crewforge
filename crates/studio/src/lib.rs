@@ -11,6 +11,7 @@ pub mod maps;
 pub mod prompt;
 pub mod role;
 pub mod session;
+pub mod sessions;
 pub mod standards;
 pub mod transcript;
 pub mod upgrade;

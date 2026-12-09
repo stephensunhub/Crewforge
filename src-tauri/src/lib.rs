@@ -29,6 +29,7 @@ pub fn run() {
             studio::studio_unblock,
             studio::studio_docs,
             studio::studio_project_standards,
+            studio::studio_sessions,
             studio::studio_upgrade,
             studio::studio_upgrade_prepare,
             studio::studio_upgrade_accept,

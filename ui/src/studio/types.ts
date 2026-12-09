@@ -100,3 +100,10 @@ export interface UsagePageData { total: number; rows: CallRec[] }
 export interface ArchView { messages: { from: string; text: string }[]; files: string[]; diff: string; error: string; has_session: boolean; draft: DocFile | null }
 export interface ArchDetail { view: ArchView; running: boolean; activity: string[] }
 export interface UpgradeView { version: string; builtin: string; outdated: boolean; files: string[]; diff: string; problems: string[]; notes: string[] }
+export interface SessionRun { at: number; purpose: string; instruction: string; resumed: boolean; finished: boolean; failed: boolean; error: string; changed: string[]; cost_usd: number; duration_ms: number }
+export interface AgentSession {
+  id: string; role: string; role_name: string; engine: string; model: string;
+  /** 需求 | 任务 | 对话 | 架构 */
+  kind: string; target: string; requirement: string; requirement_name: string; requirement_status: string;
+  read_only: boolean; active: boolean; last_at: number; cost_usd: number; changed: string[]; runs: SessionRun[];
+}

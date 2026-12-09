@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::ARCH;
-use crewforge_studio::{arch, auto, docs, files, implement, standards, transcript, upgrade, vibe};
+use crewforge_studio::{arch, auto, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -961,6 +961,14 @@ pub async fn studio_docs(project_id: String) -> Result<docs::View> {
 pub async fn studio_project_standards(project_id: String) -> Result<standards::View> {
     let app = data()?;
     standards::view(app.root(), &project(&app, &project_id)?).await.map_err(text)
+}
+
+/// 会话页：项目里所有 agent 会话，活跃的在最上面。
+#[tauri::command]
+pub async fn studio_sessions(studio: State<'_, Studio>, project_id: String) -> Result<Vec<sessions::Session>> {
+    let app = data()?;
+    let running: Vec<String> = studio.0.lock().unwrap().running.iter().filter(|(p, _)| *p == project_id).map(|(_, k)| k.clone()).collect();
+    sessions::list(&app, &project(&app, &project_id)?, &running).map_err(text)
 }
 
 /// 项目里框架副本的升级：看状态、准备（换新版到升级分支）、合并、放弃。不经过模型，很快。

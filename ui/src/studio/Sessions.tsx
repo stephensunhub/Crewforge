@@ -1,0 +1,81 @@
+// 会话页：项目里所有 agent 会话（需求、任务、对话、架构会话里的每一个），活跃的在最上面，能跳到关联的需求。
+import { PURPOSE } from "./Transcript";
+import type { AgentSession } from "./types";
+
+const ago = (at: number) => {
+  const s = Math.max(0, Math.round((Date.now() - at) / 1000));
+  if (s < 60) return "刚刚";
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  return `${Math.floor(s / 86400)} 天前`;
+};
+const money = (usd: number) => (usd > 0 ? `$${usd.toFixed(2)}` : "");
+
+/** 会话的名字：它在做什么。 */
+export function sessionTitle(s: AgentSession): string {
+  if (s.kind === "架构") return "架构会话";
+  if (s.kind === "对话") return `对话 ${s.target}`;
+  const name = s.requirement_name ? ` ${s.requirement_name}` : "";
+  return s.kind === "任务" ? `任务 ${s.target}${name}` : `需求 ${s.requirement}${name}`;
+}
+
+/** 左边的列表。 */
+export function SessionList({ sessions, picked, onPick }: { sessions: AgentSession[]; picked: string; onPick: (id: string) => void }) {
+  if (sessions.length === 0) return <div className="hint nav-empty">还没有会话。角色第一次执行时会出现在这里。</div>;
+  const row = (s: AgentSession) => (
+    <button key={s.id} className={`nav-item ses-row ${picked === s.id ? "on" : ""}`} onClick={() => onPick(s.id)} title={s.id}>
+      <span className={`ses-dot ${s.active ? "live" : ""}`} aria-label={s.active ? "活跃" : "空闲"} />
+      <span className="ses-main">
+        <span className="scope-name"><b className={`who ${s.role}`}>{s.role_name}</b> {sessionTitle(s)}</span>
+        <span className="hint">{s.active ? "执行中" : ago(s.last_at)}{s.changed.length > 0 ? ` · 改了 ${s.changed.length} 个文件` : s.read_only ? " · 只读" : ""}{money(s.cost_usd) && ` · ${money(s.cost_usd)}`}</span>
+      </span>
+    </button>
+  );
+  const active = sessions.filter((s) => s.active);
+  const rest = sessions.filter((s) => !s.active);
+  return (
+    <>
+      {active.length > 0 && <details className="nav-group" open><summary>活跃<span className="nav-state done">{active.length}</span></summary>{active.map(row)}</details>}
+      <details className="nav-group" open><summary>{active.length > 0 ? "其他会话" : "全部会话"}<span className="nav-state">{rest.length}</span></summary>{rest.map(row)}</details>
+    </>
+  );
+}
+
+/** 中间：选中的会话详情和每一轮执行。 */
+export function SessionPage({ session, onJump }: { session: AgentSession | undefined; onJump: (s: AgentSession) => void }) {
+  if (!session) return <div className="placeholder"><h2>选一个会话</h2><div className="hint">左边是项目里所有 agent 会话，活跃的在最上面。</div></div>;
+  const jump = session.kind === "架构" ? "去总体设计" : session.kind === "对话" ? "去 Vibe 对话" : `去需求 ${session.requirement}`;
+  const runs = [...session.runs].reverse();
+  return (
+    <>
+      <div className="center-head">
+        <div className="center-title"><b>{session.role_name} · {sessionTitle(session)}</b><span className="hint">{session.active ? "正在执行" : `最近活动 ${ago(session.last_at)}`}</span></div>
+        <div className="studio-actions"><button className="btn primary" onClick={() => onJump(session)}>{jump}</button></div>
+      </div>
+      <div className="center-body">
+        <table className="md-table">
+          <tbody>
+            <tr><td>会话号</td><td><code>{session.id}</code></td></tr>
+            <tr><td>引擎</td><td>{session.engine}{session.model && ` · ${session.model}`}{session.read_only && " · 只读"}</td></tr>
+            {session.requirement && <tr><td>关联的需求</td><td>{session.requirement} {session.requirement_name}（{session.requirement_status || "状态未知"}）</td></tr>}
+            <tr><td>执行了</td><td>{session.runs.length} 轮{money(session.cost_usd) && ` · 费用约 ${money(session.cost_usd)}`}</td></tr>
+            <tr><td>改过的文件</td><td>{session.changed.length === 0 ? "没有改过文件" : session.changed.join("、")}</td></tr>
+            <tr><td>在终端里接着说</td><td><code>claude --resume {session.id}</code>（要先进到这个会话的工作区；需求里的“接管”按钮会自动做）</td></tr>
+          </tbody>
+        </table>
+        <h3 className="ses-h">每一轮</h3>
+        <ol className="ses-runs">
+          {runs.map((r, i) => (
+            <li key={`${r.at}-${i}`}>
+              <div><b>{PURPOSE[r.purpose] ?? r.purpose}</b> <span className="hint">{ago(r.at)}{r.resumed ? " · 续用会话" : " · 新会话"}{r.duration_ms > 0 && ` · ${Math.round(r.duration_ms / 1000)} 秒`}{money(r.cost_usd) && ` · ${money(r.cost_usd)}`}</span>
+                {!r.finished ? <span className="nav-state attention"> · 没有结束</span> : r.failed ? <span className="nav-state attention"> · 失败</span> : <span className="nav-state done"> · 完成</span>}</div>
+              {r.instruction && <div className="hint">{r.instruction}</div>}
+              {r.failed && r.error && <div className="note bad">{r.error}</div>}
+              {r.changed.length > 0 && <div className="hint">改了：{r.changed.join("、")}</div>}
+            </li>
+          ))}
+        </ol>
+      </div>
+    </>
+  );
+}

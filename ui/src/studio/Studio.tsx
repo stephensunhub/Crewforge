@@ -11,10 +11,11 @@ import { DocsPage } from "./Docs";
 import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
+import { SessionList, SessionPage } from "./Sessions";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
-import type { Approval, AutoDetail, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
+import type { AgentSession, Approval, AutoDetail, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -25,8 +26,9 @@ const DOC = "doc:";
 const FILE = "file:";
 const STD = "std:";
 const OVR = "ovr:";
+const SES = "ses:";
 
-type Tab = "总体设计" | "需求" | "文档" | "目录" | "规范";
+type Tab = "总体设计" | "需求" | "文档" | "目录" | "规范" | "会话";
 type Mode = "spec" | "vibe";
 type Dialog =
   | { kind: "company" }
@@ -49,6 +51,7 @@ const ICONS = {
   company: "M3 14V3h6v11M9 6.5h4V14M2 14h12M5 5.5h2M5 8h2M5 10.5h2",
   model: "M8 2l5 3v6l-5 3-5-3V5zM3 5l5 3 5-3M8 8v6",
   arch: "M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3",
+  session: "M2.5 3h11v7H8.5L5.5 13v-3h-3zM5 6h6M5 8h4",
   rules: "M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4zM5.8 8l1.6 1.6L10.4 6.6",
   usage: "M3 13V8M8 13V3M13 13v-7",
   settings: "M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4",
@@ -56,7 +59,7 @@ const ICONS = {
 const Icon = ({ name }: { name: keyof typeof ICONS }) => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>
 );
-const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "总体设计", icon: "arch" }, { tab: "需求", icon: "spec" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }];
+const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "总体设计", icon: "arch" }, { tab: "需求", icon: "spec" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }, { tab: "会话", icon: "session" }];
 const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string }[] = [
   { page: "models", icon: "model", label: "模型" },
   { page: "usage", icon: "usage", label: "用量" },
@@ -84,6 +87,7 @@ export default function Studio() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
+  const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
   const [content, setContent] = useState<FileContent | null>(null);
   /** 从搜索结果打开文件时要定位的行；0 是不定位 */
   const [line, setLine] = useState(0);
@@ -136,6 +140,7 @@ export default function Studio() {
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
       const upgrading = rules ? await api.upgrade(at.projectId) : null;
+      const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
       const thread = at.tab === "总体设计" ? ARCH : at.mode === "vibe" ? talk?.view.id ?? "" : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
       const sessions = thread ? await api.resumable(at.projectId, thread) : [];
@@ -143,6 +148,7 @@ export default function Studio() {
       setEntries(log); setResumable(sessions);
       if (rules) setStandards(rules);
       if (upgrading) setUpgrade(upgrading);
+      if (agents) setAgentSessions(agents);
       setRequirements(list); setAutoState(pushing);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setArchDetail(architect); setContent(file);
@@ -197,7 +203,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setUpgrade(null); setContent(null); setArchDetail(null); setAutoState(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setAutoState(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -241,7 +247,7 @@ export default function Studio() {
   const newRequirement = () => { setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
     setPage("");
-    if (next === "需求" && shown.startsWith(OVR)) setShown("req");
+    if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(SES))) setShown("req");
     if (next === tab) setLeftOpen((v) => !v);
     else { setTab(next); setLeftOpen(true); }
   };
@@ -262,13 +268,20 @@ export default function Studio() {
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
   const stdPicked = shown.startsWith(STD) ? shown.slice(STD.length) : null;
-  const onRequirement = docPicked === null && !filePicked && stdPicked === null && !shown.startsWith(OVR);
+  const onRequirement = docPicked === null && !filePicked && stdPicked === null && !shown.startsWith(OVR) && !shown.startsWith(SES);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
+  const sesPicked = shown.startsWith(SES) ? shown.slice(SES.length) : null;
   const ovrReal = docs?.files.find((f) => f.path === OVERALL_PATH);
   /** 项目里还没有总体设计时，显示架构师写的、等你批准的草稿 */
   const ovrDraft = !ovrReal ? archDetail?.view.draft ?? undefined : undefined;
   const ovrFile = ovrReal ?? ovrDraft;
+  /** 从会话页跳到它关联的地方：需求、Vibe 对话或总体设计（架构会话） */
+  const jumpToSession = (s: AgentSession) => {
+    if (s.kind === "架构") { setTab("总体设计"); setRightOpen(true); setPage(""); return; }
+    setTab("需求");
+    if (s.kind === "对话") openChat(); else openRequirement(s.requirement);
+  };
   const acceptArch = () => act(() => api.archAccept(project!.id));
   /** 右边的对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
   const archChat = tab === "总体设计";
@@ -446,6 +459,7 @@ export default function Studio() {
                   <span className={`nav-state ${standards.structure.ran && standards.structure.ok && !standards.structure.outdated ? "done" : "attention"}`}>{!standards.structure.ran ? "未运行" : standards.structure.ok ? (standards.structure.outdated ? "版本旧" : "✓") : `${standards.structure.problems.length} 项问题`}</span>
                 </button>
               </> : <div className="hint nav-empty">加载中…</div>)
+              : tab === "会话" ? <SessionList sessions={agentSessions} picked={sesPicked ?? agentSessions[0]?.id ?? ""} onPick={(id) => show(SES + id)} />
               : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onOpen={(path, at = 0) => { setLine(at); show(FILE + path); }} onSearch={(query) => api.search(projectId, workspace, query)} /> : <div className="hint nav-empty">加载中…</div>}
             </div>
             {tab === "需求" && autoState && project && (
@@ -469,6 +483,7 @@ export default function Studio() {
               </div>
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
+            : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (

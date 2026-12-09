@@ -4,7 +4,7 @@ import { Md } from "../common";
 import type { Entry, Live } from "./types";
 
 const ROLE: Record<string, string> = { architect: "架构师", tester: "测试", developer: "开发" };
-const PURPOSE: Record<string, string> = { design: "写设计", review: "复核设计", cases: "写用例", split: "拆任务", revise: "按意见修改", discuss: "讨论", arch: "架构会话", compact: "压缩会话", setup: "搭测试框架", test: "写测试", implement: "实现", maps: "更新地图", vibe: "小改动", manual: "手动执行" };
+export const PURPOSE: Record<string, string> = { design: "写设计", review: "复核设计", cases: "写用例", split: "拆任务", revise: "按意见修改", discuss: "讨论", arch: "架构会话", compact: "压缩会话", setup: "搭测试框架", test: "写测试", implement: "实现", maps: "更新地图", vibe: "小改动", manual: "手动执行" };
 
 type Result = { content: string; is_error: boolean };
 const text = (value: unknown) => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2));
