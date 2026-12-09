@@ -512,7 +512,7 @@ export default function Studio() {
           <aside className="chat">
             <div className="chat-head">
               {archChat ? (
-                <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? "执行中" : "基础设施和总体架构"}</span></div>
+                <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? <StateIcon name="spinner" label="执行中" spin /> : "基础设施和总体架构"}</span></div>
               ) : <>
               <div className="seg wide-seg" role="tablist" aria-label="对话方式">
                 <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")} title="Spec：围绕一个需求，逐步推进" aria-label="Spec"><StateIcon name="spec" /></button>

@@ -33,7 +33,7 @@ export function SessionList({ sessions, picked, onPick }: { sessions: AgentSessi
       <span className="ses-main">
         <span className="scope-name"><b className={`who ${s.role}`}>{s.role_name}</b> {sessionTitle(s)}</span>
         <span className="hint">{purposes(s)}</span>
-        <span className="hint">{s.active ? "执行中" : ago(s.last_at)}{s.changed.length > 0 ? ` · 改了 ${s.changed.length} 个文件` : s.read_only ? " · 只读" : ""}{money(s.cost_usd) && ` · ${money(s.cost_usd)}`}</span>
+        <span className="hint">{s.active ? <StateIcon name="spinner" label="执行中" spin /> : ago(s.last_at)}{s.changed.length > 0 ? <> · <StateIcon name="pencil" label={`改了 ${s.changed.length} 个文件`} />{s.changed.length}</> : s.read_only ? <> · <StateIcon name="lock" label="只读" /></> : ""}{money(s.cost_usd) && ` · ${money(s.cost_usd)}`}</span>
       </span>
     </button>
   );
@@ -62,7 +62,7 @@ export function SessionPage({ session, onJump }: { session: AgentSession | undef
         <table className="md-table">
           <tbody>
             <tr><td>会话号</td><td><code>{session.id}</code></td></tr>
-            <tr><td>引擎</td><td>{session.engine}{session.model && ` · ${session.model}`}{session.read_only && " · 只读"}</td></tr>
+            <tr><td>引擎</td><td>{session.engine}{session.model && ` · ${session.model}`}{session.read_only && <> · <StateIcon name="lock" label="只读" /></>}</td></tr>
             {session.kind === "准备" && <tr><td>说明</td><td>这是已经取消的旧“项目准备”功能留下的会话，不对应任何需求。现在选型和总体架构都在“总体设计”里的架构会话中做。</td></tr>}
             {session.requirement && <tr><td>关联的需求</td><td>{session.requirement} {session.requirement_name}（{session.requirement_status || "状态未知"}）</td></tr>}
             <tr><td>执行了</td><td>{session.runs.length} 轮{money(session.cost_usd) && ` · 费用约 ${money(session.cost_usd)}`}</td></tr>
@@ -74,7 +74,7 @@ export function SessionPage({ session, onJump }: { session: AgentSession | undef
         <ol className="ses-runs">
           {runs.map((r, i) => (
             <li key={`${r.at}-${i}`}>
-              <div><b><PurposeIcon purpose={r.purpose} /></b> <span className="hint">{ago(r.at)}{r.resumed ? " · 续用会话" : " · 新会话"}{r.duration_ms > 0 && ` · ${Math.round(r.duration_ms / 1000)} 秒`}{money(r.cost_usd) && ` · ${money(r.cost_usd)}`}</span>
+              <div><b><PurposeIcon purpose={r.purpose} /></b> <span className="hint">{ago(r.at)}{r.resumed ? <> · <StateIcon name="refresh" label="续用会话" /></> : <> · <StateIcon name="plus" label="新会话" /></>}{r.duration_ms > 0 && ` · ${Math.round(r.duration_ms / 1000)} s`}{money(r.cost_usd) && ` · ${money(r.cost_usd)}`}</span>
                 {!r.finished ? <span className="nav-state attention"> <StateIcon name="alert" label="没有结束" /></span> : r.failed ? <span className="nav-state bad"> <StateIcon name="x" label="失败" /></span> : <span className="nav-state done"> <StateIcon name="check-circle" label="完成" /></span>}</div>
               {r.instruction && <div className="hint">{r.instruction}</div>}
               {r.failed && r.error && <div className="note bad">{r.error}</div>}
