@@ -226,6 +226,24 @@ async fn project_files_are_listed_and_read_only_inside_the_workspace() {
         assert!(files::read(&root, &f.project, "", bad).is_err(), "{bad}");
     }
     assert!(files::list(&root, &f.project, "../x").await.is_err());
+
+    // 搜索：已跟踪的和没忽略的新文件能搜到；被忽略的、二进制、符号链接指向的都不出现
+    std::fs::write(f.project.path.join("新文件.txt"), "第一行\nHello 退款流程\n").unwrap();
+    std::fs::write(f.project.path.join("ignored/y.txt"), "退款流程").unwrap();
+    std::fs::write(f.tmp.path().join("secret"), "退款流程").unwrap();
+    std::os::unix::fs::symlink(f.tmp.path().join("secret"), f.project.path.join("link.txt")).unwrap();
+    let found = files::search(&root, &f.project, "", "退款流程").await.unwrap();
+    assert_eq!(found.hits, [files::Hit { path: "新文件.txt".into(), line: 2, text: "Hello 退款流程".into() }]);
+    assert!(files::search(&root, &f.project, "", "hello 退款").await.unwrap().hits.len() == 1, "不分大小写");
+    assert!(files::search(&root, &f.project, "", "绝对不存在的字").await.unwrap().hits.is_empty());
+    assert!(files::search(&root, &f.project, "", "-x").await.unwrap().hits.is_empty(), "以 - 开头也只是一段字");
+    assert!(files::search(&root, &f.project, "", "退").await.is_err(), "太短");
+    assert!(files::search(&root, &f.project, "009", "退款").await.is_err());
+    assert!(files::search(&root, &f.project, "001", "退款").await.unwrap().hits.iter().any(|h| h.path.starts_with("docs/设计/")), "分支工作区里看得到未合并的设计");
+    let many: String = (0..250).map(|i| format!("需要找的词 {i}\n")).collect();
+    std::fs::write(f.project.path.join("很多.txt"), many).unwrap();
+    let found = files::search(&root, &f.project, "", "需要找的词").await.unwrap();
+    assert!(found.truncated && found.hits.len() == 200);
     assert!(files::list(&root, &f.project, "009").await.is_err());
 }
 

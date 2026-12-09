@@ -79,6 +79,8 @@ export default function Studio() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
   const [content, setContent] = useState<FileContent | null>(null);
+  /** 从搜索结果打开文件时要定位的行；0 是不定位 */
+  const [line, setLine] = useState(0);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [resumable, setResumable] = useState<ResumeTarget[]>([]);
   const [terminalOpen, setTerminalOpen] = useState(false);
@@ -408,7 +410,7 @@ export default function Studio() {
                 ))}
                 <button className={`nav-item ${!page && stdPicked === "" ? "on" : ""}`} onClick={() => show(STD)}><span className="scope-name">门禁状态</span></button>
               </> : <div className="hint nav-empty">加载中…</div>)
-              : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onPick={(path) => show(FILE + path)} /> : <div className="hint nav-empty">加载中…</div>}
+              : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onOpen={(path, at = 0) => { setLine(at); show(FILE + path); }} onSearch={(query) => api.search(projectId, workspace, query)} /> : <div className="hint nav-empty">加载中…</div>}
             </div>
             {tab === "需求" && autoState && project && (
               <AutoBar key={project.id} detail={autoState} onChange={(enabled, maxCalls) => act(() => api.setAuto(project.id, enabled, maxCalls))} />
@@ -431,7 +433,7 @@ export default function Studio() {
             ) : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
-                <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
+                <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
               ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} />
               : requirements.length === 0 && (
                 <div className="placeholder">

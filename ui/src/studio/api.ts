@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ResumeTarget, Delta, Entry, FileContent, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary, Proposal } from "./types";
+import type { ResumeTarget, Delta, Entry, FileContent, Found, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary, Proposal } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -30,6 +30,7 @@ export const api = {
   setAuto: (projectId: string, enabled: boolean, maxCalls: number) => invoke<void>("studio_set_auto", { projectId, enabled, maxCalls }),
   files: (projectId: string, workspace: string) => invoke<Listing>("studio_files", { projectId, workspace }),
   file: (projectId: string, workspace: string, path: string) => invoke<FileContent>("studio_file", { projectId, workspace, path }),
+  search: (projectId: string, workspace: string, query: string) => invoke<Found>("studio_search", { projectId, workspace, query }),
   reveal: (projectId: string, workspace: string, path: string) => invoke<void>("studio_reveal", { projectId, workspace, path }),
   docs: (projectId: string) => invoke<Docs>("studio_docs", { projectId }),
   projectStandards: (projectId: string) => invoke<Standards>("studio_project_standards", { projectId }),

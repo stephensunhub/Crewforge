@@ -7,6 +7,9 @@ use crewforge_store::app::Project;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+/// 搜索最多返回这么多处，多了提示缩小范围。
+const MAX_HITS: usize = 200;
+
 /// 超过这个大小的文件不读内容。
 const LIMIT: u64 = 400_000;
 
@@ -83,4 +86,59 @@ pub fn read(data_root: &Path, project: &Project, workspace: &str, path: &str) ->
         Ok(text) if !text.contains('\0') => Ok(Content { text, note: String::new() }),
         _ => Ok(Content { text: String::new(), note: "不是文本文件".into() }),
     }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Hit {
+    pub path: String,
+    /// 从 1 开始
+    pub line: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    /// 命中太多，只给了前面一部分
+    pub truncated: bool,
+}
+
+/// 在工作区的文本文件里找一段字（不分大小写、不是正则）。范围和 `list` 一致：已跟踪的加上没被忽略的新文件。
+pub async fn search(data_root: &Path, project: &Project, workspace: &str, query: &str) -> Result<Found> {
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        bail!("至少输入两个字再搜");
+    }
+    if query.chars().count() > 200 || query.contains('\n') {
+        bail!("搜索内容太长，或含有换行");
+    }
+    let root = root_of(data_root, project, workspace)?;
+    // quotepath=false：中文文件名按原样输出；-I 跳过二进制；-e 之后才是内容，以 - 开头也不会被当成选项
+    let out = tokio::process::Command::new("git")
+        .current_dir(&root)
+        .args(["-c", "core.quotepath=false", "grep", "-n", "-I", "-i", "-F", "--no-color", "--untracked", "-e", query, "--", "."])
+        .output()
+        .await
+        .context("无法运行 git")?;
+    // 退出码 1 是没有命中
+    if !out.status.success() && out.status.code() != Some(1) {
+        bail!("搜索失败：{}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    let mut hits = Vec::new();
+    let mut truncated = false;
+    for row in String::from_utf8_lossy(&out.stdout).lines() {
+        let mut parts = row.splitn(3, ':');
+        let (Some(path), Some(line), Some(text)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let Ok(line) = line.parse::<usize>() else { continue };
+        // 符号链接不跟，和读文件时一样；已经删掉但还在索引里的也不列
+        if !root.join(path).symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        if hits.len() == MAX_HITS {
+            truncated = true;
+            break;
+        }
+        hits.push(Hit { path: path.to_string(), line, text: text.trim().chars().take(200).collect() });
+    }
+    Ok(Found { hits, truncated })
 }

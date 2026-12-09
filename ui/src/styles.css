@@ -169,6 +169,18 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .center-body.wide-body > * { max-width: 1100px; }
 .source { margin: 0; padding: 10px 0; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); font: 12px/1.65 ui-monospace, "SF Mono", Menlo, monospace; }
 .source div { white-space: pre; padding-right: 14px; }
+.source .hit { background: var(--accent-soft); }
+.tok-c { color: var(--muted); font-style: italic; }
+.tok-s { color: var(--ok); font-style: normal; }
+.tok-n { color: var(--b3); font-style: normal; }
+.tok-k { color: var(--b1); font-style: normal; }
+.tree-search { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; align-items: center; padding: 2px 4px 6px; background: var(--panel); }
+.tree-search input { padding: 3px 8px; font-size: 12px; }
+.tree-hits { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.hit-file { padding: 6px 8px 2px; font-size: 11px; font-weight: 600; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hit-line { min-height: 22px; font-size: 12px; gap: 8px; }
+.hit-line .scope-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+.hit-no { flex: none; min-width: 26px; text-align: right; color: var(--muted); }
 .source span { display: inline-block; width: 46px; padding-right: 12px; text-align: right; color: var(--muted); user-select: none; }
 
 /* 进度条 */

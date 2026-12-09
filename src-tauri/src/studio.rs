@@ -948,6 +948,12 @@ pub async fn studio_file(project_id: String, workspace: String, path: String) ->
 }
 
 #[tauri::command]
+pub async fn studio_search(project_id: String, workspace: String, query: String) -> Result<files::Found> {
+    let app = data()?;
+    files::search(app.root(), &project(&app, &project_id)?, &workspace, &query).await.map_err(text)
+}
+
+#[tauri::command]
 pub async fn studio_reveal(project_id: String, workspace: String, path: String) -> Result<()> {
     let app = data()?;
     let full = files::resolve(app.root(), &project(&app, &project_id)?, &workspace, &path).map_err(text)?;

@@ -51,6 +51,8 @@ export interface Standards {
 }
 export interface Listing { root: string; files: string[]; changed: string[] }
 export interface FileContent { text: string; note: string }
+export interface Hit { path: string; line: number; text: string }
+export interface Found { hits: Hit[]; truncated: boolean }
 export interface Entry { at: number; kind: string; role: string; data: Record<string, unknown> }
 /** 正在生成、还没成条的文字 */
 export interface Live { text: string; thinking: string }
