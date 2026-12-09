@@ -263,7 +263,7 @@ export default function Studio() {
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
-  const attentionLabel = { approval: "等你批准", review: "等你看改动", split: "等你确认拆分", chat: "等你处理", stopped: "停下了" } as const;
+  const attentionLabel = { approval: "等你批准", review: "等你看改动", split: "等你确认拆分", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
@@ -282,6 +282,9 @@ export default function Studio() {
     setTab("需求");
     if (s.kind === "对话") openChat(); else openRequirement(s.requirement);
   };
+  /** 带着话跳到架构会话：输入框里预填好，由你确认后发送 */
+  const [archPrefill, setArchPrefill] = useState({ key: 0, text: "" });
+  const goArch = (text: string) => { setArchPrefill((old) => ({ key: old.key + 1, text })); setTab("总体设计"); setPage(""); setRightOpen(true); };
   const acceptArch = () => act(() => api.archAccept(project!.id));
   /** 右边的对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
   const archChat = tab === "总体设计";
@@ -533,6 +536,7 @@ export default function Studio() {
                 key={project.id}
                 detail={archDetail}
                 hasOverall={!!ovrReal}
+                prefill={archPrefill}
                 entries={entries}
                 live={lives[`${project.id}/${ARCH}`] ?? QUIET}
                 onStop={() => act(() => api.stop(project.id, ARCH))}
@@ -573,6 +577,9 @@ export default function Studio() {
                   onUnblock={(role, comment) => act(() => api.unblock(project.id, detail.view.summary.id, role, comment))}
                   onConfirmSplit={(items) => act(async () => { const made = await api.confirmSplit(project.id, detail.view.summary.id, items); openRequirement(made.id); })}
                   onDeclineSplit={() => act(() => api.declineSplit(project.id, detail.view.summary.id))}
+                  onGoArch={(reason) => goArch(`需求 ${detail.view.summary.id} ${detail.view.summary.name} 需要先改架构：${reason}\n\n请评估，需要的话按这个需求的要求更新总体设计。`)}
+                  onResumeArch={() => act(() => api.archResume(project.id, detail.view.summary.id))}
+                  onDeclineArch={() => act(() => api.archDecline(project.id, detail.view.summary.id))}
                 />
               ) : <div className="stream hint">加载中…</div>}
           {questions}

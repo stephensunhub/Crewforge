@@ -384,3 +384,71 @@ async fn a_scaffold_requirement_goes_straight_to_approval_with_only_the_architec
     assert_eq!(f.view().summary.status, "待实施", "{}", f.view().error);
     assert_eq!(*seen.0.lock().unwrap(), ["架构师", "架构师"]);
 }
+
+/// 架构师认为要先改架构：什么都不写，回复以“需要改架构：”开头。
+const NEED_ARCH: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"需要改架构：要引入 Redis 做会话缓存，总体设计的技术栈里没有","usage":{}}'; exit 0"#;
+
+#[tokio::test]
+async fn a_requirement_that_needs_an_architecture_change_waits_and_resumes_after_the_architecture_session() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款，并用 Redis 缓存会话").await.unwrap();
+    f.fake(NEED_ARCH, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待确认架构", "{}", view.error);
+    assert_eq!(view.arch_reason, "要引入 Redis 做会话缓存，总体设计的技术栈里没有");
+    assert!(!view.arch_updated && view.designs.is_empty(), "什么都没写");
+    assert_eq!(*seen.0.lock().unwrap(), ["架构师"], "没有往下走");
+
+    // 在架构会话里改完并合进主分支（这里用一条提交和一个事件代替）
+    std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
+    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n加了 Redis\n").unwrap();
+    git(&f.project.path, &["add", "-A"]);
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "架构修改：加 Redis"]);
+    f.app.append_event("arch_merged", Some(&f.project.id), serde_json::json!({"files": ["docs/技术设计/总体设计.md"]})).unwrap();
+    assert!(f.view().arch_updated, "提出之后架构会话合并过改动");
+
+    // 继续：主分支并进需求分支，回到设计，这次架构师按最新的写
+    flow::resume_after_arch(&mut f.app, &f.project, "001").await.unwrap();
+    assert_eq!(f.view().summary.status, "设计");
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    assert!(std::fs::read_to_string(worktree.join("docs/技术设计/总体设计.md")).unwrap().contains("Redis"), "需求分支上能看到新的总体设计");
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待批准", "{}", f.view().error);
+    // 状态不对时不能操作
+    assert!(flow::resume_after_arch(&mut f.app, &f.project, "001").await.is_err());
+    assert!(flow::decline_arch(&mut f.app, &f.project, "001").await.is_err());
+}
+
+#[tokio::test]
+async fn declining_the_architecture_change_writes_the_design_against_the_current_architecture() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款，并用 Redis 缓存会话").await.unwrap();
+    f.fake(NEED_ARCH, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待确认架构");
+
+    flow::decline_arch(&mut f.app, &f.project, "001").await.unwrap();
+    assert_eq!(f.view().summary.status, "设计");
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待批准", "{}", f.view().error);
+    assert!(f.messages().contains("不改架构"), "要告诉架构师不要再提");
+}
+
+#[tokio::test]
+async fn a_scaffold_requirement_is_never_sent_to_the_architecture_session() {
+    // 骨架需求本来就是在总体设计的基础上做的，提示里没有“需要改架构”这一条
+    let mut f = fixture();
+    std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
+    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n\n## 目标与约束\n\n给谁用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n").unwrap();
+    git(&f.project.path, &["add", "-A"]);
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "总体设计"]);
+    flow::create_scaffold(&f.project).await.unwrap();
+    f.fake("mkdir -p docs/设计; echo '# 设计' > docs/设计/001-项目骨架.md", "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &Roles::default()).await.unwrap();
+    assert!(!f.messages().contains("需要改架构"));
+}

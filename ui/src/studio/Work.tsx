@@ -6,7 +6,7 @@ import { Transcript } from "./Transcript";
 import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
 export const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
-export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成", 待确认拆分: "确认拆分", 已拆分: "已拆分" };
+export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成", 待确认拆分: "确认拆分", 待确认架构: "确认架构", 已拆分: "已拆分" };
 /** 不会再往下走的状态 */
 export const finished = (status: string) => status === "完成" || status === "已拆分";
 
@@ -20,8 +20,8 @@ export function Diff({ text }: { text: string }) {
 function Progress({ status, level }: { status: string; level: string }) {
   // 骨架需求的需求和任务都是架构师的，没有开发复核和测试写用例
   const steps = level === "架构" ? STEPS.filter((s) => s !== "复核" && s !== "用例") : STEPS;
-  const step = steps.indexOf(status === "待审" ? "实施中" : status === "待确认拆分" ? "设计" : status);
-  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分") ? status : s];
+  const step = steps.indexOf(status === "待审" ? "实施中" : status === "待确认拆分" || status === "待确认架构" ? "设计" : status);
+  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认架构") ? status : s];
   return (
     <ol className="progress" aria-label="进度">
       {steps.map((s, i) => (
@@ -220,7 +220,7 @@ function SplitEditor({ proposals, onConfirm, onDecline }: { proposals: Proposal[
   );
 }
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock, onConfirmSplit, onDeclineSplit }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onGoArch, onResumeArch, onDeclineArch }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -235,6 +235,10 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onUnblock: (role: string, comment: string) => Promise<void> | void;
   onConfirmSplit: (items: Proposal[]) => void;
   onDeclineSplit: () => void;
+  /** 要先改架构：去架构会话处理（把原因带过去）、架构改好后继续、不改架构 */
+  onGoArch: (reason: string) => void;
+  onResumeArch: () => void;
+  onDeclineArch: () => void;
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
@@ -251,11 +255,19 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
 
   const act = (label: string, run: () => void) => <button className="btn primary" onClick={run}>{label}</button>;
   const [say, button]: [string, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
+    : status === "待确认架构" ? [`架构师认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}`, <>
+        {act("去架构会话处理", () => onGoArch(view.arch_reason))}
+        <button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "" : "架构会话里还没有合并新的改动"} onClick={onResumeArch}>架构已更新，继续</button>
+        <button className="btn" onClick={onDeclineArch}>不改架构，按现有的写</button>
+      </>]
     : status === "已拆分" ? ["已经拆成其他需求，这个到此为止。", null]
     : status === "待批准" ? ["设计和用例好了，在左边点开看。批准后合进主分支，然后拆任务。", act("批准设计和用例", onApprove)]
     : status === "待实施" ? ["任务清单就绪。按依赖顺序逐个做：写测试 → 实现 → 检查通过后合并。", act("开始实施", onImplement)]
     : status === "待审" ? ["改了检查配置，或需求是高风险。看过中间的“改动”页再合并。", act("看过了，合并并继续", onAccept)]
-    : status === "实施中" ? (blocked ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null] : ["从当前任务接着做。", act("继续实施", onImplement)])
+    : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。总体设计只能在架构会话里改。`, <>
+        {act("去架构会话处理", () => onGoArch(blocked.blocked.replace("需要改架构：", "")))}
+        <button className="btn" onClick={() => onUnblock("测试", "架构已按需要更新，请按最新的总体设计重新确认测试和实现。")}>架构已更新，继续</button>
+      </>] : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["从当前任务接着做。", act("继续实施", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
 
@@ -292,7 +304,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       </Stream>
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
       <Composer value={comment} onChange={setComment} onSubmit={send}
-        placeholder={blocked ? "写下你的决定和意见" : writing ? "写下要改什么：设计找架构师，用例找测试" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "已拆分" ? "这个需求已经拆分" : "批准之后这里不能再改设计和用例"}>
+        placeholder={blocked ? "写下你的决定和意见" : writing ? "写下要改什么：设计找架构师，用例找测试" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : "批准之后这里不能再改设计和用例"}>
         <label className="hint">给
           <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
             {(blocked ? ["开发", "测试"] : view.summary.level === "架构" ? ["架构师"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
@@ -306,10 +318,12 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
 }
 
 /** 架构会话：项目级的基础设施和总体架构只在这里讨论和修改；一个会话一直续用，大了就压缩。 */
-export function ArchChat({ detail, hasOverall, entries, live, onStop, onSend, onAccept, onDiscard, onCompact }: {
+export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, onSend, onAccept, onDiscard, onCompact }: {
   detail: ArchDetail;
   /** 项目里已经有总体设计 */
   hasOverall: boolean;
+  /** 从需求跳来时预填的话；key 变了就重新填 */
+  prefill: { key: number; text: string };
   entries: Entry[];
   live: Live;
   onStop: () => void;
@@ -319,7 +333,8 @@ export function ArchChat({ detail, hasOverall, entries, live, onStop, onSend, on
   onCompact: () => void;
 }) {
   const { view, running } = detail;
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(prefill.text);
+  useEffect(() => { if (prefill.key > 0) setMessage(prefill.text); }, [prefill.key]);
   const send = async () => {
     if (running || !message.trim()) return;
     await onSend(message);

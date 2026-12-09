@@ -40,6 +40,10 @@ impl<'a> Work<'a> {
         self.repo()?.requirement(self.id)
     }
 
+    pub(crate) fn requirement_status(&self) -> Result<String> {
+        Ok(self.requirement()?.status)
+    }
+
     async fn changed_since(&self, from: &str) -> Result<Vec<String>> {
         Ok(git(&self.worktree, &["diff", "--name-only", from]).await?.lines().map(str::to_string).collect())
     }
@@ -406,7 +410,7 @@ async fn implement<A: Approver>(
 ) -> Result<()> {
     let mut instruction = format!(
         "实现这个任务，让它要求的测试通过。不能改测试文件、用例和 bug。同时更新受影响的文档，新代码在 knowledge-map.json 登记。\
-         如果你认为测试或用例本身是错的，不要改实现去迁就，回复以“测试有误：”开头并说明理由。\
+         如果你认为测试或用例本身是错的，不要改实现去迁就，回复以“测试有误：”开头并说明理由。如果做这个任务需要改项目的总体设计（技术栈、版本、框架、基础设施），也不要自己改或绕开，回复以“需要改架构：”开头并说明原因；总体设计只有架构会话能改。\
          只有改了 knowledge-map.json 登记的代码、对应文档确实不用改时，才在回复里单独写一行“文档无需更新（名称）：原因”，名称用那里 map 的 name。做完运行 scripts/check。{comment}"
     );
     let mut reason = String::new();
@@ -424,6 +428,11 @@ async fn implement<A: Approver>(
             reason = format!("你改了不能改的文件，已经还原：{}", out.forbidden.join("、"));
             instruction = format!("{reason}。只改实现和文档，重新做。");
             continue;
+        }
+        // 做这个任务要改总体设计：不是实现的事，也不是测试的事，送去架构会话
+        if let Some(why) = out.result.text.trim_start().strip_prefix("需要改架构") {
+            let why = why.trim_start_matches(['：', ':']).trim();
+            return block(work, &task.id, &format!("{}{why}", flow::ARCH_PREFIX)).await.map(|_| ());
         }
         if let Some(why) = out.result.text.trim_start().strip_prefix("测试有误") {
             let why = why.trim_start_matches(['：', ':']).trim();

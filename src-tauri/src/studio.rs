@@ -416,6 +416,7 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
                 flow::APPROVAL => "approval",
                 flow::MERGE_REVIEW => "review",
                 flow::CONFIRM_SPLIT => "split",
+                flow::CONFIRM_ARCH => "arch",
                 _ => "stopped",
             };
             out.push(Attention { project_id: p.id.clone(), requirement: r.id, name: r.name, kind });
@@ -511,6 +512,24 @@ pub async fn studio_create_requirement(
 
 #[tauri::command]
 pub async fn studio_advance(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
+}
+
+/// 需求要先改架构：人去架构会话处理过了，继续写设计。
+#[tauri::command]
+pub async fn studio_arch_resume(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    flow::resume_after_arch(&mut app, &target, &requirement).await.map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
+}
+
+/// 需求要先改架构：人决定不改，按现有的总体设计写。
+#[tauri::command]
+pub async fn studio_arch_decline(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    flow::decline_arch(&mut app, &target, &requirement).await.map_err(text)?;
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 

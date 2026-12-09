@@ -30,6 +30,11 @@ pub const DONE: &str = "完成";
 pub const CONFIRM_SPLIT: &str = "待确认拆分";
 /// 已经拆成其他需求，这个不再继续
 pub const DIVIDED: &str = "已拆分";
+/// 架构师认为这个需求要先改架构（总体设计），等人去架构会话处理
+pub const CONFIRM_ARCH: &str = "待确认架构";
+
+/// 回复以它开头表示需要先改架构，后面写原因。设计阶段是架构师说，实施阶段是开发说。
+pub const ARCH_PREFIX: &str = "需要改架构：";
 
 const SPLIT_PREFIX: &str = "需要拆需求：";
 
@@ -117,6 +122,10 @@ pub struct View {
     pub tasks: Vec<TaskItem>,
     /// 建议拆成的需求；只在待确认拆分时有
     pub proposals: Vec<Proposal>,
+    /// 要先改架构的原因；只在待确认架构时有
+    pub arch_reason: String,
+    /// 提出之后，架构会话里已经有改动合进了主分支
+    pub arch_updated: bool,
     /// 开发对设计的复核意见
     pub review: String,
     /// 最近一次停下的原因；之后又开始执行就清掉
@@ -212,6 +221,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         .unwrap_or_default();
     let error = stopped_because(app, project, id)?.or(broken).unwrap_or_default();
     let proposals = if requirement.status == CONFIRM_SPLIT { proposed(app, project, id)? } else { Vec::new() };
+    let (arch_reason, arch_updated) = if requirement.status == CONFIRM_ARCH { arch_needed(app, project, id)? } else { (String::new(), false) };
     Ok(View {
         summary: summary(&requirement),
         requirement: doc(&requirement.path)?,
@@ -219,6 +229,8 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         cases,
         case_items,
         proposals,
+        arch_reason,
+        arch_updated,
         tasks: {
             let events = app.events()?.events;
             repo.tasks(id)?
@@ -253,6 +265,15 @@ fn markdown_in(root: &Path, dir: &str) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = entries.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
     paths.sort();
     paths
+}
+
+/// 最近一次“需要改架构”的原因，以及这之后架构会话有没有合并过改动。
+fn arch_needed(app: &AppData, project: &Project, id: &str) -> Result<(String, bool)> {
+    let events = app.events()?.events;
+    let mine = |e: &&crewforge_store::app::Event| e.project_id.as_deref() == Some(project.id.as_str());
+    let Some(asked) = events.iter().filter(mine).rev().find(|e| e.kind == "arch_needed" && e.data["requirement"] == id) else { return Ok((String::new(), false)) };
+    let updated = events.iter().filter(mine).any(|e| e.kind == "arch_merged" && e.at > asked.at);
+    Ok((asked.data["reason"].as_str().unwrap_or_default().to_string(), updated))
 }
 
 fn proposed(app: &AppData, project: &Project, id: &str) -> Result<Vec<Proposal>> {
@@ -325,6 +346,29 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
     let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
     app.append_event("requirement_divided", Some(&project.id), json!({"requirement": id, "into": ids, "edited": edited.is_some()}))?;
     Ok(made)
+}
+
+/// 要先改架构：人不改，按现有的总体设计写。回到设计。
+pub async fn decline_arch(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
+    let status = Repo::open(&worktree)?.requirement(id)?.status;
+    if status != CONFIRM_ARCH {
+        bail!("现在的状态是“{status}”，没有要确认的架构");
+    }
+    app.append_event("arch_declined", Some(&project.id), json!({"requirement": id}))?;
+    set_status(&worktree, id, DESIGN).await
+}
+
+/// 架构已经在架构会话里改好：把主分支并进需求分支，回到设计，让架构师按最新的总体设计重写。
+pub async fn resume_after_arch(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
+    let work = crate::implement::Work::open(app, project, id).await?;
+    let status = work.requirement_status()?;
+    if status != CONFIRM_ARCH {
+        bail!("现在的状态是“{status}”，没有要确认的架构");
+    }
+    crate::implement::sync_with_base(&work).await?;
+    app.append_event("arch_resumed", Some(&project.id), json!({"requirement": id}))?;
+    set_status(&work.worktree, id, DESIGN).await
 }
 
 /// 不拆：回到设计，让架构师按一个需求写。
@@ -463,6 +507,14 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     format!("整理这个需求并写设计。这是搭项目骨架的需求，需求和它的任务都由你（架构师）来做。依据是总体设计（docs/技术设计/总体设计.md，已经定好，不要改它）。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：要建哪些目录、模块和配置，构建、运行、测试的命令，测试框架和测试门禁怎么接（scripts/check、quality-gates.json、knowledge-map.json），怎么验证骨架可用。这一步不改 docs/技术设计/ 和地图，不写代码，不拆任务，不改状态。总体设计里没说清、你替提出人定下的地方要列出来。")
                 } else { format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。") };
                 let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+                let arch_declined = app.events()?.events.iter().any(|e| e.kind == "arch_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+                if !arch {
+                    if arch_declined {
+                        instruction.push_str("\n\n提出人已经决定不改架构，按现有的总体设计写，不要再提需要改架构。");
+                    } else {
+                        instruction.push_str(&format!("\n\n另外，如果这个需求需要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），也是什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改，不能在这里改。"));
+                    }
+                }
                 if arch {
                     // 骨架需求不拆
                 } else if declined {
@@ -472,7 +524,11 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 }
                 let out = step(app, project, id, Role::Architect, &instruction, "design", approver, observer).await?;
                 ensure_committed(&out, Role::Architect)?;
-                if !arch && !declined && out.result.text.trim_start().starts_with(SPLIT_PREFIX) {
+                if !arch && out.result.text.trim_start().starts_with(ARCH_PREFIX) {
+                    let reason = out.result.text.trim_start().trim_start_matches(ARCH_PREFIX).trim().to_string();
+                    app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason}))?;
+                    set_status(&worktree, id, CONFIRM_ARCH).await?;
+                } else if !arch && !declined && out.result.text.trim_start().starts_with(SPLIT_PREFIX) {
                     let items = parse_proposals(&out.result.text);
                     if items.len() < 2 {
                         bail!("架构师建议拆需求，但没有按“- 名称：目标”列出至少两个。它的回复：{}", out.result.text);

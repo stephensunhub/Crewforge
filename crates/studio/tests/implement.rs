@@ -196,6 +196,22 @@ async fn developer_disputing_the_test_stops_for_a_human_decision() {
 }
 
 #[tokio::test]
+async fn a_task_that_needs_an_architecture_change_is_blocked_and_resumes_by_rewriting_tests() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
+    let error = f.run().await.unwrap_err().to_string();
+    assert!(error.contains("需要改架构：这个任务要用 Redis"), "{error}");
+    let blocked = f.view().tasks.iter().find(|t| t.state == "阻塞").map(|t| t.blocked.clone()).unwrap_or_default();
+    assert!(blocked.starts_with("需要改架构：") && blocked.contains("Redis"), "{blocked}");
+    assert!(!f.main_has("src/a.py"), "没有合并");
+
+    // 架构改好后让测试按最新的重新确认，再实现
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    implement::unblock(&mut f.app, &f.project, "001", Role::Tester, "架构已按需要更新", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+}
+
+#[tokio::test]
 async fn failing_implementation_is_retried_then_blocked() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, "mkdir -p src; printf 'def f():\\n    return 0\\n' > src/a.py", "完成");
