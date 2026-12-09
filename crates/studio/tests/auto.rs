@@ -131,5 +131,5 @@ async fn failures_and_busy_requirements_stop_it() {
     f.fake(ARCHITECT);
     f.switch(true, 0);
     let stop = f.run(&Seen { busy: true, ..Default::default() }).await;
-    assert_eq!((stop.reason.as_str(), stop.calls), ("这个需求正在别处执行", 0));
+    assert_eq!((stop.reason.as_str(), stop.calls), ("这个需求正在别处执行，或被终端接管", 0));
 }

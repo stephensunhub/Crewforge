@@ -172,7 +172,7 @@ pub async fn run<H: Hosts>(app: &mut AppData, project: &Project, hosts: &H) -> R
         }
         previous = Some(here);
         let Some(host) = hosts.begin(&requirement) else {
-            break (requirement, "这个需求正在别处执行".to_string());
+            break (requirement, "这个需求正在别处执行，或被终端接管".to_string());
         };
         let metered = Metered { inner: &host, data_root: &root, project_id: &project.id, used: &used };
         let result = match action {

@@ -27,10 +27,10 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
   /** 并发的打开里只认最后一次 */
   const latest = useRef(0);
   /** 终端实际开在哪 */
-  const [at, setAt] = useState<{ projectId: string; workspace: string; label: string } | null>(null);
+  const [at, setAt] = useState<{ projectId: string; workspace: string; label: string; takeover?: boolean } | null>(null);
   const [exited, setExited] = useState(false);
 
-  const start = useCallback(async (target: { projectId: string; workspace: string; label: string }, command?: string) => {
+  const start = useCallback(async (target: { projectId: string; workspace: string; label: string }, command?: string, takeover = false) => {
     const view = term.current;
     if (!view) return;
     const turn = ++latest.current;
@@ -41,14 +41,14 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
     setExited(false);
     try {
       fit.current?.fit();
-      const opened = await api.termOpen(target.projectId, target.workspace, view.cols, view.rows);
+      const opened = await api.termOpen(target.projectId, target.workspace, view.cols, view.rows, takeover);
       // 期间又开了一次，或控件已经换掉：多出来的这个关掉
       if (turn !== latest.current || term.current !== view) {
         await api.termClose(opened).catch(() => undefined);
         return;
       }
       id.current = opened;
-      setAt(target);
+      setAt({ ...target, takeover });
       view.focus();
       if (command) await api.termWrite(id.current, `${command}\r`);
     } catch (e) {
@@ -93,15 +93,15 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
     <section className="terminal" hidden={!visible} aria-label="终端">
       <div className="terminal-head">
         <b>终端</b>
-        <span className="hint scope-name">{at ? at.label : label}{exited && " · 已退出"}</span>
+        <span className="hint scope-name">{at ? at.label : label}{exited ? " · 已退出" : at?.takeover && " · 接管中，系统暂停在这里派角色"}</span>
         <span className="spacer" />
         {resumable.map((r) => (
           <button key={r.role} className="link" title={`在终端里继续${r.name}的会话：${r.command}`}
-            onClick={() => void start({ projectId, workspace: r.workspace, label: `${r.name}的会话` }, r.command)}>
+            onClick={() => void start({ projectId, workspace: r.workspace, label: `${r.name}的会话` }, r.command, true)}>
             接管{r.name}
           </button>
         ))}
-        {(moved || exited) && <button className="link" onClick={() => void start({ projectId, workspace, label })}>在当前工作区重开</button>}
+        {(moved || exited || at?.takeover) && <button className="link" onClick={() => void start({ projectId, workspace, label })}>{at?.takeover && !exited ? "结束接管" : "在当前工作区重开"}</button>}
         <button className="link" onClick={onHide}>收起</button>
       </div>
       <div className="terminal-body" ref={host} />

@@ -171,13 +171,27 @@ fn project(app: &AppData, id: &str) -> Result<Project> {
     app.projects().map_err(text)?.into_iter().find(|p| p.id == id).ok_or_else(|| format!("项目不存在：{id}"))
 }
 
+const HELD: &str = "你正在终端里接管这个需求的会话。点终端里的“结束接管”或关掉那个终端后再继续";
+
+/// 终端接管占着这个需求（或对话）。
+fn held(handle: &AppHandle, key: &(String, String)) -> bool {
+    tauri::Manager::try_state::<Terminals>(handle).is_some_and(|t| t.holds(&key.0, &key.1))
+}
+
 /// 在后台跑一段流程；同一需求同时只跑一个。
 fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: String, action: Action) -> Result<()> {
     let mut app = data()?;
     let target = project(&app, &project_id)?;
     let key = (project_id.clone(), requirement.clone());
-    if !studio.0.lock().unwrap().running.insert(key.clone()) {
-        return Err("正在执行中，等它结束".into());
+    {
+        let mut shared = studio.0.lock().unwrap();
+        // 持有“正在执行”的锁时检查占用，和 studio_term_open 的检查互斥
+        if held(&handle, &key) {
+            return Err(HELD.into());
+        }
+        if !shared.running.insert(key.clone()) {
+            return Err("正在执行中，等它结束".into());
+        }
     }
     // 需求上的操作做成了，开着自动推进的项目接着往下走
     let moves_on = matches!(action, Action::Advance | Action::Approve | Action::Revise(..) | Action::Implement | Action::Accept | Action::Unblock(..));
@@ -235,9 +249,12 @@ impl auto::Hosts for AutoHosts {
     type Host = Host;
 
     fn begin(&self, requirement: &str) -> Option<Host> {
-        if !self.studio.0.lock().unwrap().running.insert((self.project_id.clone(), requirement.to_string())) {
+        let key = (self.project_id.clone(), requirement.to_string());
+        let mut shared = self.studio.0.lock().unwrap();
+        if held(&self.handle, &key) || !shared.running.insert(key) {
             return None;
         }
+        drop(shared);
         let host = Host { studio: self.studio.clone(), handle: self.handle.clone(), project_id: self.project_id.clone(), requirement: requirement.to_string() };
         host.notify();
         Some(host)
@@ -959,10 +976,20 @@ pub async fn studio_stop(project_id: String, thread: String) -> Result<bool> {
 // ---- 终端 ----
 
 #[tauri::command]
-pub async fn studio_term_open(handle: AppHandle, terminals: State<'_, Terminals>, project_id: String, workspace: String, cols: u16, rows: u16) -> Result<String> {
+pub async fn studio_term_open(handle: AppHandle, studio: State<'_, Studio>, terminals: State<'_, Terminals>, project_id: String, workspace: String, cols: u16, rows: u16, takeover: bool) -> Result<String> {
     let app = data()?;
     let dir = files::root_of(app.root(), &project(&app, &project_id)?, &workspace).map_err(text)?;
-    terminals.open(handle, &dir, cols, rows)
+    if !takeover {
+        return terminals.open(handle, &dir, cols, rows, None);
+    }
+    // 对话的工作区叫 v1，执行记录里按 CHAT 登记；需求的工作区就是需求号
+    let thread = if workspace.starts_with('v') { CHAT.to_string() } else { workspace };
+    // 持有“正在执行”的锁检查并占住，和 start 的检查互斥：不会一边在执行一边被接管
+    let shared = studio.0.lock().unwrap();
+    if shared.running.contains(&(project_id.clone(), thread.clone())) {
+        return Err("这个需求正在执行，等它结束或先点停止，再接管".into());
+    }
+    terminals.open(handle, &dir, cols, rows, Some((project_id, thread)))
 }
 
 #[tauri::command]

@@ -60,7 +60,7 @@ export const api = {
   transcript: (projectId: string, thread: string) => invoke<Entry[]>("studio_transcript", { projectId, thread }),
   stop: (projectId: string, thread: string) => invoke<boolean>("studio_stop", { projectId, thread }),
   onDelta: (handler: (delta: Delta) => void) => listen<Delta>("studio://delta", (e) => handler(e.payload)),
-  termOpen: (projectId: string, workspace: string, cols: number, rows: number) => invoke<string>("studio_term_open", { projectId, workspace, cols, rows }),
+  termOpen: (projectId: string, workspace: string, cols: number, rows: number, takeover = false) => invoke<string>("studio_term_open", { projectId, workspace, cols, rows, takeover }),
   termWrite: (id: string, data: string) => invoke<void>("studio_term_write", { id, data }),
   termResize: (id: string, cols: number, rows: number) => invoke<void>("studio_term_resize", { id, cols, rows }),
   termClose: (id: string) => invoke<void>("studio_term_close", { id }),

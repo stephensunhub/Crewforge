@@ -1,5 +1,6 @@
 //! 应用里的终端：在项目目录或需求工作区里开一个登录 shell。
 //! 这是用户自己的终端，里面做的事不经过角色核对；合并前的检查仍然生效。
+//! 接管角色会话的终端会占住对应的需求或对话：占用期间系统不再派角色去改同一个工作区。
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Serialize;
@@ -14,6 +15,8 @@ struct Open {
     writer: Box<dyn Write + Send>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
     pid: Option<u32>,
+    /// 接管时占住的 (项目, 需求或对话)；终端关闭或退出就释放
+    hold: Option<(String, String)>,
 }
 
 #[derive(Default, Clone)]
@@ -31,7 +34,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
 }
 
 impl Terminals {
-    pub fn open(&self, handle: AppHandle, dir: &Path, cols: u16, rows: u16) -> Result<String, String> {
+    pub fn open(&self, handle: AppHandle, dir: &Path, cols: u16, rows: u16, hold: Option<(String, String)>) -> Result<String, String> {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
         let on_exit = handle.clone();
         self.spawn(
@@ -39,6 +42,7 @@ impl Terminals {
             dir,
             cols,
             rows,
+            hold,
             // 窗口关着时发不出去也没关系
             move |id, bytes| drop(handle.emit("term://data", Output { id: id.to_string(), bytes: bytes.to_vec() })),
             move |id| drop(on_exit.emit("term://exit", id)),
@@ -51,6 +55,7 @@ impl Terminals {
         dir: &Path,
         cols: u16,
         rows: u16,
+        hold: Option<(String, String)>,
         on_data: impl Fn(&str, &[u8]) + Send + 'static,
         on_exit: impl FnOnce(&str) + Send + 'static,
     ) -> Result<String, String> {
@@ -68,7 +73,7 @@ impl Terminals {
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let id = uuid::Uuid::new_v4().to_string();
-        self.0.lock().unwrap().insert(id.clone(), Open { master: pair.master, writer, killer: child.clone_killer(), pid: child.process_id() });
+        self.0.lock().unwrap().insert(id.clone(), Open { master: pair.master, writer, killer: child.clone_killer(), pid: child.process_id(), hold });
         let (all, key) = (self.clone(), id.clone());
         std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
@@ -83,6 +88,11 @@ impl Terminals {
             on_exit(&key);
         });
         Ok(id)
+    }
+
+    /// 有没有终端占着这个需求或对话。
+    pub fn holds(&self, project_id: &str, thread: &str) -> bool {
+        self.0.lock().unwrap().values().any(|o| o.hold.as_ref().is_some_and(|(p, t)| p == project_id && t == thread))
     }
 
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
@@ -134,7 +144,7 @@ mod tests {
         let (data, received) = mpsc::channel::<Vec<u8>>();
         let (done, exited) = mpsc::channel::<()>();
         let id = terminals
-            .spawn("/bin/sh", dir.path(), 80, 24, move |_, b| drop(data.send(b.to_vec())), move |_| { let _ = done.send(()); })
+            .spawn("/bin/sh", dir.path(), 80, 24, None, move |_, b| drop(data.send(b.to_vec())), move |_| { let _ = done.send(()); })
             .unwrap();
         terminals.resize(&id, 100, 30).unwrap();
         terminals.write(&id, "ls; echo $((6*7))个; sleep 60\n").unwrap();
@@ -151,5 +161,18 @@ mod tests {
         terminals.close_all();
         exited.recv_timeout(Duration::from_secs(15)).expect("关闭后 shell 和它起的命令要结束");
         assert!(terminals.write(&id, "x").is_err());
+    }
+
+    #[test]
+    fn a_takeover_holds_its_thread_until_the_terminal_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let terminals = Terminals::default();
+        let (done, exited) = std::sync::mpsc::channel::<()>();
+        let id = terminals.spawn("/bin/sh", dir.path(), 80, 24, Some(("p".into(), "001".into())), |_, _| {}, move |_| { let _ = done.send(()); }).unwrap();
+        assert!(terminals.holds("p", "001"));
+        assert!(!terminals.holds("p", "002") && !terminals.holds("q", "001"), "只占住接管的那一个");
+        terminals.close(&id);
+        assert!(!terminals.holds("p", "001"), "关闭后立刻释放");
+        exited.recv_timeout(std::time::Duration::from_secs(15)).unwrap();
     }
 }
