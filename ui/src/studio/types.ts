@@ -42,6 +42,13 @@ export interface ChatDetail { view: ChatView; running: boolean; activity: string
 export interface MapNode { label: string; detail: string; note: string; children: MapNode[] }
 export interface DocFile { path: string; group: string; content: string; map: MapNode }
 export interface Docs { project: MapNode; files: DocFile[] }
+export interface Standards {
+  version: string;
+  docs: { path: string; group: string; content: string }[];
+  gates: { name: string; label: string; status: string; note: string }[];
+  skips: { path: string; reason: string; owner: string; until: string }[];
+  problem: string;
+}
 export interface Listing { root: string; files: string[]; changed: string[] }
 export interface FileContent { text: string; note: string }
 export interface Entry { at: number; kind: string; role: string; data: Record<string, unknown> }

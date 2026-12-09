@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ResumeTarget, Delta, Entry, FileContent, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
+import type { ResumeTarget, Delta, Entry, FileContent, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -32,6 +32,7 @@ export const api = {
   file: (projectId: string, workspace: string, path: string) => invoke<FileContent>("studio_file", { projectId, workspace, path }),
   reveal: (projectId: string, workspace: string, path: string) => invoke<void>("studio_reveal", { projectId, workspace, path }),
   docs: (projectId: string) => invoke<Docs>("studio_docs", { projectId }),
+  projectStandards: (projectId: string) => invoke<Standards>("studio_project_standards", { projectId }),
   chat: (projectId: string) => invoke<ChatDetail>("studio_chat", { projectId }),
   chatSend: (projectId: string, message: string) => invoke<void>("studio_chat_send", { projectId, message }),
   chatAccept: (projectId: string) => invoke<void>("studio_chat_accept", { projectId }),

@@ -1,4 +1,4 @@
-// 左边用图标标签切换需求、文档、目录；中间看内容；右边是 Spec / Vibe 对话窗口。
+// 左边用图标标签切换需求、文档、目录、规范；中间看内容；右边是 Spec / Vibe 对话窗口。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Field, Md, Modal, formatApprovalInput } from "../common";
@@ -9,17 +9,19 @@ import { UsageView } from "../UsageView";
 import { api } from "./api";
 import { DocsPage } from "./Docs";
 import { FileTree, FileView } from "./Files";
+import { StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
-import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, PreparationDetail, ResumeTarget, Summary } from "./types";
+import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, PreparationDetail, ResumeTarget, Standards, Summary } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
-/** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"。 */
+/** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）。 */
 const DOC = "doc:";
 const FILE = "file:";
+const STD = "std:";
 
-type Tab = "需求" | "文档" | "目录";
+type Tab = "需求" | "文档" | "目录" | "规范";
 type Mode = "spec" | "vibe";
 type Dialog =
   | { kind: "company" }
@@ -41,13 +43,14 @@ const ICONS = {
   folder: "M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z",
   company: "M3 14V3h6v11M9 6.5h4V14M2 14h12M5 5.5h2M5 8h2M5 10.5h2",
   model: "M8 2l5 3v6l-5 3-5-3V5zM3 5l5 3 5-3M8 8v6",
+  rules: "M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4zM5.8 8l1.6 1.6L10.4 6.6",
   usage: "M3 13V8M8 13V3M13 13v-7",
   settings: "M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4",
 };
 const Icon = ({ name }: { name: keyof typeof ICONS }) => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>
 );
-const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "需求", icon: "spec" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }];
+const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "需求", icon: "spec" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }];
 const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string }[] = [
   { page: "models", icon: "model", label: "模型" },
   { page: "usage", icon: "usage", label: "用量" },
@@ -72,6 +75,7 @@ export default function Studio() {
   const [chat, setChat] = useState<ChatDetail | null>(null);
   const [docs, setDocs] = useState<Docs | null>(null);
   const [listing, setListing] = useState<Listing | null>(null);
+  const [standards, setStandards] = useState<Standards | null>(null);
   const [content, setContent] = useState<FileContent | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [resumable, setResumable] = useState<ResumeTarget[]>([]);
@@ -106,7 +110,7 @@ export default function Studio() {
       const next = await api.overview();
       setOverview(next);
       if (!next.projects.some((p) => p.id === at.projectId)) {
-        setRequirements([]); setDetail(null); setDocs(null); setAutoState(null); docsOf.current = "";
+        setRequirements([]); setDetail(null); setDocs(null); setStandards(null); setAutoState(null); docsOf.current = "";
         return;
       }
       const list = await api.requirements(at.projectId);
@@ -121,11 +125,13 @@ export default function Studio() {
       // 工作区可能已经不在了（换了项目、需求还没建工作区），退回主目录
       const files = at.tab === "目录" ? await api.files(at.projectId, at.workspace).catch(() => null) : null;
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
+      const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
       const thread = at.mode === "vibe" ? talk?.view.id ?? "" : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
       const sessions = thread ? await api.resumable(at.projectId, thread) : [];
       if (stale()) return;
       setEntries(log); setResumable(sessions);
+      if (rules) setStandards(rules);
       setRequirements(list); setPreparation(prepared); setAutoState(pushing);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setContent(file);
@@ -180,7 +186,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setContent(null); setAutoState(null); setPreparation(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setContent(null); setAutoState(null); setPreparation(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -243,7 +249,9 @@ export default function Studio() {
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
-  const part = docPicked === null && !filePicked ? shown : "req";
+  const stdPicked = shown.startsWith(STD) ? shown.slice(STD.length) : null;
+  const onRequirement = docPicked === null && !filePicked && stdPicked === null;
+  const part = onRequirement ? shown : "req";
   const approvals = overview.approvals.length > 0 && (
     <div className="approvals">
       {overview.approvals.map((a) => (
@@ -336,7 +344,7 @@ export default function Studio() {
               {company && (
                 <div className="nav-company">
                   <span className="scope-name" title={company.name}>{company.name}</span>
-                  <button className="link" onClick={() => setDialog({ kind: "standards", company })}>规范</button>
+                  <button className="link" onClick={() => setDialog({ kind: "standards", company })}>公司规范</button>
                   <button className="link" onClick={() => setDialog({ kind: "project", company })}>＋项目</button>
                 </div>
               )}
@@ -384,7 +392,18 @@ export default function Studio() {
                     </details>
                   );
                 })}
-              </> : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onPick={(path) => show(FILE + path)} /> : <div className="hint nav-empty">加载中…</div>}
+              </> : tab === "规范" ? (standards ? <>
+                {["项目约定", "通用协议"].map((group) => (
+                  <details key={group} className="nav-group" open>
+                    <summary>{group}{group === "通用协议" && standards.version && <span className="nav-state">{standards.version}</span>}</summary>
+                    {standards.docs.filter((d) => d.group === group).map((d) => (
+                      <button key={d.path} className={`nav-item ${!page && stdPicked === d.path ? "on" : ""}`} onClick={() => show(STD + d.path)} title={d.path}><span className="scope-name">{d.path.split("/").pop()!.replace(/\.md$/, "")}</span></button>
+                    ))}
+                  </details>
+                ))}
+                <button className={`nav-item ${!page && stdPicked === "" ? "on" : ""}`} onClick={() => show(STD)}><span className="scope-name">门禁状态</span></button>
+              </> : <div className="hint nav-empty">加载中…</div>)
+              : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onPick={(path) => show(FILE + path)} /> : <div className="hint nav-empty">加载中…</div>}
             </div>
             {tab === "需求" && autoState && project && (
               <AutoBar key={project.id} detail={autoState} onChange={(enabled, maxCalls) => act(() => api.setAuto(project.id, enabled, maxCalls))} />
@@ -404,7 +423,8 @@ export default function Studio() {
                 {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
                   : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
               </div>
-            ) : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
+            ) : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} />
+            : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
                 <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
               ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} />
@@ -465,7 +485,7 @@ export default function Studio() {
                 <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}
                   detail={detail}
-                  subject={docPicked === null && !filePicked ? itemName(detail.view, shown) : ""}
+                  subject={onRequirement ? itemName(detail.view, shown) : ""}
                   entries={entries}
                   live={lives[`${project.id}/${detail.view.summary.id}`] ?? QUIET}
                   onStop={() => act(() => api.stop(project.id, detail.view.summary.id))}

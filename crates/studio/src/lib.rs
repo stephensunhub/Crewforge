@@ -11,6 +11,7 @@ pub mod prepare;
 pub mod prompt;
 pub mod role;
 pub mod session;
+pub mod standards;
 pub mod transcript;
 pub mod usage;
 pub mod vibe;

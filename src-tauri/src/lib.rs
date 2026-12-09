@@ -31,6 +31,7 @@ pub fn run() {
             studio::studio_discuss,
             studio::studio_confirm,
             studio::studio_docs,
+            studio::studio_project_standards,
             studio::studio_files,
             studio::studio_transcript,
             studio::studio_stop,

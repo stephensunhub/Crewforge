@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::prepare::{self, Preparation};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::{auto, docs, files, implement, session::PREPARE, transcript, vibe};
+use crewforge_studio::{auto, docs, files, implement, session::PREPARE, standards, transcript, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -881,6 +881,12 @@ pub async fn studio_chat_convert(handle: AppHandle, studio: State<'_, Studio>, p
 pub async fn studio_docs(project_id: String) -> Result<docs::View> {
     let app = data()?;
     docs::view(&app, &project(&app, &project_id)?).await.map_err(text)
+}
+
+#[tauri::command]
+pub fn studio_project_standards(project_id: String) -> Result<standards::View> {
+    let app = data()?;
+    standards::view(app.root(), &project(&app, &project_id)?).map_err(text)
 }
 
 #[derive(Serialize)]
