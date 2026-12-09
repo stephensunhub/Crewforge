@@ -385,7 +385,7 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
         {preset === "custom" && (
           <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
             <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="开始日期" />
-            <span className="hint">至</span>
+            <span className="hint"><StateIcon name="next" label="至" /></span>
             <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="结束日期" />
           </span>
         )}

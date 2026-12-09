@@ -29,7 +29,7 @@ function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: {
         {s.note && <div className={`note ${s.ran && s.ok ? "ok" : "warn"}`}>{s.note}</div>}
         {upgrade && upgrade.files.length > 0 ? (
           <section className="chat-card">
-            <b>升级框架副本到 {upgrade.builtin}：改了 {upgrade.files.length} 个文件，还没写进项目</b>
+            <b title="升级框架副本，还没写进项目"><StateIcon name="upload" label="升级框架副本" /> {upgrade.builtin} <StateIcon name="pencil" label={`改了 ${upgrade.files.length} 个文件，还没写进项目`} />{upgrade.files.length}</b>
             <div className="hint">{upgrade.files.join("、")}</div>
             {upgrade.notes.map((n) => <div key={n} className="note warn">{n}</div>)}
             {upgrade.problems.length > 0 && (

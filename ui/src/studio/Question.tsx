@@ -30,7 +30,7 @@ export function QuestionCard({ approval, project, onAnswer, onSkip }: { approval
       <div className="ask-head"><b>{approval.role}想问你</b><span className="hint">{project}</span></div>
       {asks.map((q, i) => (
         <div key={i} className="ask-q">
-          <div>{q.header && <span className="badge">{q.header}</span>} {q.question}{q.multiSelect && <span className="hint"> （可多选）</span>}</div>
+          <div>{q.header && <span className="badge">{q.header}</span>} {q.question}{q.multiSelect && <span className="hint"> <StateIcon name="check" label="可多选" /></span>}</div>
           <div className="ask-options">
             {q.options.map((o) => {
               const on = (picked[i] ?? []).includes(o.label);

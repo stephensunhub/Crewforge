@@ -397,7 +397,7 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && view.files.length > 0 && (
           <div className="chat-card">
-            <div>架构师改了这些文件，还没写进项目：{view.files.join("、")}</div>
+            <div><StateIcon name="arch" label="架构师改了这些文件，还没写进项目" /> <StateIcon name="pencil" label="改了，还没写进项目" />：{view.files.join("、")}</div>
             <div className="studio-actions">
               <button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /></button>
               <button className="btn" onClick={() => { if (window.confirm("放弃这次的改动？讨论和会话保留。")) onDiscard(); }} title="放弃改动" aria-label="放弃改动"><StateIcon name="trash" /></button>
@@ -407,7 +407,7 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
       <div className="hint arch-status">
-        总体设计：{hasOverall ? "已写进项目" : "项目里还没有"} · {view.files.length > 0 ? `${view.files.length} 个文件的改动等你看（见上面）` : "没有等你看的改动"}
+        <StateIcon name="arch" label="总体设计" />：{hasOverall ? <StateIcon name="check-circle" label="已写进项目" /> : <StateIcon name="circle" label="项目里还没有" />} · {view.files.length > 0 ? <><StateIcon name="pencil" label={`${view.files.length} 个文件的改动等你看（见上面）`} />{view.files.length}</> : <StateIcon name="check" label="没有等你看的改动" />}
       </div>
       <Composer value={message} onChange={setMessage} onSubmit={send} placeholder="说说想做什么，或要改什么架构">
         <button className="link" disabled={running || !view.has_session} title="压缩上下文：压缩这个会话的上下文，会话继续沿用" onClick={onCompact} aria-label="压缩上下文"><StateIcon name="compress" /></button>

@@ -628,11 +628,11 @@ function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picke
     </button>
   );
   const group = (name: string, count: number, empty: string, children: ReactNode) => count === 0
-    ? <div className="nav-none">{name}<span className="nav-state">{empty}</span></div>
+    ? <div className="nav-none">{name}<span className="nav-state"><StateIcon name="circle" label={empty} /></span></div>
     : <details className="nav-group" open><summary>{name}<span className="nav-state">{count}</span></summary>{children}</details>;
   return (
     <div className="nav-tree">
-      {view.designs.length === 0 ? <div className="nav-none">设计<span className="nav-state">还没写</span></div> : leaf("design", "设计", "")}
+      {view.designs.length === 0 ? <div className="nav-none">设计<span className="nav-state"><StateIcon name="circle" label="还没写" /></span></div> : leaf("design", "设计", "")}
       {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, <TaskState task={t} />, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
       {group("用例", view.case_items.length, "还没写", view.case_items.map((c) => leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={c.verify === "人工" ? "hand" : "bolt"} label={`${c.verify}验证`} />)))}
     </div>

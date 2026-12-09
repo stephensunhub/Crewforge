@@ -94,10 +94,10 @@ export function FileTree({ listing, picked, onOpen, onSearch }: { listing: Listi
       </div>
       {by === "text" && needle !== "" ? (
         <div className="tree-hits">
-          {busy && <div className="hint nav-empty">搜索中…</div>}
+          {busy && <div className="hint nav-empty"><StateIcon name="spinner" label="搜索中" spin /></div>}
           {problem && <div className="note warn">{problem}</div>}
-          {!busy && !problem && !found && <div className="hint nav-empty">回车开始搜索</div>}
-          {found && found.hits.length === 0 && <div className="hint nav-empty">没有找到</div>}
+          {!busy && !problem && !found && <div className="hint nav-empty"><StateIcon name="search" label="回车开始搜索" /></div>}
+          {found && found.hits.length === 0 && <div className="hint nav-empty"><StateIcon name="x" label="没有找到" /></div>}
           {grouped.map(([path, hits]) => (
             <div key={path}>
               <div className="hit-file" title={path}>{path}</div>
