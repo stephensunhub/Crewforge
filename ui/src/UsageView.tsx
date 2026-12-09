@@ -20,6 +20,11 @@ const hasTok = (r: CallRec) => [r.input_tokens, r.output_tokens, r.cache_read_to
 
 // ---------- 时间范围 ----------
 type Preset = "today" | "1d" | "7d" | "14d" | "30d" | "all" | "custom";
+/** 时间范围：图标表示种类，几天的数字本身就是内容，保留。 */
+const PRESET_VIEW: Record<Preset, { icon: string; n?: string }> = {
+  today: { icon: "sun" }, "1d": { icon: "clock", n: "24" }, "7d": { icon: "calendar", n: "7" }, "14d": { icon: "calendar", n: "14" },
+  "30d": { icon: "calendar", n: "30" }, all: { icon: "infinity" }, custom: { icon: "sliders" },
+};
 const PRESETS: [Preset, string][] = [["today", "今天"], ["1d", "24 小时"], ["7d", "7 天"], ["14d", "14 天"], ["30d", "30 天"], ["all", "全部"], ["custom", "自定义"]];
 const dayStart = (d: Date) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); };
 function resolveRange(p: Preset, from: string, to: string): { since: number | null; until: number | null } {
@@ -371,7 +376,7 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
 
       <div className="u-bar">
         <div className="u-seg" role="tablist" aria-label="时间范围">
-          {PRESETS.map(([k, l]) => <button key={k} role="tab" aria-selected={preset === k} className={preset === k ? "on" : ""} onClick={() => setPreset(k)}>{l}</button>)}
+          {PRESETS.map(([k, l]) => <button key={k} role="tab" aria-selected={preset === k} className={preset === k ? "on" : ""} onClick={() => setPreset(k)} title={l} aria-label={l}><StateIcon name={PRESET_VIEW[k].icon} />{PRESET_VIEW[k].n && <span className="u-n">{PRESET_VIEW[k].n}</span>}</button>)}
         </div>
         {preset === "custom" && (
           <span style={{ display: "flex", gap: 6, alignItems: "center" }}>
