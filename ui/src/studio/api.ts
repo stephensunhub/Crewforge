@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ResumeTarget, Delta, Entry, FileContent, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
+import type { ResumeTarget, Delta, Entry, FileContent, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary, Proposal } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -14,7 +14,7 @@ export const api = {
   createRequirement: (projectId: string, name: string, level: string, goal: string) =>
     invoke<Summary>("studio_create_requirement", { projectId, name, level, goal }),
   advance: (projectId: string, requirement: string) => invoke<void>("studio_advance", { projectId, requirement }),
-  confirmSplit: (projectId: string, requirement: string) => invoke<Summary>("studio_confirm_split", { projectId, requirement }),
+  confirmSplit: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_split", { projectId, requirement, proposals: proposals ?? null }),
   declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),
   approve: (projectId: string, requirement: string) => invoke<void>("studio_approve", { projectId, requirement }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>

@@ -495,7 +495,7 @@ export default function Studio() {
                   onImplement={() => act(() => api.implement(project.id, detail.view.summary.id))}
                   onAccept={() => act(() => api.accept(project.id, detail.view.summary.id))}
                   onUnblock={(role, comment) => act(() => api.unblock(project.id, detail.view.summary.id, role, comment))}
-                  onConfirmSplit={() => act(async () => { const made = await api.confirmSplit(project.id, detail.view.summary.id); openRequirement(made.id); })}
+                  onConfirmSplit={(items) => act(async () => { const made = await api.confirmSplit(project.id, detail.view.summary.id, items); openRequirement(made.id); })}
                   onDeclineSplit={() => act(() => api.declineSplit(project.id, detail.view.summary.id))}
                 />
               ) : <div className="stream hint">加载中…</div>}

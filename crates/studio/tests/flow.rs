@@ -237,7 +237,7 @@ async fn two_things_in_one_requirement_are_split_after_confirmation() {
     let mut f = fixture();
     let seen = Roles::default();
     flow::create_requirement(&f.project, "退款和开票", "L", "退款，还要开票").await.unwrap();
-    assert!(flow::confirm_split(&mut f.app, &f.project, "001").await.is_err(), "没建议过不能拆");
+    assert!(flow::confirm_split(&mut f.app, &f.project, "001", None).await.is_err(), "没建议过不能拆");
 
     f.fake(SUGGEST, "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
@@ -246,11 +246,11 @@ async fn two_things_in_one_requirement_are_split_after_confirmation() {
     assert_eq!(view.proposals.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["退款", "开发票"], "名称里不能进文件名的字符去掉");
     assert!(view.designs.is_empty());
 
-    let made = flow::confirm_split(&mut f.app, &f.project, "001").await.unwrap();
+    let made = flow::confirm_split(&mut f.app, &f.project, "001", None).await.unwrap();
     assert_eq!(made.iter().map(|s| (s.id.as_str(), s.level.as_str(), s.status.as_str())).collect::<Vec<_>>(), [("002", "L", "设计"), ("003", "L", "设计")]);
     let list = flow::list(f.app.root(), &f.project).unwrap();
     assert_eq!(list[0].status, "已拆分");
-    assert!(flow::confirm_split(&mut f.app, &f.project, "001").await.is_err(), "不能拆两次");
+    assert!(flow::confirm_split(&mut f.app, &f.project, "001", None).await.is_err(), "不能拆两次");
     assert_eq!(flow::list(f.app.root(), &f.project).unwrap().len(), 3);
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
 }
@@ -303,4 +303,36 @@ async fn a_requirement_has_exactly_one_design_and_lists_only_its_own_documents()
     assert_eq!(view.designs.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["docs/设计/001-退款.md"]);
     assert_eq!(view.case_items.iter().map(|c| (c.id.as_str(), c.verify.as_str(), c.path.as_str())).collect::<Vec<_>>(), [("C-退款-001", "自动", "docs/用例/退款.md")]);
     assert_eq!(view.cases.len(), 1);
+}
+
+#[tokio::test]
+async fn the_split_can_be_edited_before_confirming() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款和开票", "L", "退款，还要开票").await.unwrap();
+    f.fake(SUGGEST, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待确认拆分", "{}", f.view().error);
+    let item = |name: &str, goal: &str| flow::Proposal { name: name.into(), goal: goal.into() };
+
+    // 不合格的改法都拒绝，而且什么都没建
+    let rejected = [
+        vec![item("退款", "能退款")],
+        vec![item("退款", "能退款"), item("开票", "  ")],
+        vec![item("退款", "能退款"), item("//", "能开票")],
+        Vec::new(),
+    ];
+    for items in rejected {
+        assert!(flow::confirm_split(&mut f.app, &f.project, "001", Some(items.clone())).await.is_err(), "{items:?}");
+    }
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap().len(), 1);
+    assert_eq!(f.view().summary.status, "待确认拆分");
+
+    // 改名称、改目标、名称里不能进文件名的字符去掉
+    let made = flow::confirm_split(&mut f.app, &f.project, "001", Some(vec![item("退款流程", "只做整单退款"), item("发票/开具", "只做电子发票")])).await.unwrap();
+    assert_eq!(made.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["退款流程", "发票开具"]);
+    let goal = std::fs::read_to_string(f.project.path.join(format!("docs/需求/{}-退款流程.md", made[0].id))).unwrap();
+    assert!(goal.contains("只做整单退款") && !goal.contains("能退款"), "{goal}");
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap()[0].status, "已拆分");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
 }

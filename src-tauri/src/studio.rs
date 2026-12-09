@@ -493,10 +493,10 @@ pub async fn studio_advance(handle: AppHandle, studio: State<'_, Studio>, projec
 
 /// 按建议拆需求，接着做第一个新需求。
 #[tauri::command]
-pub async fn studio_confirm_split(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<Summary> {
+pub async fn studio_confirm_split(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, proposals: Option<Vec<flow::Proposal>>) -> Result<Summary> {
     let mut app = data()?;
     let target = project(&app, &project_id)?;
-    let first = flow::confirm_split(&mut app, &target, &requirement).await.map_err(text)?.swap_remove(0);
+    let first = flow::confirm_split(&mut app, &target, &requirement, proposals).await.map_err(text)?.swap_remove(0);
     start(handle, studio.inner().clone(), project_id, first.id.clone(), Action::Advance)?;
     Ok(first)
 }

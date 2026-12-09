@@ -252,22 +252,28 @@ fn proposed(app: &AppData, project: &Project, id: &str) -> Result<Vec<Proposal>>
     }
 }
 
-/// 回复里“- 名称：目标”的各行。名称要能进文件名。
+/// 名称要能进文件名：去掉不能出现的字符；名称或目标清理后为空就不成立。
+fn clean_proposal(name: &str, goal: &str) -> Option<Proposal> {
+    let name: String = name.chars().filter(|c| !"/\\`:()[]#*".contains(*c)).collect();
+    let name = name.trim().trim_start_matches('.').to_string();
+    let goal = goal.trim().to_string();
+    (!name.is_empty() && !goal.is_empty()).then_some(Proposal { name, goal })
+}
+
+/// 回复里“- 名称：目标”的各行。
 fn parse_proposals(reply: &str) -> Vec<Proposal> {
     reply
         .lines()
         .filter_map(|line| {
             let (name, goal) = line.trim().strip_prefix("- ")?.split_once(['：', ':'])?;
-            let name: String = name.chars().filter(|c| !"/\\`:()[]#*".contains(*c)).collect();
-            let name = name.trim().trim_start_matches('.').to_string();
-            let goal = goal.trim().to_string();
-            (!name.is_empty() && !goal.is_empty()).then_some(Proposal { name, goal })
+            clean_proposal(name, goal)
         })
         .collect()
 }
 
 /// 按建议拆：建出各个需求，原需求标为已拆分。返回新建的需求。
-pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str) -> Result<Vec<Summary>> {
+/// `edited` 是人改过的清单（可以改名称和目标、去掉几项，至少留两项）；不给就按架构师的原建议。
+pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edited: Option<Vec<Proposal>>) -> Result<Vec<Summary>> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     // 连点两次时第二次要看到已经拆过
     let _guard = LOCK.lock().await;
@@ -276,10 +282,23 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str) -> Re
     if requirement.status != CONFIRM_SPLIT {
         bail!("现在的状态是“{}”，没有要确认的拆分", requirement.status);
     }
-    let proposals = proposed(app, project, id)?;
-    if proposals.is_empty() {
+    let suggested = proposed(app, project, id)?;
+    if suggested.is_empty() {
         bail!("找不到拆分建议，请选“按一个需求写”");
     }
+    let proposals = match &edited {
+        None => suggested,
+        Some(items) => {
+            let mut cleaned = Vec::new();
+            for (n, item) in items.iter().enumerate() {
+                cleaned.push(clean_proposal(&item.name, &item.goal).with_context(|| format!("第 {} 项的名称或目标是空的", n + 1))?);
+            }
+            if cleaned.len() < 2 {
+                bail!("拆分至少要两个需求；只要一个就选“按一个需求写”");
+            }
+            cleaned
+        }
+    };
     let mut made = Vec::new();
     for p in &proposals {
         made.push(create_requirement(project, &p.name, &requirement.level, &p.goal).await?);
@@ -288,7 +307,7 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str) -> Re
     set_status(&project.path, id, DIVIDED).await?;
     set_status(&worktree, id, DIVIDED).await?;
     let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
-    app.append_event("requirement_divided", Some(&project.id), json!({"requirement": id, "into": ids}))?;
+    app.append_event("requirement_divided", Some(&project.id), json!({"requirement": id, "into": ids, "edited": edited.is_some()}))?;
     Ok(made)
 }
 

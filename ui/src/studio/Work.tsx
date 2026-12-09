@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
-import type { ChatDetail, Detail, Doc, Entry, Live, MapNode } from "./types";
+import type { ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
 export const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
 export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成", 待确认拆分: "确认拆分", 已拆分: "已拆分" };
@@ -190,6 +190,34 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
 
 const section = (content: string, title: string) => content.split(/^## /m).find((s) => s.startsWith(title))?.slice(title.length).trim() ?? "";
 
+/** 拆分建议：每一项可以改名称和目标，也可以去掉；至少留两项，只要一个就选“按一个需求写”。 */
+function SplitEditor({ proposals, onConfirm, onDecline }: { proposals: Proposal[]; onConfirm: (items: Proposal[]) => void; onDecline: () => void }) {
+  const [items, setItems] = useState(proposals);
+  const change = (i: number, part: Partial<Proposal>) => setItems((old) => old.map((p, n) => (n === i ? { ...p, ...part } : p)));
+  const complete = items.every((p) => p.name.trim() && p.goal.trim());
+  const ready = items.length >= 2 && complete;
+  return (
+    <>
+      <div className="studio-split-edit">
+        {items.map((p, i) => (
+          <div key={i} className="studio-split-item">
+            <div className="row">
+              <input value={p.name} onChange={(e) => change(i, { name: e.target.value })} aria-label={`第 ${i + 1} 个需求的名称`} />
+              {items.length > 2 && <button className="link" onClick={() => setItems((old) => old.filter((_, n) => n !== i))}>去掉</button>}
+            </div>
+            <textarea value={p.goal} rows={2} onChange={(e) => change(i, { goal: e.target.value })} aria-label={`第 ${i + 1} 个需求的目标`} />
+          </div>
+        ))}
+      </div>
+      {!complete && <div className="hint">名称和目标都要写。</div>}
+      <div className="studio-actions">
+        <button className="btn primary" disabled={!ready} onClick={() => onConfirm(items)}>按这个拆</button>
+        <button className="btn" onClick={onDecline}>按一个需求写</button>
+      </div>
+    </>
+  );
+}
+
 export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock, onConfirmSplit, onDeclineSplit }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
@@ -203,7 +231,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onImplement: () => void;
   onAccept: () => void;
   onUnblock: (role: string, comment: string) => Promise<void> | void;
-  onConfirmSplit: () => void;
+  onConfirmSplit: (items: Proposal[]) => void;
   onDeclineSplit: () => void;
 }) {
   const { view, running } = detail;
@@ -220,7 +248,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const goal = section(view.requirement.content, "目标");
 
   const act = (label: string, run: () => void) => <button className="btn primary" onClick={run}>{label}</button>;
-  const [say, button]: [string, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求：", <>{act("按建议拆", onConfirmSplit)}<button className="btn" onClick={onDeclineSplit}>按一个需求写</button></>]
+  const [say, button]: [string, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
     : status === "已拆分" ? ["已经拆成其他需求，这个到此为止。", null]
     : status === "待批准" ? ["设计和用例好了，在左边点开看。批准后合进主分支，然后拆任务。", act("批准设计和用例", onApprove)]
     : status === "待实施" ? ["任务清单就绪。按依赖顺序逐个做：写测试 → 实现 → 检查通过后合并。", act("开始实施", onImplement)]
@@ -253,7 +281,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         {running ? <Running onStop={onStop} /> : (
           <div className="chat-card">
             <div>{say}</div>
-            {view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}
+            {status === "待确认拆分" && view.proposals.length > 0
+              ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmSplit} onDecline={onDeclineSplit} />
+              : view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}
             {button && <div className="studio-actions">{button}</div>}
           </div>
         )}
