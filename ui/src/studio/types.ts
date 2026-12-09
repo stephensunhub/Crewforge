@@ -2,7 +2,7 @@
 export interface Company { id: string; name: string; description: string }
 export interface Project { id: string; company_id: string; name: string; description: string; path: string }
 export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string }
-export interface Attention { project_id: string; requirement: string; name: string; kind: "approval" | "review" | "split" | "arch" | "stopped" | "chat" }
+export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "arch" | "stopped" | "chat" }
 export interface Quota { status: string; five_hour: number | null; seven_day: number | null; at: number }
 export interface Overview { companies: Company[]; projects: Project[]; approvals: Approval[]; running: [string, string][]; attention: Attention[]; quota: Quota | null }
 export interface Summary { id: string; name: string; level: string; status: string }

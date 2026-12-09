@@ -118,6 +118,21 @@ impl Fixture {
         implement::run(&mut self.app, &self.project, "001", &Deny, &Quiet).await
     }
 
+    /// 一路继续到合并：做完任务 → 测试 → 合并。
+    async fn finish(&mut self) -> anyhow::Result<()> {
+        self.run().await?;
+        assert_eq!(self.view().summary.status, "测试", "{}", self.view().error);
+        self.run().await?;
+        assert_eq!(self.view().summary.status, "待审", "{}", self.view().error);
+        implement::accept(&mut self.app, &self.project, "001", &Deny, &Quiet).await
+    }
+
+    /// 测试一遍并合并（任务已做完、停在“测试”时）。
+    async fn merge(&mut self) -> anyhow::Result<()> {
+        self.run().await?;
+        implement::accept(&mut self.app, &self.project, "001", &Deny, &Quiet).await
+    }
+
     fn view(&self) -> flow::View {
         flow::view(&self.app, &self.project, "001").unwrap()
     }
@@ -136,6 +151,11 @@ async fn normal_task_is_tested_implemented_and_merged() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
     f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "做完任务停在测试，没有合并");
+    assert!(!f.main_has("src/a.py"));
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审");
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
     let view = f.view();
     assert_eq!((view.summary.status.as_str(), view.error.as_str()), ("完成", ""));
     assert_eq!(view.tasks[0].state, "完成");
@@ -149,17 +169,17 @@ async fn normal_task_is_tested_implemented_and_merged() {
 async fn a_test_that_does_not_fail_is_sent_back_then_blocked() {
     let mut f = fixture("M", true).await;
     f.fake("mkdir -p tests; cp \"$T/passing.py\" tests/test_a.py", IMPLEMENT, "完成");
-    let error = f.run().await.unwrap_err().to_string();
+    let error = format!("{:#}", f.run().await.unwrap_err());
     assert!(error.contains("测试现在就通过了"), "{error}");
     assert_eq!((f.runs("tester"), f.runs("developer")), (3, 0), "退回重写，开发没开始");
     let view = f.view();
-    assert_eq!(view.tasks[0].state, "阻塞");
+    assert_eq!(view.tasks[0].state, "待开始", "测试写不好时任务还没开始");
     assert!(!f.main_has("tests/test_a.py"), "没有合并");
 
     // 缺用例编号同样退回
     let mut f = fixture("M", true).await;
     f.fake("mkdir -p tests; sed 's/C-退款-001/无编号/' \"$T/test.py\" > tests/test_a.py", IMPLEMENT, "完成");
-    assert!(f.run().await.unwrap_err().to_string().contains("找不到编号：C-退款-001"));
+    assert!(format!("{:#}", f.run().await.unwrap_err()).contains("找不到编号：C-退款-001"));
 }
 
 #[tokio::test]
@@ -177,6 +197,7 @@ async fn developer_editing_tests_is_blocked_and_reverted() {
     // 人决定让开发重做
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
     implement::unblock(&mut f.app, &f.project, "001", Role::Developer, "别动测试", &Deny, &Quiet).await.unwrap();
+    f.merge().await.unwrap();
     assert_eq!(f.view().summary.status, "完成");
     assert_eq!(f.runs("tester"), 1, "测试不用重写");
 }
@@ -191,6 +212,7 @@ async fn developer_disputing_the_test_stops_for_a_human_decision() {
 
     f.fake(WRITE_TEST, "true", "完成");
     implement::unblock(&mut f.app, &f.project, "001", Role::Tester, "核对期望值", &Deny, &Quiet).await.unwrap();
+    f.merge().await.unwrap();
     assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
     assert_eq!(f.runs("tester"), 2);
 }
@@ -208,6 +230,7 @@ async fn a_task_that_needs_an_architecture_change_is_blocked_and_resumes_by_rewr
     // 架构改好后让测试按最新的重新确认，再实现
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
     implement::unblock(&mut f.app, &f.project, "001", Role::Tester, "架构已按需要更新", &Deny, &Quiet).await.unwrap();
+    f.merge().await.unwrap();
     assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
 }
 
@@ -215,9 +238,11 @@ async fn a_task_that_needs_an_architecture_change_is_blocked_and_resumes_by_rewr
 async fn failing_implementation_is_retried_then_blocked() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, "mkdir -p src; printf 'def f():\\n    return 0\\n' > src/a.py", "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试");
     let error = f.run().await.unwrap_err().to_string();
-    assert!(error.contains("实现了 3 次仍没通过"), "{error}");
-    assert_eq!(f.runs("developer"), 3);
+    assert!(error.contains("开发改了 3 次仍不行"), "{error}");
+    assert_eq!(f.runs("developer"), 1 + 3, "做任务一次，测试不过再改三次");
     assert!(!f.main_has("src/a.py"));
 }
 
@@ -225,6 +250,7 @@ async fn failing_implementation_is_retried_then_blocked() {
 async fn high_risk_waits_for_a_human_before_merging() {
     let mut f = fixture("高风险", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "待审");
     assert!(!f.main_has("src/a.py"));
@@ -249,8 +275,11 @@ async fn missing_test_setup_is_done_first_and_reviewed() {
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
     assert!(!f.main_has("tests/test_smoke.py"), "配置改动等人看");
-    assert_eq!(f.runs("tester"), 0);
+    assert_eq!(f.runs("tester"), 1, "测试先写好，再搭框架");
     implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    assert!(!f.main_has("tests/test_smoke.py"), "中途看过只是接着做，到最后一起合并");
+    f.merge().await.unwrap();
     assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
     assert!(f.main_has("tests/test_smoke.py") && f.main_has("src/a.py"));
 }
@@ -304,7 +333,7 @@ async fn finished_requirement_updates_the_maps_and_draws_them() {
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
     // 第一次写成认不出的格式，被退回后改对
     write(f.tmp.path(), "maps.sh", &format!("if [ -e \"$T/again\" ]; then\n{MAPS}else\n  touch \"$T/again\"; mkdir -p docs; echo '# 业务地图' > docs/业务地图.md\nfi\n"));
-    f.run().await.unwrap();
+    f.finish().await.unwrap();
     assert_eq!(f.view().summary.status, "完成");
     assert_eq!(f.runs("architect"), 2);
     for path in ["docs/技术地图.md", "docs/图/技术地图.svg", "docs/图/业务地图.svg"] {
@@ -337,14 +366,14 @@ async fn unreadable_maps_keep_the_requirement_open() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
     write(f.tmp.path(), "maps.sh", "mkdir -p docs; echo '# 业务地图' > docs/业务地图.md\n");
-    let error = f.run().await.unwrap_err().to_string();
+    let error = f.finish().await.unwrap_err().to_string();
     assert!(error.contains("地图没更新好"), "{error}");
-    assert_eq!(f.view().summary.status, "实施中");
-    assert!(f.main_has("src/a.py"), "任务本身已经合并");
+    assert_eq!(f.view().summary.status, "待审");
+    assert!(!f.main_has("src/a.py"), "没合并");
 
-    // 改对后继续就完成
+    // 改对后再点继续就完成
     write(f.tmp.path(), "maps.sh", MAPS);
-    f.run().await.unwrap();
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
     assert_eq!(f.view().summary.status, "完成");
 }
 
@@ -353,14 +382,14 @@ async fn unreadable_maps_keep_the_requirement_open() {
 async fn waivers_with_unknown_names_do_not_block_the_task() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "文档无需更新（决策记录）：没有新增或推翻设计决定");
-    f.run().await.unwrap();
+    f.finish().await.unwrap();
     assert_eq!(f.view().summary.status, "完成");
     assert!(f.view().waivers.is_empty(), "{:?}", f.view().waivers);
 
     // 登记过的名称照常记下给人看
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "文档无需更新（代码）：只是内部实现，行为没变");
-    f.run().await.unwrap();
+    f.finish().await.unwrap();
     assert_eq!(f.view().waivers, ["文档无需更新（代码）：只是内部实现，行为没变"]);
 }
 
@@ -394,8 +423,8 @@ async fn auto_implements_an_approved_requirement_across_the_call_limit() {
     assert!(stop.reason.contains("1 次调用用完了"), "{}", stop.reason);
     assert_eq!((f.runs("tester"), f.runs("developer")), (1, 0));
 
-    // 人点“继续实施”接着做
-    f.run().await.unwrap();
+    // 人点“继续”接着做：任务 → 测试 → 合并
+    f.finish().await.unwrap();
     assert_eq!(f.view().summary.status, "完成");
     assert_eq!((f.runs("tester"), f.runs("developer")), (1, 1), "测试没有重写");
 
@@ -403,6 +432,6 @@ async fn auto_implements_an_approved_requirement_across_the_call_limit() {
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
     switch(&f, 0);
     let stop = auto::run(&mut f.app, &f.project, &AutoHost).await.unwrap();
-    assert_eq!((stop.reason.as_str(), stop.calls), ("没有未完成的需求", 3));
-    assert!(f.main_has("src/a.py"));
+    assert_eq!((stop.reason.as_str(), stop.calls), ("等你看改动", 2));
+    assert!(!f.main_has("src/a.py"), "合并要人点继续");
 }

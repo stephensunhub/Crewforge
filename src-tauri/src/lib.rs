@@ -25,6 +25,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             studio::studio_overview,
             studio::studio_implement,
+            studio::studio_implement_task,
             studio::studio_accept,
             studio::studio_unblock,
             studio::studio_docs,
@@ -82,7 +83,6 @@ pub fn run() {
             studio::studio_requirement,
             studio::studio_create_requirement,
             studio::studio_advance,
-            studio::studio_approve,
             studio::studio_confirm_split,
             studio::studio_decline_split,
             studio::studio_revise,

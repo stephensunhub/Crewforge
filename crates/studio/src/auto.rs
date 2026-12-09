@@ -1,6 +1,6 @@
 //! 自动推进：项目打开开关后，需求按编号一个接一个往下走，直到需要人。
 //!
-//! 只做原来要人点按钮的“继续”和“开始实施”。待批准、待看改动、任务阻塞、上次停在错误上时都停下等人。
+//! 只做原来要人点的“继续”：设计、写用例+测试、复核、实现、测试。拆任务之前（相当于通过设计、用例和测试）、待审、任务阻塞、上次停在错误上时都停下等人。
 //! 一次推进最多调用模型 `max_calls` 次；开关和上限在应用数据目录的 autopilot.toml。
 
 use crate::flow::{self, Observer};
@@ -82,7 +82,7 @@ pub fn next(app: &AppData, project: &Project) -> Result<Next> {
     };
     let wait = |reason: String| Ok(Next::Wait { requirement: found.id.clone(), reason });
     match found.status.as_str() {
-        flow::APPROVAL => return wait("等你批准设计和用例".into()),
+        flow::SPLIT => return wait("等你点继续：拆任务（相当于通过设计、用例和测试）".into()),
         flow::MERGE_REVIEW => return wait("等你看改动".into()),
         flow::CONFIRM_SPLIT => return wait("等你确认要不要拆需求".into()),
         _ => {}
@@ -96,8 +96,8 @@ pub fn next(app: &AppData, project: &Project) -> Result<Next> {
         return wait(format!("上次停下了：{}", view.error.lines().next().unwrap_or_default()));
     }
     let action = match found.status.as_str() {
-        flow::READY | flow::BUILDING => Action::Implement,
-        flow::DESIGN | flow::REVIEW | flow::CASES | flow::SPLIT => Action::Advance,
+        flow::READY | flow::BUILDING | flow::TEST => Action::Implement,
+        flow::DESIGN | flow::REVIEW | flow::CASES => Action::Advance,
         other => return wait(format!("不认识的状态“{other}”")),
     };
     Ok(Next::Run { requirement: found.id, action })

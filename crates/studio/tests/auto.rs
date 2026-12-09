@@ -41,7 +41,7 @@ struct Fixture {
 }
 
 const ARCHITECT: &str = "mkdir -p docs/设计; echo '# 退款' > docs/设计/001-需求0.md";
-const TESTER: &str = "mkdir -p docs/用例; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动　需求：001\\n\\n应当允许。\\n' > docs/用例/退款.md";
+const TESTER: &str = "mkdir -p docs/用例 tests; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动　需求：001\\n\\n应当允许。\\n' > docs/用例/退款.md; printf '# C-退款-001\\n' > tests/test_refund.py";
 
 async fn fixture(requirements: usize) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
@@ -91,8 +91,8 @@ async fn runs_the_lowest_requirement_until_a_person_is_needed() {
 
     f.switch(true, 20);
     let stop = f.run(&hosts).await;
-    assert_eq!((stop.requirement.as_str(), stop.reason.as_str(), stop.calls), ("001", "等你批准设计和用例", 3));
-    assert_eq!((f.status("001"), f.status("002")), ("待批准".to_string(), "设计".to_string()), "前一个没批准，不跳到下一个");
+    assert_eq!((stop.requirement.as_str(), stop.reason.as_str(), stop.calls), ("001", "等你点继续：拆任务（相当于通过设计、用例和测试）", 3));
+    assert_eq!((f.status("001"), f.status("002")), ("拆任务".to_string(), "设计".to_string()), "前一个没点继续，不跳到下一个");
     assert_eq!(auto::last_stop(&f.app, &f.project.id).unwrap().unwrap(), stop);
     assert_eq!(auto::enabled_projects(&f.app).unwrap().len(), 1);
 }
@@ -105,7 +105,7 @@ async fn the_call_limit_stops_before_the_next_call_and_is_not_retried_by_itself(
     let stop = f.run(&Seen::default()).await;
     assert_eq!(stop.calls, 2);
     assert!(stop.reason.contains("2 次调用用完了"), "{}", stop.reason);
-    assert_eq!(f.status("001"), "用例", "第三步没有开始");
+    assert_eq!(f.status("001"), "复核", "第三步没有开始");
 
     // 停下后不自己重来
     let hosts = Seen::default();

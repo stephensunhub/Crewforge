@@ -5,8 +5,9 @@ import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
 import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
-export const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
-export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成", 待确认拆分: "确认拆分", 待确认架构: "确认架构", 已拆分: "已拆分" };
+/** 每一步停下等你点“继续”：点继续就等于认可了上一步。 */
+export const STEPS = ["设计", "用例", "复核", "拆任务", "待实施", "实施中", "测试", "完成"];
+export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 用例: "写用例+测试", 复核: "开发复核", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实现", 测试: "测试", 待审: "待合并", 完成: "完成", 待批准: "拆任务", 待确认拆分: "确认拆分", 待确认架构: "确认架构", 已拆分: "已拆分" };
 /** 不会再往下走的状态 */
 export const finished = (status: string) => status === "完成" || status === "已拆分";
 
@@ -19,8 +20,8 @@ export function Diff({ text }: { text: string }) {
 
 function Progress({ status, level }: { status: string; level: string }) {
   // 骨架需求的需求和任务都是架构师的，没有开发复核和测试写用例
-  const steps = level === "架构" ? STEPS.filter((s) => s !== "复核" && s !== "用例") : STEPS;
-  const step = steps.indexOf(status === "待审" ? "实施中" : status === "待确认拆分" || status === "待确认架构" ? "设计" : status);
+  const steps = level === "架构" ? STEPS.filter((s) => s !== "复核" && s !== "用例" && s !== "测试") : STEPS;
+  const step = steps.indexOf(status === "待审" ? (level === "架构" ? "实施中" : "测试") : status === "待确认拆分" || status === "待确认架构" ? "设计" : status === "待批准" ? "拆任务" : status);
   const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认架构") ? status : s];
   return (
     <ol className="progress" aria-label="进度">
@@ -43,7 +44,7 @@ export function itemName(view: Detail["view"], item: string): string {
 }
 
 /** item："req" 需求本身；"design"；"task:编号"；"case:编号"。 */
-export function RequirementView({ detail, item, onPick }: { detail: Detail; item: string; onPick: (item: string) => void }) {
+export function RequirementView({ detail, item, onPick, onImplementTask }: { detail: Detail; item: string; onPick: (item: string) => void; /** 只做这一个任务 */ onImplementTask: (task: string) => void }) {
   const { view, maps } = detail;
   const [tab, setTab] = useState<Tab>("需求");
   const [mode, setMode] = useState<"text" | "map">("text");
@@ -76,6 +77,16 @@ export function RequirementView({ detail, item, onPick }: { detail: Detail; item
         {task.blocked && <div className="note bad">{task.blocked}</div>}
         {task.cases.length > 0 && <div className="studio-refs"><span className="hint">要通过的用例</span>{links("case", task.cases, (x) => view.case_items.some((c) => c.id === x))}</div>}
         {task.depends.length > 0 && <div className="studio-refs"><span className="hint">依赖</span>{links("task", task.depends, (x) => view.tasks.some((t) => t.id === x))}</div>}
+        {(() => {
+          const waiting = task.depends.filter((d) => view.tasks.some((t) => t.id === d && t.state !== "完成"));
+          const open = ["待实施", "实施中", "测试"].includes(view.summary.status) && task.state !== "完成" && view.summary.level !== "架构";
+          return open && (
+            <div className="studio-actions">
+              <button className="btn primary" disabled={detail.running || waiting.length > 0} title={waiting.length ? `先做完依赖：${waiting.join("、")}` : ""} onClick={() => onImplementTask(task.id)}>只执行这个任务</button>
+              <span className="hint">也可以在右边“执行全部任务”，一次做完。</span>
+            </div>
+          );
+        })()}
       </div>
     );
   } else if (item.startsWith("case:")) {
@@ -177,7 +188,7 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
       <Stream version="new">
         <div className="chat-intro">
           <b>新需求</b>
-          <div className="hint">说一句要做什么。架构师写设计、开发复核、测试写用例，然后停下等你批准。会消耗模型额度。</div>
+          <div className="hint">说一句要做什么。每一步做完都停下，看过点“继续”才进入下一步：架构师写设计 → 测试写用例和测试 → 开发复核 → 拆任务 → 实现 → 测试 → 完成。会消耗模型额度。</div>
           <div className="hint">小改动用上面的 Vibe，不用建需求。</div>
         </div>
       </Stream>
@@ -220,7 +231,7 @@ function SplitEditor({ proposals, onConfirm, onDecline }: { proposals: Proposal[
   );
 }
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onGoArch, onResumeArch, onDeclineArch }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onGoArch, onResumeArch, onDeclineArch }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -228,9 +239,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   live: Live;
   onStop: () => void;
   onAdvance: () => void;
-  onApprove: () => void;
   onRevise: (role: string, comment: string) => Promise<void> | void;
   onImplement: () => void;
+  onImplementTask: (task: string) => void;
   onAccept: () => void;
   onUnblock: (role: string, comment: string) => Promise<void> | void;
   onConfirmSplit: (items: Proposal[]) => void;
@@ -242,15 +253,31 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
-  const step = STEPS.indexOf(status === "待审" ? "实施中" : status);
-  const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
+    const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
   const [role, setRole] = useState("架构师");
   const [handler, setHandler] = useState("开发");
   const [comment, setComment] = useState("");
   // 看着用例时默认找测试，看着设计时找架构师
   const about = subject.startsWith("用例") ? "测试" : subject === "设计" ? "架构师" : "";
   useEffect(() => { if (about) setRole(about); }, [about]);
-  const writing = !running && (blocked !== undefined || (step >= 0 && step <= STEPS.indexOf("待批准")));
+  // 拆任务之前（还没有任务）设计、用例都能改；点了继续进入下一步就等于认可
+  const early = ["设计", "用例", "复核", "拆任务", "待批准"].includes(status) && view.tasks.length === 0;
+  const writing = !running && (blocked !== undefined || early);
+  // 每个状态点“继续”做什么
+  const next = (): (() => void) | null => status === "待审" ? onAccept
+    : ["待实施", "实施中", "测试"].includes(status) ? (blocked ? null : onImplement)
+    : early ? onAdvance : null;
+  // 对话里的口令：和按钮等价
+  const command = (text: string): (() => void) | null => {
+    const t = text.trim().replace(/[。.!！\s]+$/g, "");
+    if (/^(继续|下一步|好|好的|可以|通过|批准|ok|OK)$/.test(t)) return next();
+    if (/^(执行全部任务|全部执行|开始实施|开始实现)$/.test(t)) return ["待实施", "实施中", "测试"].includes(status) && !blocked ? onImplement : null;
+    if (/^合并$/.test(t)) return status === "待审" ? onAccept : null;
+    const one = /^(?:做|执行)(?:任务)?\s*(\S+)$/.exec(t);
+    if (one && ["待实施", "实施中", "测试"].includes(status) && view.tasks.some((x) => x.id === one[1])) return () => onImplementTask(one[1]);
+    return null;
+  };
+  const sayable = !running && (writing || next() !== null);
   const goal = section(view.requirement.content, "目标");
 
   const act = (label: string, run: () => void) => <button className="btn primary" onClick={run}>{label}</button>;
@@ -261,18 +288,25 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         <button className="btn" onClick={onDeclineArch}>不改架构，按现有的写</button>
       </>]
     : status === "已拆分" ? ["已经拆成其他需求，这个到此为止。", null]
-    : status === "待批准" ? ["设计和用例好了，在左边点开看。批准后合进主分支，然后拆任务。", act("批准设计和用例", onApprove)]
-    : status === "待实施" ? ["任务清单就绪。按依赖顺序逐个做：写测试 → 实现 → 检查通过后合并。", act("开始实施", onImplement)]
-    : status === "待审" ? ["改了检查配置，或需求是高风险。看过中间的“改动”页再合并。", act("看过了，合并并继续", onAccept)]
+    : status === "设计" ? ["需求建好了。下一步：架构师写设计。", act("继续：写设计", onAdvance)]
+    : status === "用例" ? ["设计写好了，在左边看。点继续就等于认可设计，下一步：测试写用例和测试代码（先让它们失败）。想改设计，直接在下面说。", act("继续：写用例和测试", onAdvance)]
+    : status === "复核" ? ["用例和测试写好了。点继续就等于认可它们，下一步：开发复核设计、用例和测试。", act("继续：开发复核", onAdvance)]
+    : status === "拆任务" || status === "待批准" ? ["开发复核完了，看看中间的“复核意见”。点继续就等于认可设计、用例和测试（之后不能再改），下一步：拆任务。", act("继续：拆任务", onAdvance)]
+    : status === "待实施" ? ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)]
+    : status === "测试" ? ["任务都实现了，没有合并。下一步：跑全部测试，不过就让开发改。", act("继续：跑测试", onImplement)]
+    : status === "待审" ? [view.summary.level === "高风险" ? "测试全过了。高风险的需求要你看过“改动”页再合并。" : "测试全过了（或检查配置有改动）。看过“改动”页，点继续就合并进主分支。", act("继续：合并", onAccept)]
     : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。总体设计只能在架构会话里改。`, <>
         {act("去架构会话处理", () => onGoArch(blocked.blocked.replace("需要改架构：", "")))}
         <button className="btn" onClick={() => onUnblock("测试", "架构已按需要更新，请按最新的总体设计重新确认测试和实现。")}>架构已更新，继续</button>
-      </>] : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["从当前任务接着做。", act("继续实施", onImplement)])
+      </>] : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
 
   const send = async () => {
-    if (!comment.trim() || !writing) return;
+    if (!comment.trim() || running) return;
+    const go = command(comment);
+    if (go) { setComment(""); go(); return; }
+    if (!writing) return;
     const text = subject ? `针对${subject}：\n${comment}` : comment;
     await (blocked ? onUnblock(handler, text) : onRevise(role, text));
     setComment("");
@@ -304,14 +338,14 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       </Stream>
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
       <Composer value={comment} onChange={setComment} onSubmit={send}
-        placeholder={blocked ? "写下你的决定和意见" : writing ? "写下要改什么：设计找架构师，用例找测试" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : "批准之后这里不能再改设计和用例"}>
+        placeholder={blocked ? "写下你的决定和意见" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : "拆任务之后不能再改设计和用例"}>
         <label className="hint">给
           <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
             {(blocked ? ["开发", "测试"] : view.summary.level === "架构" ? ["架构师"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
           </select>
         </label>
         <span className="spacer" />
-        <button className="btn" disabled={!writing || !comment.trim()} onClick={send}>{blocked ? "交给它处理" : "让它修改"}</button>
+        <button className="btn" disabled={!sayable || !comment.trim()} onClick={send}>{command(comment) ? "继续" : blocked ? "交给它处理" : "让它修改"}</button>
       </Composer>
     </>
   );
@@ -427,7 +461,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="需求名称" aria-label="需求名称" />
               <button className="btn primary" disabled={!name.trim()} onClick={() => onConvert(name)}>转成需求</button>
             </div>
-            <div className="hint">转成需求后走设计、用例、批准；这里改过的代码不带过去。</div>
+            <div className="hint">转成需求后走设计、用例、复核、拆任务，每步点继续；这里改过的代码不带过去。</div>
           </div>
         )}
         {!running && view.diff && <Diff text={view.diff} />}

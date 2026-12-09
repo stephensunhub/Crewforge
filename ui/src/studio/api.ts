@@ -16,10 +16,10 @@ export const api = {
   advance: (projectId: string, requirement: string) => invoke<void>("studio_advance", { projectId, requirement }),
   confirmSplit: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_split", { projectId, requirement, proposals: proposals ?? null }),
   declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),
-  approve: (projectId: string, requirement: string) => invoke<void>("studio_approve", { projectId, requirement }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),
   implement: (projectId: string, requirement: string) => invoke<void>("studio_implement", { projectId, requirement }),
+  implementTask: (projectId: string, requirement: string, task: string) => invoke<void>("studio_implement_task", { projectId, requirement, task }),
   accept: (projectId: string, requirement: string) => invoke<void>("studio_accept", { projectId, requirement }),
   unblock: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_unblock", { projectId, requirement, role, comment }),

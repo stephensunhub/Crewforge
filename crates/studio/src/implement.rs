@@ -4,7 +4,7 @@
 //! 需要人的时候停下：改了检查脚本、门禁配置、对应关系或规则，或需求是高风险时先看改动再合并；
 //! 开发认为测试有误、或几次都没过时任务标为阻塞。
 
-use crate::flow::{self, BUILDING, DONE, MERGE_REVIEW, Observer, READY};
+use crate::flow::{self, BUILDING, DONE, MERGE_REVIEW, Observer, READY, TEST};
 use crate::role::{self, Role};
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
@@ -55,13 +55,19 @@ impl<'a> Work<'a> {
     }
 }
 
-/// 开始或继续实施。
+/// 实现全部任务：任务清单就绪后点“继续”，或停在实现中时接着做。做完所有任务停在“测试”，等人点“继续”去验证。
 pub async fn run<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
-    let result = drive(app, project, id, approver, observer).await;
+    let result = drive(app, project, id, None, approver, observer).await;
     flow::record(app, project, id, result, observer)
 }
 
-/// 看过改动后同意合并，然后接着做。
+/// 只做这一个任务（依赖的任务都做完了才能做）。做完后停下；任务都做完了就进入“测试”。
+pub async fn run_task<A: Approver>(app: &mut AppData, project: &Project, id: &str, task: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let result = drive(app, project, id, Some(task), approver, observer).await;
+    flow::record(app, project, id, result, observer)
+}
+
+/// 待审时看过改动，点“继续”。设置或搭骨架中途的待审：接着做；最后的待审：更新地图并合并，需求完成。
 pub async fn accept<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let result = async {
         let work = Work::open(app, project, id).await?;
@@ -69,14 +75,29 @@ pub async fn accept<A: Approver>(app: &mut AppData, project: &Project, id: &str,
         if status != MERGE_REVIEW {
             bail!("现在的状态是“{status}”，没有等你看的改动");
         }
-        flow::set_status(&work.worktree, id, BUILDING).await?;
-        flow::merge(project, &work.branch, &format!("合并需求 {id}（已由人看过）")).await?;
+        let open = work.repo()?.tasks(id)?.iter().any(|t| matches!(t.state, TaskState::Pending | TaskState::InProgress));
         app.append_event("merge_accepted", Some(&project.id), json!({"requirement": id}))?;
         observer.changed();
-        drive(app, project, id, approver, observer).await
+        if open {
+            // 中途的待审（比如搭好了测试框架）：看过就接着做，什么都不合并
+            flow::set_status(&work.worktree, id, BUILDING).await?;
+            return drive(app, project, id, None, approver, observer).await;
+        }
+        finalize(app, &work, approver, observer).await
     }
     .await;
     flow::record(app, project, id, result, observer)
+}
+
+/// 最后一步：并上主分支的新提交，更新地图，标为完成，整个需求分支（设计、用例、测试、实现）一起合进主分支。
+async fn finalize<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    flow::ensure_clean(&work.worktree).await?;
+    sync_with_base(work).await?;
+    update_maps(app, work, approver, observer).await?;
+    flow::set_status(&work.worktree, work.id, DONE).await?;
+    flow::merge(work.project, &work.branch, &format!("合并需求 {}：完成", work.id)).await?;
+    observer.changed();
+    Ok(())
 }
 
 /// 任务阻塞后，人决定让测试还是开发处理，带上意见。
@@ -96,19 +117,11 @@ pub async fn unblock<A: Approver>(
         let work = Work::open(app, project, id).await?;
         let task = work.repo()?.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked).context("没有阻塞的任务")?;
         work.set_task(&task.id, TaskState::InProgress, None).await?;
-        // 记下从哪一步重新做，和人的意见
+        // 记下从哪一步重新做，和人的意见：交给测试就先让测试按意见核对测试，再实现
         let phase = if role == Role::Tester { "test" } else { "implement" };
-        let previous = last_phase(app, project, &task.id)?;
-        let mut record = json!({"requirement": id, "task": task.id, "phase": phase, "comment": comment});
-        // 实现做过一版后再改测试：已有实现可能让新测试直接通过
-        if phase == "test" {
-            record["rework"] = json!(previous.as_ref().is_some_and(|p| p["phase"] == "implement"));
-        } else {
-            record["test_commit"] = previous.map(|p| p["test_commit"].clone()).unwrap_or(Value::Null);
-        }
-        app.append_event("task_phase", Some(&project.id), record)?;
+        app.append_event("task_phase", Some(&project.id), json!({"requirement": id, "task": task.id, "phase": phase, "comment": comment}))?;
         observer.changed();
-        drive(app, project, id, approver, observer).await
+        drive(app, project, id, Some(&task.id), approver, observer).await
     }
     .await;
     flow::record(app, project, id, result, observer)
@@ -125,79 +138,146 @@ pub async fn diff(app: &AppData, project: &Project, id: &str) -> Result<String> 
     Ok(format!("{head}\n…（改动太大，只显示前面部分，完整内容到工作区 {} 里看）", work.worktree.display()))
 }
 
-async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
-    loop {
-        let work = Work::open(app, project, id).await?;
-        let requirement = work.requirement()?;
-        match requirement.status.as_str() {
-            READY => {
-                flow::set_status(&work.worktree, id, BUILDING).await?;
-                observer.changed();
-                continue;
-            }
-            BUILDING => {}
-            DONE => {
-                flow::merge(project, &work.branch, &format!("合并需求 {id}")).await?;
-                return Ok(());
-            }
-            MERGE_REVIEW => return Ok(()),
-            other => bail!("现在的状态是“{other}”，任务清单批准后才能实施"),
+/// 写用例和测试时记下的提交：之后测试文件不能再有变化。老需求没有记过就以现在为准记一次。
+fn tests_commit(app: &AppData, project: &Project, id: &str) -> Option<String> {
+    app.events().ok()?.events.into_iter().rev().find(|e| e.kind == "tests_ready" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id).and_then(|e| e.data["commit"].as_str().map(str::to_string))
+}
+
+/// 这个需求要自动验证的用例编号。
+pub(crate) fn auto_cases(work: &Work<'_>, id: &str) -> Result<Vec<String>> {
+    let requirement = work.requirement()?;
+    Ok(work.repo()?.cases()?.into_iter().filter(|c| c.verify == Verify::Auto && (c.requirements.iter().any(|r| r == id) || requirement.cases.contains(&c.id))).map(|c| c.id).collect())
+}
+
+/// 每次只做当前这一步：实现（全部或一个任务）→ 停在测试；测试 → 停在待审。
+async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only: Option<&str>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let work = Work::open(app, project, id).await?;
+    let requirement = work.requirement()?;
+    match requirement.status.as_str() {
+        READY => {
+            flow::set_status(&work.worktree, id, BUILDING).await?;
+            observer.changed();
         }
-        let arch = requirement.level == flow::ARCH_LEVEL;
-        // 骨架需求本身就是去接测试门禁的，不要求先有
-        if !arch && gate(&work.worktree)?.is_none() {
+        BUILDING => {}
+        TEST => return test_step(app, &work, approver, observer).await,
+        DONE => {
+            flow::merge(project, &work.branch, &format!("合并需求 {id}")).await?;
+            return Ok(());
+        }
+        MERGE_REVIEW => return Ok(()),
+        other => bail!("现在的状态是“{other}”，任务清单通过后才能实施"),
+    }
+    let arch = requirement.level == flow::ARCH_LEVEL;
+    if !arch {
+        // 老需求没有先写测试：先让测试补上
+        ensure_tests(app, &work, approver, observer).await?;
+        // 项目还没有测试命令：先让开发搭好，配置改动停下给人看
+        if gate(&work.worktree)?.is_none() {
             setup_tests(app, &work, Role::Developer, Mode::Setup, approver, observer).await?;
             observer.changed();
-            continue;
+            return Ok(());
         }
+    }
 
+    let mut ran_any = false;
+    loop {
         let tasks = work.repo()?.tasks(id)?;
         if let Some(blocked) = tasks.iter().find(|t| t.state == TaskState::Blocked) {
             bail!("任务 {} 阻塞：{}。请决定让测试还是开发处理", blocked.id, blocked.blocked.clone().unwrap_or_default());
         }
         let finished = |dep: &String| tasks.iter().any(|t| &t.id == dep && matches!(t.state, TaskState::Done | TaskState::Cancelled));
         let open: Vec<&Task> = tasks.iter().filter(|t| matches!(t.state, TaskState::Pending | TaskState::InProgress)).collect();
-        let Some(task) = open.iter().find(|t| t.state == TaskState::InProgress).or_else(|| open.iter().find(|t| t.depends.iter().all(finished))) else {
-            if !open.is_empty() {
+        let pick = match only {
+            // 单个任务：只做这一个，之后不再往下
+            Some(wanted) if ran_any => {
+                let _ = wanted;
+                None
+            }
+            Some(wanted) => {
+                let task = tasks.iter().find(|t| t.id == wanted).with_context(|| format!("任务不存在：{wanted}"))?;
+                if matches!(task.state, TaskState::Done | TaskState::Cancelled) {
+                    bail!("任务 {wanted} 已经完成了");
+                }
+                if let Some(dep) = task.depends.iter().find(|d| !finished(d)) {
+                    bail!("任务 {wanted} 依赖的 {dep} 还没做完，先做它");
+                }
+                Some(task)
+            }
+            None => open.iter().find(|t| t.state == TaskState::InProgress).or_else(|| open.iter().find(|t| t.depends.iter().all(finished))).copied(),
+        };
+        let Some(task) = pick else {
+            if only.is_none() && !open.is_empty() {
                 bail!("剩下的任务互相依赖，没有可以开始的：{}", open.iter().map(|t| t.id.as_str()).collect::<Vec<_>>().join("、"));
             }
-            if arch {
-                // 骨架做完：测试门禁要接上并通过；合并前一定给人看一次
-                if gate(&work.worktree)?.is_none() {
-                    setup_tests(app, &work, Role::Architect, Mode::Scaffold, approver, observer).await?;
-                    return Ok(());
-                }
-                check_green(&work).await.map_err(|e| e.context("骨架做完后检查没通过"))?;
-                if !accepted(app, project, id)? {
-                    flow::set_status(&work.worktree, id, MERGE_REVIEW).await?;
-                    observer.changed();
-                    return Ok(());
-                }
-            }
-            update_maps(app, &work, approver, observer).await?;
-            flow::set_status(&work.worktree, id, DONE).await?;
-            flow::merge(project, &work.branch, &format!("合并需求 {id}：完成")).await?;
-            observer.changed();
-            return Ok(());
+            break;
         };
-        let task = (*task).clone();
-        // 测试已经写好、做到一半的任务不并主分支，免得别处来的测试改动被当成开发改的
-        if last_phase(app, project, &task.id)?.is_none_or(|p| p["phase"] != "implement") {
-            sync_with_base(&work).await?;
-        }
+        let task = task.clone();
         if arch {
-            // 骨架需求：架构师亲自做，不写测试先行；任务先留在需求分支上，等人看过一起合并
+            // 骨架需求：架构师亲自做，不写测试先行
             build_scaffold_task(app, &work, &task, approver, observer).await?;
-            observer.changed();
-            continue;
+        } else {
+            build_task(app, &work, &task, approver, observer).await?;
         }
-        build_task(app, &work, &task, approver, observer).await?;
         observer.changed();
-        if hold_for_review(&work, &requirement).await? {
+        ran_any = true;
+    }
+
+    // 还有没做的任务就停在这里，等人继续；都做完了：骨架需求自己检查并给人看，其他需求进入“测试”
+    let remaining = work.repo()?.tasks(id)?.iter().any(|t| matches!(t.state, TaskState::Pending | TaskState::InProgress));
+    if remaining {
+        return Ok(());
+    }
+    if arch {
+        // 骨架做完：测试门禁要接上并通过；合并前一定给人看一次
+        if gate(&work.worktree)?.is_none() {
+            setup_tests(app, &work, Role::Architect, Mode::Scaffold, approver, observer).await?;
             return Ok(());
         }
-        flow::merge(project, &work.branch, &format!("合并任务 {}：{}", task.id, task.title)).await?;
+        check_green(&work).await.map_err(|e| e.context("骨架做完后检查没通过"))?;
+        flow::set_status(&work.worktree, id, MERGE_REVIEW).await?;
+    } else {
+        flow::set_status(&work.worktree, id, TEST).await?;
     }
+    observer.changed();
+    Ok(())
+}
+
+/// 测试：所有任务做完后跑完整的单元测试和项目检查。没过让开发改实现（最多几次），过了就进入待审。
+async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let test_commit = tests_commit(app, work.project, work.id).unwrap_or_default();
+    let mut reason = String::new();
+    for attempt in 0..=ATTEMPTS {
+        match check_green(work).await {
+            Ok(()) => {
+                flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
+                observer.changed();
+                return Ok(());
+            }
+            Err(e) => reason = format!("{e:#}"),
+        }
+        if attempt == ATTEMPTS {
+            break;
+        }
+        let instruction = format!("所有任务都做完了，但系统跑完整的测试和检查没通过，请改实现（不要改测试和用例）：\n{reason}");
+        let out = execute(app, work, work.id, Role::Developer, &instruction, Mode::Normal, "implement", approver, observer).await?;
+        if out.result.is_error {
+            bail!("开发的会话以错误结束（{}）", out.result.subtype);
+        }
+        if !out.forbidden.is_empty() && !test_commit.is_empty() {
+            for path in &out.forbidden {
+                restore(work, &test_commit, path).await?;
+            }
+            app.append_event("forbidden_restored", Some(&work.project.id), json!({"requirement": work.id, "files": out.forbidden}))?;
+        }
+        note_waivers(app, work, &out).await?;
+        if !test_commit.is_empty() {
+            let touched: Vec<String> = work.changed_since(&test_commit).await?.into_iter().filter(|p| role::is_test(p) || p.starts_with("docs/用例/")).collect();
+            if !touched.is_empty() {
+                bail!("测试或用例在写完后被改过：{}。请决定是让测试核对测试，还是让开发改实现", touched.join("、"));
+            }
+        }
+    }
+    bail!("测试没通过，开发改了 {ATTEMPTS} 次仍不行：{reason}")
 }
 
 /// 任务都做完后让架构师把需求设计并进现行设计，并对照实际代码更新两张地图（设计第 5.1 节第 8 步）。
@@ -224,18 +304,7 @@ async fn update_maps<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: 
         };
         instruction = format!("系统检查没通过，请改地图：\n{reason}");
     }
-    bail!("任务都已合并，但地图没更新好，点“继续实施”重试：{reason}")
-}
-
-/// 需要人看时把状态改成待审并停下。
-async fn hold_for_review(work: &Work<'_>, requirement: &Requirement) -> Result<bool> {
-    let changed = git(&work.worktree, &["diff", "--name-only", &format!("{}...HEAD", work.base)]).await?;
-    let sensitive = changed.lines().any(role::is_protected);
-    if !sensitive && requirement.level != "高风险" {
-        return Ok(false);
-    }
-    flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
-    Ok(true)
+    bail!("任务都做完了，但地图没更新好，点“继续”重试：{reason}")
 }
 
 /// 主分支有新提交（别的需求合进来了）时先并到需求分支上。
@@ -273,11 +342,6 @@ pub(crate) fn gate(worktree: &Path) -> Result<Option<Gate>> {
     }
 }
 
-/// 这个需求已经被人看过并同意合并过。
-fn accepted(app: &AppData, project: &Project, id: &str) -> Result<bool> {
-    Ok(app.events()?.events.iter().any(|e| e.kind == "merge_accepted" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id))
-}
-
 /// 骨架需求里的一个任务：由架构师亲自做。
 async fn build_scaffold_task<A: Approver>(app: &mut AppData, work: &Work<'_>, task: &Task, approver: &A, observer: &dyn Observer) -> Result<()> {
     if task.state != TaskState::InProgress {
@@ -308,12 +372,55 @@ async fn setup_tests<A: Approver>(app: &mut AppData, work: &Work<'_>, role: Role
     if gate(&work.worktree)?.is_none() {
         bail!("{}没有把单元测试门禁接上。它的回复：{}", role.name(), out.result.text);
     }
-    check_green(work).await.map_err(|e| e.context("测试框架搭好后检查没通过"))?;
+    // 用例阶段写好的红灯测试还在分支上：验证框架时先把它们挪开，验完放回
+    let parked = park_red_tests(app, work).await?;
+    let checked = check_green(work).await;
+    for (from, to) in &parked {
+        std::fs::rename(to, from)?;
+    }
+    checked.map_err(|e| e.context("测试框架搭好后检查没通过"))?;
     note_waivers(app, work, &out).await?;
     flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
+    if tests_commit(app, work.project, work.id).is_some() {
+        // 框架里新增的冒烟测试等不算“测试被改”：以搭好之后为准
+        let commit = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
+        app.append_event("tests_ready", Some(&work.project.id), json!({"requirement": work.id, "commit": commit}))?;
+    }
     Ok(())
 }
 
+/// 把“测试”步骤写好的测试文件临时改名挪开（还没实现时它们本来就是红的），返回（原路径，临时路径）。
+async fn park_red_tests(app: &AppData, work: &Work<'_>) -> Result<Vec<(std::path::PathBuf, std::path::PathBuf)>> {
+    let Some(commit) = tests_commit(app, work.project, work.id) else { return Ok(vec![]) };
+    let out = git(&work.worktree, &["diff", "--name-only", "--diff-filter=A", &format!("{}...{commit}", work.base)]).await.unwrap_or_default();
+    let mut parked = vec![];
+    for path in out.lines().filter(|p| role::is_test(p)) {
+        let from = work.worktree.join(path);
+        let to = work.worktree.join(format!("{path}.parked"));
+        if from.is_file() {
+            std::fs::rename(&from, &to)?;
+            parked.push((from, to));
+        }
+    }
+    Ok(parked)
+}
+
+/// 老需求没有先写测试，或后来加的用例缺测试：开始实现前让测试补上，并记下之后测试文件不能再变的提交。
+async fn ensure_tests<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let cases = auto_cases(work, work.id)?;
+    let missing = missing_cases(work, &cases).await?;
+    if !missing.is_empty() {
+        let commit = write_tests(app, work, work.id, &missing, "", false, approver, observer).await.map_err(|e| e.context("补写测试"))?;
+        app.append_event("tests_ready", Some(&work.project.id), json!({"requirement": work.id, "commit": commit}))?;
+    } else if tests_commit(app, work.project, work.id).is_none() {
+        // 老需求：测试已经有了但没记过提交，以现在为准
+        let commit = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
+        app.append_event("tests_ready", Some(&work.project.id), json!({"requirement": work.id, "commit": commit}))?;
+    }
+    Ok(())
+}
+
+/// 一个任务：开发按任务实现，不能改测试。做完标为完成，不要求整套测试全绿（统一在“测试”那一步验证），也不单独合并。
 async fn build_task<A: Approver>(app: &mut AppData, work: &Work<'_>, task: &Task, approver: &A, observer: &dyn Observer) -> Result<()> {
     if task.state != TaskState::InProgress {
         work.set_task(&task.id, TaskState::InProgress, None).await?;
@@ -321,41 +428,42 @@ async fn build_task<A: Approver>(app: &mut AppData, work: &Work<'_>, task: &Task
     }
     let previous = last_phase(app, work.project, &task.id)?;
     let comment = previous.as_ref().and_then(|p| p["comment"].as_str()).map(|c| format!("\n\n提出人的意见：{c}")).unwrap_or_default();
-    // 测试已经写好并确认失败过时，直接从实现开始
-    let test_commit = match previous.as_ref().filter(|p| p["phase"] == "implement").and_then(|p| p["test_commit"].as_str()) {
-        Some(commit) => commit.to_string(),
-        None => {
-            let rework = previous.as_ref().is_some_and(|p| p["rework"] == true);
-            write_tests(app, work, task, &comment, rework, approver, observer).await?
-        }
-    };
-    app.append_event("task_phase", Some(&work.project.id), json!({"requirement": work.id, "task": task.id, "phase": "implement", "test_commit": test_commit}))?;
+    // 人让测试核对过：先按意见核对测试（这时测试可以和现在的实现无关地通过），再实现
+    if previous.as_ref().is_some_and(|p| p["phase"] == "test") {
+        let commit = write_tests(app, work, &task.id, &task.cases, &comment, true, approver, observer).await?;
+        app.append_event("tests_ready", Some(&work.project.id), json!({"requirement": work.id, "commit": commit}))?;
+    }
+    app.append_event("task_phase", Some(&work.project.id), json!({"requirement": work.id, "task": task.id, "phase": "implement"}))?;
     observer.changed();
+    let test_commit = tests_commit(app, work.project, work.id).unwrap_or_default();
     implement(app, work, task, &test_commit, &comment, approver, observer).await?;
     work.set_task(&task.id, TaskState::Done, None).await
 }
 
-/// 测试写测试，系统确认它失败。返回写完测试时的提交。
+/// 测试写（或核对）测试，系统确认它失败。返回写完时的提交。rework：测试在被核对，已有实现时可以直接通过。
+#[allow(clippy::too_many_arguments)]
 async fn write_tests<A: Approver>(
     app: &mut AppData,
     work: &Work<'_>,
-    task: &Task,
+    target: &str,
+    cases: &[String],
     comment: &str,
     rework: bool,
     approver: &A,
     observer: &dyn Observer,
 ) -> Result<String> {
-    app.append_event("task_phase", Some(&work.project.id), json!({"requirement": work.id, "task": task.id, "phase": "test"}))?;
+    app.append_event("task_phase", Some(&work.project.id), json!({"requirement": work.id, "task": target, "phase": "test"}))?;
     observer.changed();
+    let which = if cases.is_empty() { String::new() } else { format!("（要覆盖这些用例：{}）", cases.join("、")) };
     let mut instruction = format!(
-        "为这个任务写自动测试，覆盖它要求的用例，测试名或描述里带用例编号。实现还不存在，现在运行测试应当失败。\
+        "为这个需求写（或按意见核对）自动测试{which}，测试名或描述里带用例编号。实现还不存在，现在运行测试应当失败。\
          如果因为缺少函数或类型而编译不过，可以加最小的空实现让它能编译（不写任何业务逻辑）。不要实现功能。{comment}"
     );
     let mut reason = String::new();
     for _ in 0..ATTEMPTS {
-        let out = execute(app, work, &task.id, Role::Tester, &instruction, Mode::Stubs, "test", approver, observer).await?;
+        let out = execute(app, work, target, Role::Tester, &instruction, Mode::Stubs, "test", approver, observer).await?;
         ensure_ok(&out, Role::Tester)?;
-        match check_red(work, task, rework).await? {
+        match check_red(work, cases, rework).await? {
             None => return git(&work.worktree, &["rev-parse", "HEAD"]).await,
             Some(problem) => {
                 instruction = format!("系统检查没通过，请改：{problem}");
@@ -363,16 +471,19 @@ async fn write_tests<A: Approver>(
             }
         }
     }
-    block(work, &task.id, &format!("测试写了 {ATTEMPTS} 次仍不合格：{reason}")).await
+    bail!("测试写了 {ATTEMPTS} 次仍不合格：{reason}")
 }
 
-/// 测试合格返回 None，否则返回原因。may_pass：已经有一版实现，不再要求它失败。
-async fn check_red(work: &Work<'_>, task: &Task, may_pass: bool) -> Result<Option<String>> {
-    let gate = gate(&work.worktree)?.context("单元测试门禁没接上")?;
-    let missing = missing_cases(work, task).await?;
+/// 测试合格返回 None，否则返回原因。may_pass：已经有一版实现，不再要求它失败。项目还没有测试命令时没法验证，只查用例编号。
+pub(crate) async fn check_red(work: &Work<'_>, cases: &[String], may_pass: bool) -> Result<Option<String>> {
+    let missing = missing_cases(work, cases).await?;
     if !missing.is_empty() {
         return Ok(Some(format!("这些用例在测试代码里找不到编号：{}", missing.join("、"))));
     }
+    if cases.is_empty() {
+        return Ok(None);
+    }
+    let Some(gate) = gate(&work.worktree)? else { return Ok(None) };
     if !gate.build.is_empty() {
         let (ok, output) = shell(&work.worktree, &gate.build).await?;
         if !ok {
@@ -383,15 +494,14 @@ async fn check_red(work: &Work<'_>, task: &Task, may_pass: bool) -> Result<Optio
     Ok((ok && !may_pass).then(|| "测试现在就通过了，说明没有测到要实现的东西".to_string()))
 }
 
-/// 任务要求的自动用例里，测试文件中找不到编号的。编号里的连字符也可以写成下划线。
-async fn missing_cases(work: &Work<'_>, task: &Task) -> Result<Vec<String>> {
+/// 要求的自动用例里，测试文件中找不到编号的。编号里的连字符也可以写成下划线。
+async fn missing_cases(work: &Work<'_>, cases: &[String]) -> Result<Vec<String>> {
     let manual: Vec<String> = work.repo()?.cases()?.into_iter().filter(|c| c.verify == Verify::Manual).map(|c| c.id).collect();
     let files = git(&work.worktree, &["ls-files"]).await?;
     // 框架副本的自测里也有示例用例编号，不能算项目的测试
     let own = |f: &&str| role::is_test(f) && !f.starts_with("agent-playbook/");
     let tests: String = files.lines().filter(own).filter_map(|f| std::fs::read_to_string(work.worktree.join(f)).ok()).collect();
-    Ok(task
-        .cases
+    Ok(cases
         .iter()
         .filter(|id| !manual.contains(id))
         .filter(|id| !tests.contains(id.as_str()) && !tests.contains(&id.replace('-', "_")))
@@ -409,9 +519,9 @@ async fn implement<A: Approver>(
     observer: &dyn Observer,
 ) -> Result<()> {
     let mut instruction = format!(
-        "实现这个任务，让它要求的测试通过。不能改测试文件、用例和 bug。同时更新受影响的文档，新代码在 knowledge-map.json 登记。\
+        "实现这个任务，让它要求的测试通过（测试已经写好，别的任务的测试现在还是红的，不用管）。不能改测试文件、用例和 bug。同时更新受影响的文档，新代码在 knowledge-map.json 登记。\
          如果你认为测试或用例本身是错的，不要改实现去迁就，回复以“测试有误：”开头并说明理由。如果做这个任务需要改项目的总体设计（技术栈、版本、框架、基础设施），也不要自己改或绕开，回复以“需要改架构：”开头并说明原因；总体设计只有架构会话能改。\
-         只有改了 knowledge-map.json 登记的代码、对应文档确实不用改时，才在回复里单独写一行“文档无需更新（名称）：原因”，名称用那里 map 的 name。做完运行 scripts/check。{comment}"
+         只有改了 knowledge-map.json 登记的代码、对应文档确实不用改时，才在回复里单独写一行“文档无需更新（名称）：原因”，名称用那里 map 的 name。做完运行 scripts/check，只看这个任务相关的测试。{comment}"
     );
     let mut reason = String::new();
     for _ in 0..ATTEMPTS {
@@ -419,7 +529,7 @@ async fn implement<A: Approver>(
         if out.result.is_error {
             bail!("开发的会话以错误结束（{}）", out.result.subtype);
         }
-        if !out.forbidden.is_empty() {
+        if !out.forbidden.is_empty() && !test_commit.is_empty() {
             // 拦下：把不该改的文件还原到写完测试时的样子，其余改动保留
             for path in &out.forbidden {
                 restore(work, test_commit, path).await?;
@@ -428,6 +538,9 @@ async fn implement<A: Approver>(
             reason = format!("你改了不能改的文件，已经还原：{}", out.forbidden.join("、"));
             instruction = format!("{reason}。只改实现和文档，重新做。");
             continue;
+        }
+        if !out.forbidden.is_empty() {
+            bail!("开发改了不该改的文件，没有提交：{}", out.forbidden.join("、"));
         }
         // 做这个任务要改总体设计：不是实现的事，也不是测试的事，送去架构会话
         if let Some(why) = out.result.text.trim_start().strip_prefix("需要改架构") {
@@ -440,20 +553,16 @@ async fn implement<A: Approver>(
         }
         note_waivers(app, work, &out).await?;
         // 测试文件自写完后不能有任何变化（含开发自己提交的）
-        let touched: Vec<String> = work.changed_since(test_commit).await?.into_iter().filter(|p| role::is_test(p) || p.starts_with("docs/用例/")).collect();
-        if !touched.is_empty() {
-            reason = format!("测试或用例在写完后被改过：{}", touched.join("、"));
-            return block(work, &task.id, &reason).await.map(|_| ());
-        }
-        match check_green(work).await {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                reason = format!("{e:#}");
-                instruction = format!("系统检查没通过，请改实现（不要改测试）：\n{reason}");
+        if !test_commit.is_empty() {
+            let touched: Vec<String> = work.changed_since(test_commit).await?.into_iter().filter(|p| role::is_test(p) || p.starts_with("docs/用例/")).collect();
+            if !touched.is_empty() {
+                reason = format!("测试或用例在写完后被改过：{}", touched.join("、"));
+                return block(work, &task.id, &reason).await.map(|_| ());
             }
         }
+        return Ok(());
     }
-    block(work, &task.id, &format!("实现了 {ATTEMPTS} 次仍没通过：{reason}")).await.map(|_| ())
+    block(work, &task.id, &format!("开发改了 {ATTEMPTS} 次仍改动了不能改的文件：{reason}")).await.map(|_| ())
 }
 
 async fn restore(work: &Work<'_>, from: &str, path: &str) -> Result<()> {

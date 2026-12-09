@@ -4,7 +4,7 @@
 //! 架构师认为需求里有几件能各自上线的事时不写设计，列出建议的需求等人确认。
 //!
 //! 进度写在需求文件的“状态”里，只由系统改。各步在需求分支上进行；批准时设计和用例合进主分支，
-//! 拆完任务后任务清单也合进主分支。系统自动接着往下走，只在“待批准”停下。
+//! 拆完任务后任务清单也合进主分支。每一步做完都停下，等人点继续（点继续就等于认可上一步）。
 
 use crate::role::Role;
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
@@ -20,10 +20,13 @@ use std::path::{Path, PathBuf};
 pub const DESIGN: &str = "设计";
 pub const REVIEW: &str = "复核";
 pub const CASES: &str = "用例";
-pub const APPROVAL: &str = "待批准";
+/// 旧流程里“等人批准”的状态；现在没有这一步，读到时当作“拆任务”
+pub(crate) const LEGACY_APPROVAL: &str = "待批准";
 pub const SPLIT: &str = "拆任务";
 pub const READY: &str = "待实施";
 pub const BUILDING: &str = "实施中";
+/// 所有任务做完，下一步跑完整的测试
+pub const TEST: &str = "测试";
 pub const MERGE_REVIEW: &str = "待审";
 pub const DONE: &str = "完成";
 /// 架构师建议拆成几个需求，等人确认
@@ -36,6 +39,8 @@ pub const CONFIRM_ARCH: &str = "待确认架构";
 /// 回复以它开头表示需要先改架构，后面写原因。设计阶段是架构师说，实施阶段是开发说。
 pub const ARCH_PREFIX: &str = "需要改架构：";
 
+/// 写用例和测试最多让测试角色做几次
+const CASE_ATTEMPTS: usize = 3;
 const SPLIT_PREFIX: &str = "需要拆需求：";
 
 /// 搭项目骨架的需求：级别写“架构”，只能从“总体设计”里创建；需求和任务都由架构师做，不经开发和测试。
@@ -421,13 +426,13 @@ impl std::fmt::Display for NotRun {
 
 impl std::error::Error for NotRun {}
 
-/// 从当前状态往下走，直到需要人（待批准）或结束。失败的原因记进事件。
+/// 做当前这一步，然后停下等人点“继续”。失败的原因记进事件。
 pub async fn advance<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let result = drive(app, project, id, approver, observer).await;
     record(app, project, id, result, observer)
 }
 
-/// 按人的意见让架构师或测试修改。批准之前可用。
+/// 按人的意见让架构师或测试修改。拆任务之前可用。
 pub async fn revise<A: Approver>(
     app: &mut AppData,
     project: &Project,
@@ -439,18 +444,19 @@ pub async fn revise<A: Approver>(
 ) -> Result<()> {
     let result = async {
         if role == Role::Developer {
-            bail!("批准前只能让架构师或测试修改");
+            bail!("拆任务之前只能让架构师或测试修改");
         }
         let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
-        let status = Repo::open(&worktree)?.requirement(id)?.status;
-        if ![DESIGN, REVIEW, CASES, APPROVAL].contains(&status.as_str()) {
-            bail!("现在的状态是“{status}”，批准之后不能在这里修改设计和用例");
+        let repo = Repo::open(&worktree)?;
+        let status = repo.requirement(id)?.status;
+        if ![DESIGN, CASES, REVIEW, SPLIT, LEGACY_APPROVAL].contains(&status.as_str()) || !repo.tasks(id)?.is_empty() {
+            bail!("现在的状态是“{status}”，拆任务之后不能在这里修改设计、用例和测试");
         }
-        let design = design_path(&Repo::open(&worktree)?.requirement(id)?)?;
-        let instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档，并说明改了什么。这个需求的设计是 {design}。不要改状态。");
+        let design = design_path(&repo.requirement(id)?)?;
+        let instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档（测试角色还包括按用例写的测试），并说明改了什么。这个需求的设计是 {design}。不要改状态。");
         let out = step(app, project, id, role, &instruction, "revise", approver, observer).await?;
         ensure_committed(&out, role)?;
-        if status == APPROVAL {
+        if status != DESIGN {
             record_changes(project, &worktree, id).await?;
         }
         Ok(())
@@ -459,135 +465,158 @@ pub async fn revise<A: Approver>(
     record(app, project, id, result, observer)
 }
 
-/// 批准设计和用例：跑项目自己的检查，记下批准，合进主分支，然后拆任务。
-pub async fn approve<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
-    let result = async {
-        let (worktree, branch) = prepare_worktree(app.root(), &project.path, id).await?;
-        let repo = Repo::open(&worktree)?;
-        let requirement = repo.requirement(id)?;
-        if requirement.status != APPROVAL {
-            bail!("现在的状态是“{}”，不能批准", requirement.status);
-        }
-        ensure_clean(&worktree).await?;
-        let base = git(&project.path, &["branch", "--show-current"]).await?;
-        let changed = git(&worktree, &["diff", "--name-only", &format!("{base}...{branch}")]).await?;
-        if let Some(other) = changed.lines().find(|p| !p.ends_with(".md")) {
-            bail!("批准阶段只应改文档，分支里还有：{other}");
-        }
-        let verify = tokio::process::Command::new(worktree.join("scripts/verify")).arg(&base).current_dir(&worktree).output().await
-            .context("无法运行 scripts/verify")?;
-        if !verify.status.success() {
-            let text = String::from_utf8_lossy(&verify.stdout).into_owned() + &String::from_utf8_lossy(&verify.stderr);
-            let tail: Vec<&str> = text.lines().filter(|l| l.contains('✗')).collect();
-            bail!("项目检查没通过，没有批准：\n{}", if tail.is_empty() { text } else { tail.join("\n") });
-        }
-        let today = std::process::Command::new("date").arg("+%F").output()?;
-        let text = std::fs::read_to_string(&requirement.path)?;
-        std::fs::write(&requirement.path, with_approval(&text, String::from_utf8_lossy(&today.stdout).trim()))?;
-        repo.set_requirement_status(id, SPLIT)?;
-        commit_file(&worktree, &requirement.path, &format!("需求 {id}：批准设计和用例")).await?;
-        app.append_event("requirement_approved", Some(&project.id), json!({"requirement": id}))?;
-        observer.changed();
-        drive(app, project, id, approver, observer).await
-    }
-    .await;
-    record(app, project, id, result, observer)
+/// 这个需求有没有用例（文件头记了，或用例的“需求”里写着它）。
+fn has_cases(repo: &Repo, requirement: &Requirement, id: &str) -> bool {
+    !requirement.cases.is_empty() || repo.cases().is_ok_and(|all| all.iter().any(|c| c.requirements.iter().any(|r| r == id)))
 }
 
+/// 项目自己带的链接检查：用例、任务、设计、地图之间的引用和格式。没有这个脚本（旧版框架副本）就不查。
+async fn check_structure(worktree: &Path) -> Result<()> {
+    let script = worktree.join("agent-playbook/scripts/check_links.py");
+    if !script.is_file() {
+        return Ok(());
+    }
+    let out = tokio::process::Command::new("python3").arg("-B").arg(&script).current_dir(worktree).output().await.context("无法运行 check_links.py")?;
+    if !out.status.success() {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        let problems: Vec<&str> = text.lines().filter(|l| l.contains('✗')).collect();
+        bail!("文档之间的引用或格式有问题，不能继续：\n{}", if problems.is_empty() { text } else { problems.join("\n") });
+    }
+    Ok(())
+}
+
+/// 每次只做当前状态对应的一步，做完停下；下一步由人点“继续”触发（项目开了自动推进时由系统触发）。
 async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
-    loop {
-        let (worktree, branch) = prepare_worktree(app.root(), &project.path, id).await?;
-        let repo = Repo::open(&worktree)?;
-        let requirement = repo.requirement(id)?;
-        match requirement.status.as_str() {
-            DESIGN => {
-                let design = design_path(&requirement)?;
-                let arch = requirement.level == ARCH_LEVEL;
-                let mut instruction = if arch {
-                    format!("整理这个需求并写设计。这是搭项目骨架的需求，需求和它的任务都由你（架构师）来做。依据是总体设计（docs/技术设计/总体设计.md，已经定好，不要改它）。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：要建哪些目录、模块和配置，构建、运行、测试的命令，测试框架和测试门禁怎么接（scripts/check、quality-gates.json、knowledge-map.json），怎么验证骨架可用。这一步不改 docs/技术设计/ 和地图，不写代码，不拆任务，不改状态。总体设计里没说清、你替提出人定下的地方要列出来。")
-                } else { format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。") };
-                let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
-                let arch_declined = app.events()?.events.iter().any(|e| e.kind == "arch_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
-                if !arch {
-                    if arch_declined {
-                        instruction.push_str("\n\n提出人已经决定不改架构，按现有的总体设计写，不要再提需要改架构。");
-                    } else {
-                        instruction.push_str(&format!("\n\n另外，如果这个需求需要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），也是什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改，不能在这里改。"));
-                    }
-                }
-                if arch {
-                    // 骨架需求不拆
-                } else if declined {
-                    instruction.push_str("\n\n提出人已经决定按一个需求写，不要再建议拆分。");
+    let (worktree, branch) = prepare_worktree(app.root(), &project.path, id).await?;
+    let repo = Repo::open(&worktree)?;
+    let mut requirement = repo.requirement(id)?;
+    // 旧流程留下的状态：待批准 = 设计、复核、用例都做完了，对应现在的“拆任务”；
+    // 旧顺序是先复核后写用例，复核时还没有用例的先去写用例和测试
+    if requirement.status == LEGACY_APPROVAL || (requirement.status == REVIEW && !has_cases(&repo, &requirement, id)) {
+        let next = if requirement.status == REVIEW { CASES } else { SPLIT };
+        set_status(&worktree, id, next).await?;
+        requirement = repo.requirement(id)?;
+    }
+    match requirement.status.as_str() {
+        DESIGN => {
+            let design = design_path(&requirement)?;
+            let scaffold = requirement.level == ARCH_LEVEL;
+            let mut instruction = if scaffold {
+                format!("整理这个需求并写设计。这是搭项目骨架的需求，需求和它的任务都由你（架构师）来做。依据是总体设计（docs/技术设计/总体设计.md，已经定好，不要改它）。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：要建哪些目录、模块和配置，构建、运行、测试的命令，测试框架和测试门禁怎么接（scripts/check、quality-gates.json、knowledge-map.json），怎么验证骨架可用。这一步不改 docs/技术设计/ 和地图，不写代码，不拆任务，不改状态。总体设计里没说清、你替提出人定下的地方要列出来。")
+            } else {
+                format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。")
+            };
+            let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+            let arch_declined = app.events()?.events.iter().any(|e| e.kind == "arch_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+            if !scaffold {
+                if arch_declined {
+                    instruction.push_str("\n\n提出人已经决定不改架构，按现有的总体设计写，不要再提需要改架构。");
                 } else {
-                    instruction.push_str(&format!("\n\n动笔前先判断：这个需求里如果有两件可以各自单独上线的事，就什么文件都不要改，回复第一行写“{SPLIT_PREFIX}”，之后每个建议的需求单独一行，写成“- 名称：业务目标”。只是涉及多个模块不算。"));
-                }
-                let out = step(app, project, id, Role::Architect, &instruction, "design", approver, observer).await?;
-                ensure_committed(&out, Role::Architect)?;
-                if !arch && out.result.text.trim_start().starts_with(ARCH_PREFIX) {
-                    let reason = out.result.text.trim_start().trim_start_matches(ARCH_PREFIX).trim().to_string();
-                    app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason}))?;
-                    set_status(&worktree, id, CONFIRM_ARCH).await?;
-                } else if !arch && !declined && out.result.text.trim_start().starts_with(SPLIT_PREFIX) {
-                    let items = parse_proposals(&out.result.text);
-                    if items.len() < 2 {
-                        bail!("架构师建议拆需求，但没有按“- 名称：目标”列出至少两个。它的回复：{}", out.result.text);
-                    }
-                    app.append_event("split_suggested", Some(&project.id), json!({"requirement": id, "items": items, "text": out.result.text}))?;
-                    set_status(&worktree, id, CONFIRM_SPLIT).await?;
-                } else {
-                    ensure_one_design(project, &branch, &design, &out).await?;
-                    if arch {
-                        // 需求和任务都是架构师的：不经开发复核和测试写用例，设计写完直接等批准
-                        record_changes(project, &worktree, id).await?;
-                        set_status(&worktree, id, APPROVAL).await?;
-                    } else {
-                        set_status(&worktree, id, REVIEW).await?;
-                    }
+                    instruction.push_str(&format!("\n\n另外，如果这个需求需要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），也是什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改，不能在这里改。"));
                 }
             }
-            REVIEW => {
-                let instruction = format!("复核这个需求的设计 {}：能不能实现、和现行设计有没有矛盾、有没有遗漏。只看不改。逐条列出问题并说明严重程度；没有问题就直接说没有。", design_path(&requirement)?);
-                let out = step(app, project, id, Role::Developer, &instruction, "review", approver, observer).await?;
-                ensure_committed(&out, Role::Developer)?;
-                app.append_event("review", Some(&project.id), json!({"requirement": id, "text": out.result.text}))?;
-                set_status(&worktree, id, CASES).await?;
+            if scaffold {
+                // 骨架不拆
+            } else if declined {
+                instruction.push_str("\n\n提出人已经决定按一个需求写，不要再建议拆分。");
+            } else {
+                instruction.push_str(&format!("\n\n动笔前先判断：这个需求里如果有两件可以各自单独上线的事，就什么文件都不要改，回复第一行写“{SPLIT_PREFIX}”，之后每个建议的需求单独一行，写成“- 名称：业务目标”。只是涉及多个模块不算。"));
             }
-            CASES => {
-                let instruction = format!("按需求和它的设计，在 docs/用例/ 下写或修改集成用例（业务规则），每条的“需求”写 {id}。只写用例文档，这一步不写测试代码。写不出用例的地方说明原因。");
+            let out = step(app, project, id, Role::Architect, &instruction, "design", approver, observer).await?;
+            ensure_committed(&out, Role::Architect)?;
+            if !scaffold && out.result.text.trim_start().starts_with(ARCH_PREFIX) {
+                let reason = out.result.text.trim_start().trim_start_matches(ARCH_PREFIX).trim().to_string();
+                app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason}))?;
+                set_status(&worktree, id, CONFIRM_ARCH).await?;
+            } else if !scaffold && !declined && out.result.text.trim_start().starts_with(SPLIT_PREFIX) {
+                let items = parse_proposals(&out.result.text);
+                if items.len() < 2 {
+                    bail!("架构师建议拆需求，但没有按“- 名称：目标”列出至少两个。它的回复：{}", out.result.text);
+                }
+                app.append_event("split_suggested", Some(&project.id), json!({"requirement": id, "items": items, "text": out.result.text}))?;
+                set_status(&worktree, id, CONFIRM_SPLIT).await?;
+            } else {
+                ensure_one_design(project, &branch, &design, &out).await?;
+                if scaffold {
+                    // 需求和任务都是架构师的：不写用例和测试，不经开发复核，设计写完直接等“继续”去拆任务
+                    record_changes(project, &worktree, id).await?;
+                    set_status(&worktree, id, SPLIT).await?;
+                } else {
+                    set_status(&worktree, id, CASES).await?;
+                }
+            }
+        }
+        CASES => {
+            let design = design_path(&requirement)?;
+            let mut instruction = format!(
+                "按需求和它的设计 {design}，做两件事：\n\
+                 1. 在 docs/用例/ 下写或修改集成用例（业务规则），每条的“需求”写 {id}。写不出用例的地方说明原因。\n\
+                 2. 按这些用例写自动测试，测试名或描述里带用例编号（要人工验证的用例不用写测试）。实现还不存在，现在运行测试应当失败。\
+                 如果因为缺少函数或类型而编译不过，可以加最小的空实现让它能编译（不写任何业务逻辑）。不要实现功能。"
+            );
+            let work = crate::implement::Work::open(app, project, id).await?;
+            let mut reason = String::new();
+            for _ in 0..CASE_ATTEMPTS {
                 let out = step(app, project, id, Role::Tester, &instruction, "cases", approver, observer).await?;
                 ensure_committed(&out, Role::Tester)?;
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
-                record_changes(project, &worktree, id).await?;
-                set_status(&worktree, id, APPROVAL).await?;
-            }
-            SPLIT => {
-                // 批准的设计和用例先进主分支；上次合并失败时在这里重试
-                merge(project, &branch, &format!("合并需求 {id}：设计和用例")).await?;
-                if repo.tasks(id)?.is_empty() {
-                    let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
-                    let instruction = format!("设计和用例已经批准。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过，没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个批准的用例至少被一个任务覆盖（没有用例的需求，括号不写）。不要改设计和用例。");
-                    let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
-                    ensure_committed(&out, Role::Architect)?;
-                    if repo.tasks(id)?.is_empty() {
-                        bail!("架构师没有写出可识别的任务清单。它的回复：{}", out.result.text);
+                let cases = crate::implement::auto_cases(&work, id)?;
+                match crate::implement::check_red(&work, &cases, false).await? {
+                    None => {
+                        reason.clear();
+                        break;
+                    }
+                    Some(problem) => {
+                        instruction = format!("系统检查没通过，请改：{problem}");
+                        reason = problem;
                     }
                 }
-                let covered: Vec<String> = repo.tasks(id)?.into_iter().flat_map(|t| t.cases).collect();
-                if let Some(missing) = requirement.cases.iter().find(|c| !covered.contains(c)) {
-                    bail!("任务清单没有覆盖用例 {missing}，请让架构师改任务清单后继续");
-                }
-                set_status(&worktree, id, READY).await?;
             }
-            READY => {
-                merge(project, &branch, &format!("合并需求 {id}：任务清单")).await?;
-                observer.changed();
-                return Ok(());
+            if !reason.is_empty() {
+                bail!("用例和测试写了 {CASE_ATTEMPTS} 次仍不合格：{reason}");
             }
-            _ => return Ok(()),
+            record_changes(project, &worktree, id).await?;
+            let commit = git(&worktree, &["rev-parse", "HEAD"]).await?;
+            app.append_event("tests_ready", Some(&project.id), json!({"requirement": id, "commit": commit}))?;
+            set_status(&worktree, id, REVIEW).await?;
         }
-        observer.changed();
+        REVIEW => {
+            let instruction = format!("复核这个需求的设计 {}、用例（docs/用例/）和按用例写的测试：设计能不能实现、和现行设计有没有矛盾、测试是不是真的覆盖了用例、有没有遗漏。只看不改。逐条列出问题并说明严重程度；没有问题就直接说没有。", design_path(&requirement)?);
+            let out = step(app, project, id, Role::Developer, &instruction, "review", approver, observer).await?;
+            ensure_committed(&out, Role::Developer)?;
+            app.append_event("review", Some(&project.id), json!({"requirement": id, "text": out.result.text}))?;
+            set_status(&worktree, id, SPLIT).await?;
+        }
+        SPLIT => {
+            // 点“继续”走到这里，就是人通过了设计、用例和测试：记下批准，再拆任务。红着的测试不合进主分支，一直留在需求分支上
+            ensure_clean(&worktree).await?;
+            check_structure(&worktree).await?;
+            if !std::fs::read_to_string(&requirement.path)?.lines().any(|l| l.starts_with("批准：")) {
+                let today = std::process::Command::new("date").arg("+%F").output()?;
+                let text = std::fs::read_to_string(&requirement.path)?;
+                std::fs::write(&requirement.path, with_approval(&text, String::from_utf8_lossy(&today.stdout).trim()))?;
+                commit_file(&worktree, &requirement.path, &format!("需求 {id}：通过设计、用例和测试")).await?;
+                app.append_event("requirement_approved", Some(&project.id), json!({"requirement": id}))?;
+            }
+            if repo.tasks(id)?.is_empty() {
+                let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
+                let instruction = format!("设计、用例和测试已经通过。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过（没有用例的需求，括号不写），没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个用例至少被一个任务覆盖。不要改设计、用例和测试。");
+                let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
+                ensure_committed(&out, Role::Architect)?;
+                if repo.tasks(id)?.is_empty() {
+                    bail!("架构师没有写出可识别的任务清单。它的回复：{}", out.result.text);
+                }
+            }
+            let covered: Vec<String> = repo.tasks(id)?.into_iter().flat_map(|t| t.cases).collect();
+            if let Some(missing) = requirement.cases.iter().find(|c| !covered.contains(c)) {
+                bail!("任务清单没有覆盖用例 {missing}，请让架构师改任务清单后继续");
+            }
+            set_status(&worktree, id, READY).await?;
+        }
+        _ => {}
     }
+    observer.changed();
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -608,7 +637,12 @@ async fn step<A: Approver>(
         None => instruction.to_string(),
     };
     // 复核只看不改
-    let mode = if purpose == "review" { Mode::ReadOnly } else { Mode::Normal };
+    // 复核只看不改；写用例和测试时测试角色可以加让它能编译的空实现
+    let mode = match purpose {
+        "review" => Mode::ReadOnly,
+        "cases" => Mode::Stubs,
+        _ => Mode::Normal,
+    };
     let request = Request { project, target: id, role, instruction: &instruction, mode, purpose };
     observer.allow_call().map_err(NotRun)?;
     session::run(app, &request, approver, &|event| observer.event(role, event)).await.map_err(|e| NotRun(e).into())

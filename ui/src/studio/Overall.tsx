@@ -36,7 +36,7 @@ export function OverallPage({ file, section, scaffold, onScaffold, draft, onAcce
           {scaffold
             ? <div className="hint">已经有骨架需求 {scaffold.id}（{scaffold.status}），在左边“需求”里继续。</div>
             : <>
-                <div className="hint">按总体设计建一个需求：由架构师写设计、拆任务并亲自搭工程、配置、脚本和测试门禁（不经开发和测试）；你批准设计，做完后看过改动才合并。</div>
+                <div className="hint">按总体设计建一个需求：由架构师写设计、拆任务并亲自搭工程、配置、脚本和测试门禁（不经开发和测试）；每步点继续，做完后看过改动才合并。</div>
                 <div className="studio-actions"><button className="btn primary" onClick={onScaffold}>按总体设计创建骨架需求</button></div>
               </>}
         </section>}

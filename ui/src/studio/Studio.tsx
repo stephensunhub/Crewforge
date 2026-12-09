@@ -263,7 +263,7 @@ export default function Studio() {
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
-  const attentionLabel = { approval: "等你批准", review: "等你看改动", split: "等你确认拆分", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
+  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", split: "等你确认拆分", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
@@ -424,7 +424,7 @@ export default function Studio() {
                   <div key={r.id}>
                     <button className={`nav-item ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
                       <span className="scope-name">{r.id} {r.name}</span>
-                      <span className={`nav-state ${r.status === "完成" ? "done" : r.status === "待批准" || r.status === "待审" || r.status === "待确认拆分" ? "attention" : ""}`}>{running(r.id) ? "执行中" : r.status === "完成" ? "✓" : STEP_LABEL[r.status] ?? r.status}</span>
+                      <span className={`nav-state ${r.status === "完成" ? "done" : ["设计", "用例", "复核", "拆任务", "待批准", "待实施", "测试", "待审"].includes(r.status) || r.status === "待确认拆分" ? "attention" : ""}`}>{running(r.id) ? "执行中" : r.status === "完成" ? "✓" : STEP_LABEL[r.status] ?? r.status}</span>
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
                       <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} />
@@ -491,7 +491,7 @@ export default function Studio() {
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
                 <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
-              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} />
+              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} />
               : requirements.length === 0 && (
                 <div className="placeholder">
                   <h2>还没有需求</h2>
@@ -570,9 +570,9 @@ export default function Studio() {
                   live={lives[`${project.id}/${detail.view.summary.id}`] ?? QUIET}
                   onStop={() => act(() => api.stop(project.id, detail.view.summary.id))}
                   onAdvance={() => act(() => api.advance(project.id, detail.view.summary.id))}
-                  onApprove={() => act(() => api.approve(project.id, detail.view.summary.id))}
                   onRevise={(role, comment) => act(() => api.revise(project.id, detail.view.summary.id, role, comment))}
                   onImplement={() => act(() => api.implement(project.id, detail.view.summary.id))}
+                  onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))}
                   onAccept={() => act(() => api.accept(project.id, detail.view.summary.id))}
                   onUnblock={(role, comment) => act(() => api.unblock(project.id, detail.view.summary.id, role, comment))}
                   onConfirmSplit={(items) => act(async () => { const made = await api.confirmSplit(project.id, detail.view.summary.id, items); openRequirement(made.id); })}
@@ -612,7 +612,7 @@ function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picke
   return (
     <div className="nav-tree">
       {view.designs.length === 0 ? <div className="nav-none">设计<span className="nav-state">还没写</span></div> : leaf("design", "设计", "")}
-      {group("任务", view.tasks.length, "批准后拆", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, t.state === "完成" ? "✓" : t.phase || t.state, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
+      {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, t.state === "完成" ? "✓" : t.phase || t.state, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
       {group("用例", view.case_items.length, "还没写", view.case_items.map((c) => leaf(`case:${c.id}`, `${c.id} ${c.title}`, c.verify)))}
     </div>
   );
@@ -624,7 +624,7 @@ function AutoBar({ detail, onChange }: { detail: AutoDetail; onChange: (enabled:
   const parsed = Math.max(0, Math.floor(Number(limit) || 0));
   return (
     <section className="studio-auto">
-      <label title="需求按编号一个接一个往下走：批准后自动实施。待批准、待看改动、阻塞或出错时停下等你。">
+      <label title="需求按编号一个接一个往下走：每一步（设计、用例、复核、拆任务）都停下等你点继续；做完后自动实现，待合并、阻塞或出错时也停下。">
         <input type="checkbox" checked={config.enabled} onChange={(e) => onChange(e.target.checked, parsed)} /> 自动推进
       </label>
       <label className="hint">上限

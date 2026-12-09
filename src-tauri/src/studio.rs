@@ -167,9 +167,9 @@ impl Approver for Host {
 
 enum Action {
     Advance,
-    Approve,
     Revise(Role, String),
     Implement,
+    ImplementTask(String),
     Accept,
     Unblock(Role, String),
     Chat(String),
@@ -216,7 +216,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
         }
     }
     // 需求上的操作做成了，开着自动推进的项目接着往下走
-    let moves_on = matches!(action, Action::Advance | Action::Approve | Action::Revise(..) | Action::Implement | Action::Accept | Action::Unblock(..));
+    let moves_on = matches!(action, Action::Advance | Action::Revise(..) | Action::Implement | Action::ImplementTask(..) | Action::Accept | Action::Unblock(..));
     let host = Host { studio, handle, project_id, requirement };
     host.notify();
     let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
@@ -227,9 +227,9 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
         let id = host.requirement.clone();
         let result = match action {
             Action::Advance => flow::advance(&mut app, &target, &id, &host, &host).await,
-            Action::Approve => flow::approve(&mut app, &target, &id, &host, &host).await,
             Action::Revise(role, comment) => flow::revise(&mut app, &target, &id, role, &comment, &host, &host).await,
             Action::Implement => implement::run(&mut app, &target, &id, &host, &host).await,
+            Action::ImplementTask(task) => implement::run_task(&mut app, &target, &id, &task, &host, &host).await,
             Action::Accept => implement::accept(&mut app, &target, &id, &host, &host).await,
             Action::Unblock(role, comment) => implement::unblock(&mut app, &target, &id, role, &comment, &host, &host).await,
             Action::Chat(message) => vibe::send(&mut app, &target, &message, &host, &host).await,
@@ -381,7 +381,7 @@ pub async fn usage_calls(filter: UsageFilter, page: usize, page_size: usize) -> 
     Ok(usage::calls_of(usage_records(filter.since, filter.until)?, &filter, page, page_size))
 }
 
-/// 要人处理的事：待批准的需求和停下的流程（审批请求另外给）。
+/// 要人处理的事：等你点继续的需求和停下的流程（审批请求另外给）。
 #[derive(Serialize)]
 pub struct Attention {
     project_id: String,
@@ -409,12 +409,13 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
         // 项目目录被移走等情况不该让整个界面打不开，打开该项目时会看到具体错误
         let Ok(list) = flow::list(app.root(), p) else { continue };
         for r in list {
-            if running.contains(&(p.id.clone(), r.id.clone())) || r.status == flow::READY || flow::finished(&r.status) {
+            if running.contains(&(p.id.clone(), r.id.clone())) || flow::finished(&r.status) {
                 continue;
             }
             let kind = match r.status.as_str() {
-                flow::APPROVAL => "approval",
                 flow::MERGE_REVIEW => "review",
+                // 每一步做完都停下等人点“继续”
+                flow::CASES | flow::REVIEW | flow::SPLIT | flow::READY | flow::BUILDING | flow::TEST => "next",
                 flow::CONFIRM_SPLIT => "split",
                 flow::CONFIRM_ARCH => "arch",
                 _ => "stopped",
@@ -560,10 +561,6 @@ pub async fn studio_decline_split(handle: AppHandle, studio: State<'_, Studio>, 
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
-#[tauri::command]
-pub async fn studio_approve(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
-    start(handle, studio.inner().clone(), project_id, requirement, Action::Approve)
-}
 
 #[tauri::command]
 pub async fn studio_revise(
@@ -835,6 +832,11 @@ pub async fn studio_remove_domain(domain: String) -> Result<()> {
 }
 
 // ---- 实施与项目准备 ----
+
+#[tauri::command]
+pub async fn studio_implement_task(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, task: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::ImplementTask(task))
+}
 
 #[tauri::command]
 pub async fn studio_implement(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
