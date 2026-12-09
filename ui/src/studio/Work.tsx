@@ -145,10 +145,10 @@ function Bubble({ from, children }: { from: string; children: ReactNode }) {
 }
 
 /** 输入框：Cmd+Enter 发送。 */
-function Composer({ value, onChange, placeholder, onSubmit, children }: { value: string; onChange: (v: string) => void; placeholder: string; onSubmit: () => void; children: ReactNode }) {
+function Composer({ value, onChange, placeholder, onSubmit, children, disabled = false }: { value: string; onChange: (v: string) => void; placeholder: string; onSubmit: () => void; children: ReactNode; /** 现在不能输入：灰掉，不抢焦点 */ disabled?: boolean }) {
   return (
-    <div className="composer">
-      <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder}
+    <div className={`composer ${disabled ? "locked" : ""}`}>
+      <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
         onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(); } }} />
       <div className="composer-row">{children}</div>
     </div>
@@ -361,7 +361,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
         )}
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
-      <Composer value={message} onChange={setMessage} onSubmit={send} placeholder={locked ? "还没有单元测试命令，先建项目初始化需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
+      <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先建项目初始化需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
         {view.id && <button className="link" disabled={running} onClick={onClose}>{view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}</button>}
         <span className="spacer" />
         <button className="btn primary" disabled={locked || running || escalated || !message.trim()} onClick={send}>发给开发</button>

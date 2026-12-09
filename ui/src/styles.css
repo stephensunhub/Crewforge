@@ -213,7 +213,10 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .chat-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg); }
 .composer { flex: none; margin: 0 12px 12px; padding: 8px; display: grid; gap: 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg); }
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.composer textarea { border: none; padding: 2px 4px; background: transparent; box-shadow: none; min-height: 56px; }
+.composer > textarea, .composer > textarea:focus, .composer > textarea:focus-visible { border: 0; outline: none; box-shadow: none; background: transparent; -webkit-appearance: none; appearance: none; padding: 2px 4px; min-height: 56px; }
+.composer.locked { opacity: .55; }
+.composer.locked:focus-within { border-color: var(--line-strong); box-shadow: none; }
+.composer > textarea:disabled { cursor: not-allowed; }
 .composer-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .composer-row label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .composer-row select { width: auto; padding: 2px 6px; }
