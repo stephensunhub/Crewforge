@@ -118,7 +118,7 @@ export function RequirementView({ detail, item, onPick, onImplementTask }: { det
       <div className="center-head">
         <div className="center-title">
           <b>{item === "req" ? `${view.summary.id} ${view.summary.name}` : itemName(view, item)}</b>
-          <span className="hint">{item === "req" ? `${view.summary.level} · 分支 ${view.branch}` : `需求 ${view.summary.id} ${view.summary.name}`}</span>
+          <span className="hint">{item === "req" ? <><StateIcon name={{ M: "level-m", L: "level-l", 高风险: "alert", 架构: "arch" }[view.summary.level] ?? "dot"} label={`级别：${view.summary.level}`} /> · 分支 {view.branch}</> : `需求 ${view.summary.id} ${view.summary.name}`}</span>
         </div>
         {docs && <ViewToggle mode={mode} onChange={setMode} />}
       </div>
