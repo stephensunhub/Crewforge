@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
-import type { ChatDetail, Detail, Doc, MapNode } from "./types";
+import { Transcript } from "./Transcript";
+import type { ChatDetail, Detail, Doc, Entry, Live, MapNode } from "./types";
 
 export const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
 export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成" };
@@ -86,11 +87,25 @@ export function RequirementView({ detail }: { detail: Detail }) {
   );
 }
 
-/** 消息区：有新内容时停在最下面。 */
+/** 消息区：本来停在底部时跟着新内容走；往上翻看时不打扰。 */
 function Stream({ children, version }: { children: ReactNode; version: string }) {
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [version]);
-  return <div className="stream">{children}<div ref={end} /></div>;
+  const box = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  useEffect(() => { if (following.current && box.current) box.current.scrollTop = box.current.scrollHeight; }, [version]);
+  return (
+    <div className="stream" ref={box} onScroll={(e) => { const el = e.currentTarget; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
+      {children}
+    </div>
+  );
+}
+
+function Running({ onStop }: { onStop: () => void }) {
+  return (
+    <div className="running">
+      <span className="status run">执行中…</span>
+      <button className="btn danger" onClick={onStop}>停止</button>
+    </div>
+  );
 }
 
 function Bubble({ from, children }: { from: string; children: ReactNode }) {
@@ -148,8 +163,11 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
 
 const section = (content: string, title: string) => content.split(/^## /m).find((s) => s.startsWith(title))?.slice(title.length).trim() ?? "";
 
-export function SpecChat({ detail, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock }: {
+export function SpecChat({ detail, entries, live, onStop, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock }: {
   detail: Detail;
+  entries: Entry[];
+  live: Live;
+  onStop: () => void;
   onAdvance: () => void;
   onApprove: () => void;
   onRevise: (role: string, comment: string) => Promise<void> | void;
@@ -157,7 +175,7 @@ export function SpecChat({ detail, onAdvance, onApprove, onRevise, onImplement, 
   onAccept: () => void;
   onUnblock: (role: string, comment: string) => Promise<void> | void;
 }) {
-  const { view, running, activity } = detail;
+  const { view, running } = detail;
   const status = view.summary.status;
   const step = STEPS.indexOf(status === "待审" ? "实施中" : status);
   const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
@@ -183,18 +201,19 @@ export function SpecChat({ detail, onAdvance, onApprove, onRevise, onImplement, 
 
   return (
     <>
-      <Stream version={`${status}/${running}/${activity.length}/${view.error}`}>
+      <Stream version={`${status}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.error}`}>
         {goal && <Bubble from="你"><Md text={goal} compact /></Bubble>}
-        {view.review && (
+        {/* 旧需求没有执行记录时，仍给出复核意见 */}
+        {entries.length === 0 && view.review && (
           <details className="chat-fold">
             <summary>开发的复核意见</summary>
             <Md text={view.review} compact />
           </details>
         )}
+        <Transcript entries={entries} live={live} running={running} />
         {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
-        {activity.map((line, i) => <div key={i} className="activity-line" title={line}>{line}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
-        {running ? <span className="status run">执行中…</span> : (
+        {running ? <Running onStop={onStop} /> : (
           <div className="chat-card">
             <div>{say}</div>
             {button && <div className="studio-actions">{button}</div>}
@@ -215,14 +234,17 @@ export function SpecChat({ detail, onAdvance, onApprove, onRevise, onImplement, 
   );
 }
 
-export function VibeChat({ detail, onSend, onAccept, onClose, onConvert }: {
+export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onClose, onConvert }: {
   detail: ChatDetail;
+  entries: Entry[];
+  live: Live;
+  onStop: () => void;
   onSend: (message: string) => Promise<void> | void;
   onAccept: () => void;
   onClose: () => void;
   onConvert: (name: string) => void;
 }) {
-  const { view, running, activity } = detail;
+  const { view, running } = detail;
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
   const escalated = view.status === "需升级";
@@ -237,14 +259,15 @@ export function VibeChat({ detail, onSend, onAccept, onClose, onConvert }: {
   };
   return (
     <>
-      <Stream version={`${view.messages.length}/${running}/${activity.length}/${view.status}`}>
+      <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.status}`}>
         <div className="chat-intro hint">
           一个开发会话直接改代码、测试和文档，检查通过就合进主分支；改了用例或检查配置时停下给你看。会消耗模型额度。
           {view.protected.length === 0 ? " 还没有登记高风险路径（quality-gates.json 的 protected），现在不会按路径拦截。" : ` 高风险路径：${view.protected.join("、")}。`}
         </div>
-        {view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}><Md text={m.text} compact /></Bubble>)}
-        {running && activity.slice(-8).map((line, i) => <div key={i} className="activity-line" title={line}>{line}</div>)}
-        {running && <span className="status run">执行中…</span>}
+        {entries.length === 0
+          ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}><Md text={m.text} compact /></Bubble>)
+          : <Transcript entries={entries} live={live} running={running} />}
+        {running && <Running onStop={onStop} />}
         {!running && view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && view.status === "待审" && (

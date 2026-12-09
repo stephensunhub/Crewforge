@@ -127,6 +127,10 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
 }
 
 fn say(app: &mut AppData, project: &Project, chat: &str, from: &str, text: &str) -> Result<()> {
+    // 人的话和开发的回复已经在执行记录里，这里只补系统消息
+    if from == "系统" {
+        crate::transcript::append(app.root(), &project.id, chat, "note", "", json!({"text": text}))?;
+    }
     app.append_event("vibe_message", Some(&project.id), json!({"chat": chat, "from": from, "text": text}))
 }
 

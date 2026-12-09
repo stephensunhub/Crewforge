@@ -30,6 +30,8 @@ pub fn run() {
             studio::studio_confirm,
             studio::studio_docs,
             studio::studio_files,
+            studio::studio_transcript,
+            studio::studio_stop,
             studio::studio_file,
             studio::studio_reveal,
             studio::studio_auto,

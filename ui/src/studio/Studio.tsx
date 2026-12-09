@@ -10,7 +10,7 @@ import { api } from "./api";
 import { DocsPage } from "./Docs";
 import { FileTree, FileView } from "./Files";
 import { NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat } from "./Work";
-import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, FileContent, Listing, Overview, PreparationDetail, Summary } from "./types";
+import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, PreparationDetail, Summary } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -51,6 +51,7 @@ const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string 
   { page: "usage", icon: "usage", label: "用量" },
   { page: "settings", icon: "settings", label: "设置" },
 ];
+const QUIET: Live = { text: "", thinking: "" };
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 记不住就算了 */ } };
 const remembered = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
 
@@ -70,6 +71,9 @@ export default function Studio() {
   const [docs, setDocs] = useState<Docs | null>(null);
   const [listing, setListing] = useState<Listing | null>(null);
   const [content, setContent] = useState<FileContent | null>(null);
+  const [entries, setEntries] = useState<Entry[]>([]);
+  /** 按“项目/需求或对话”存正在生成的文字 */
+  const [lives, setLives] = useState<Record<string, Live>>({});
   const [preparation, setPreparation] = useState<PreparationDetail | null>(null);
   const [autoState, setAutoState] = useState<AutoDetail | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -109,7 +113,10 @@ export default function Studio() {
       // 工作区可能已经不在了（换了项目、需求还没建工作区），退回主目录
       const files = at.tab === "目录" ? await api.files(at.projectId, at.workspace).catch(() => null) : null;
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
+      const thread = at.mode === "vibe" ? talk?.view.id ?? "" : now;
+      const log = thread ? await api.transcript(at.projectId, thread) : [];
       if (stale()) return;
+      setEntries(log);
       setRequirements(list); setPreparation(prepared); setAutoState(pushing);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setContent(file);
@@ -130,12 +137,27 @@ export default function Studio() {
     return () => { window.clearTimeout(timer); void off.then((f) => f()); };
   }, [reload]);
 
+  useEffect(() => {
+    const off = api.onDelta((d) => {
+      const key = `${d.project_id}/${d.requirement}`;
+      setLives((old) => {
+        const live = old[key] ?? QUIET;
+        return { ...old, [key]: { ...live, [d.kind]: live[d.kind] + d.text } };
+      });
+    });
+    return () => { void off.then((f) => f()); };
+  }, []);
+
+  // 记录里多了成条的内容，对应的“正在生成”就清掉
+  useEffect(() => { setLives({}); }, [entries.length]);
+
   useEffect(() => { remember("crewforge.side", leftOpen ? "1" : "0"); }, [leftOpen]);
   useEffect(() => { remember("crewforge.panel", rightOpen ? "1" : "0"); }, [rightOpen]);
   useEffect(() => { remember("crewforge.tab", tab); }, [tab]);
   useEffect(() => { remember("crewforge.mode", mode); }, [mode]);
 
   const forget = () => {
+    setEntries([]); setLives({});
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
     setListing(null); setContent(null); setAutoState(null); setPreparation(null); setWorkspace(""); setComposing(false);
   };
@@ -367,6 +389,9 @@ export default function Studio() {
               <VibeChat
                 key={`${project.id}/${chat.view.id}`}
                 detail={chat}
+                entries={entries}
+                live={lives[`${project.id}/${CHAT}`] ?? QUIET}
+                onStop={() => act(() => api.stop(project.id, chat.view.id))}
                 onSend={(message) => act(() => api.chatSend(project.id, message))}
                 onAccept={() => act(() => api.chatAccept(project.id))}
                 onClose={() => act(() => api.chatClose(project.id))}
@@ -379,6 +404,9 @@ export default function Studio() {
                 <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}
                   detail={detail}
+                  entries={entries}
+                  live={lives[`${project.id}/${detail.view.summary.id}`] ?? QUIET}
+                  onStop={() => act(() => api.stop(project.id, detail.view.summary.id))}
                   onAdvance={() => act(() => api.advance(project.id, detail.view.summary.id))}
                   onApprove={() => act(() => api.approve(project.id, detail.view.summary.id))}
                   onRevise={(role, comment) => act(() => api.revise(project.id, detail.view.summary.id, role, comment))}

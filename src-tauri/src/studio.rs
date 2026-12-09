@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::prepare::{self, Preparation};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::{auto, docs, files, implement, session::PREPARE, vibe};
+use crewforge_studio::{auto, docs, files, implement, session::PREPARE, transcript, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use serde::Serialize;
@@ -48,6 +48,15 @@ struct Shared {
 #[derive(Default, Clone)]
 pub struct Studio(Arc<Mutex<Shared>>);
 
+#[derive(Clone, Serialize)]
+struct Delta {
+    project_id: String,
+    requirement: String,
+    /// text | thinking
+    kind: &'static str,
+    text: String,
+}
+
 struct Host {
     studio: Studio,
     handle: AppHandle,
@@ -80,6 +89,14 @@ impl Host {
 impl Observer for Host {
     fn event(&self, role: Role, event: &AgentEvent) {
         let line = match event {
+            // 生成中的片段直接推给界面，不触发整页重读
+            AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) => {
+                let kind = if matches!(event, AgentEvent::TextDelta(_)) { "text" } else { "thinking" };
+                let _ = self.handle.emit("studio://delta", Delta { project_id: self.project_id.clone(), requirement: self.requirement.clone(), kind, text: text.clone() });
+                return;
+            }
+            // 记录里多了一条
+            AgentEvent::ToolResult { .. } | AgentEvent::Thinking(_) => return self.notify(),
             AgentEvent::Text(text) => format!("{}：{}", role.name(), text.chars().take(300).collect::<String>()),
             AgentEvent::ToolUse { name, input, .. } => {
                 let target = ["file_path", "command", "pattern"].iter().find_map(|k| input[*k].as_str()).unwrap_or("");
@@ -893,4 +910,22 @@ pub async fn studio_reveal(project_id: String, workspace: String, path: String) 
     let full = files::resolve(app.root(), &project(&app, &project_id)?, &workspace, &path).map_err(text)?;
     tokio::process::Command::new("open").arg("-R").arg(full).status().await.map_err(|e| format!("无法打开访达：{e}"))?;
     Ok(())
+}
+
+// ---- 执行记录 ----
+
+#[tauri::command]
+pub async fn studio_transcript(project_id: String, thread: String) -> Result<Vec<transcript::Entry>> {
+    let app = data()?;
+    // 编号只能是需求号、对话号或项目准备，避免拼出别的路径
+    let valid = thread == PREPARE || (!thread.is_empty() && thread.strip_prefix('v').unwrap_or(&thread).chars().all(|c| c.is_ascii_digit()));
+    if !valid {
+        return Err(format!("编号不对：{thread}"));
+    }
+    transcript::read(app.root(), &project(&app, &project_id)?.id, &thread, 400).map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_stop(project_id: String, thread: String) -> Result<bool> {
+    Ok(crewforge_studio::session::stop(&project_id, &thread))
 }

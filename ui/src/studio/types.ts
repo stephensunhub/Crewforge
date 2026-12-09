@@ -40,6 +40,10 @@ export interface DocFile { path: string; group: string; content: string; map: Ma
 export interface Docs { project: MapNode; files: DocFile[] }
 export interface Listing { root: string; files: string[]; changed: string[] }
 export interface FileContent { text: string; note: string }
+export interface Entry { at: number; kind: string; role: string; data: Record<string, unknown> }
+/** 正在生成、还没成条的文字 */
+export interface Live { text: string; thinking: string }
+export interface Delta { project_id: string; requirement: string; kind: "text" | "thinking"; text: string }
 export interface Model { provider: string; model_id: string; label: string; note: string; enabled: boolean; builtin: boolean }
 export interface Engine { provider: string; label: string; enabled: boolean; installed: boolean; version: string; program: string }
 export interface RoleSetting { key: string; name: string; engine: string; model: string }

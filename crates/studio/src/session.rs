@@ -75,6 +75,34 @@ fn ensure_may_start(app: &AppData, settings: &Settings, engine: &str) -> Result<
     Ok(())
 }
 
+/// 正在执行的（项目, 需求或对话）和它的停止信号。
+static STOPS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), std::sync::Arc<tokio::sync::Notify>>>> = std::sync::LazyLock::new(Default::default);
+
+struct Stoppable(String, String);
+
+impl Stoppable {
+    fn register(project_id: &str, thread: &str) -> (Self, std::sync::Arc<tokio::sync::Notify>) {
+        let signal = std::sync::Arc::new(tokio::sync::Notify::new());
+        STOPS.lock().unwrap().insert((project_id.into(), thread.into()), signal.clone());
+        (Self(project_id.into(), thread.into()), signal)
+    }
+}
+
+impl Drop for Stoppable {
+    fn drop(&mut self) {
+        STOPS.lock().unwrap().remove(&(std::mem::take(&mut self.0), std::mem::take(&mut self.1)));
+    }
+}
+
+/// 停掉这个需求（或对话）正在进行的执行；没有在执行返回 false。
+pub fn stop(project_id: &str, thread: &str) -> bool {
+    let signal = STOPS.lock().unwrap().get(&(project_id.to_string(), thread.to_string())).cloned();
+    // notify_one 会留一个许可，信号发出时对方还没开始等也不会丢
+    signal.map(|s| s.notify_one()).is_some()
+}
+
+pub const STOPPED: &str = "已由你停止";
+
 /// 需要人决定时由宿主实现。
 pub trait Approver {
     fn ask(&self, role: Role, request: &ApprovalRequest, reason: &str) -> impl Future<Output = Decision> + Send;
@@ -200,14 +228,27 @@ pub async fn run<A: Approver>(
     app.append_event("run_started", Some(&project.id), merge(&record, json!({"resumed": resumed, "instruction": instruction})))?;
 
     let started = std::time::Instant::now();
-    let turn = execute(app, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, read_only, &settings, approver, on_event).await;
+    let log = Log { data_root: app.root().to_path_buf(), project_id: project.id.clone(), thread: requirement.to_string(), role: role.key() };
+    log.add("run_start", json!({"target": target, "purpose": purpose, "instruction": instruction, "model": config.model, "engine": config.engine}))?;
+    let (_stoppable, signal) = Stoppable::register(&project.id, requirement);
+    let turn = tokio::select! {
+        biased;
+        // 放弃正在进行的执行：进程句柄丢掉时会被终止
+        _ = signal.notified() => Err(anyhow::anyhow!(STOPPED)),
+        turn = execute(app, &log, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, read_only, &settings, approver, on_event) => turn,
+    };
     let result = match turn {
         Ok(result) => result,
         Err(e) => {
             app.append_event("run_failed", Some(&project.id), merge(&record, json!({"error": e.to_string()})))?;
+            log.add("run_end", json!({"is_error": true, "error": e.to_string(), "duration_ms": started.elapsed().as_millis() as u64}))?;
             return Err(e);
         }
     };
+    log.add("run_end", json!({
+        "is_error": result.is_error, "duration_ms": started.elapsed().as_millis() as u64, "cost_usd": result.cost_usd,
+        "output_tokens": result.output_tokens, "premium_requests": result.premium_requests,
+    }))?;
 
     let changed = changed_files(&worktree, &base).await?;
     let pick = |want: Access| changed.iter().filter(|p| mode.access(role, p) == want).cloned().collect::<Vec<_>>();
@@ -245,9 +286,24 @@ pub async fn run<A: Approver>(
     Ok(Outcome { result, branch, worktree, changed, forbidden, review, commit, resumed })
 }
 
+/// 这次执行的记录写到哪。
+struct Log {
+    data_root: PathBuf,
+    project_id: String,
+    thread: String,
+    role: &'static str,
+}
+
+impl Log {
+    fn add(&self, kind: &str, data: serde_json::Value) -> Result<()> {
+        crate::transcript::append(&self.data_root, &self.project_id, &self.thread, kind, self.role, data)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn execute<A: Approver>(
     app: &mut AppData,
+    log: &Log,
     project_id: &str,
     record: &serde_json::Value,
     config: &role::RoleConfig,
@@ -302,6 +358,14 @@ async fn execute<A: Approver>(
                 let stderr = process.stderr_tail().await;
                 bail!("CLI 在返回结果前退出。stderr: {stderr}");
             };
+            // 先记下再通知宿主，界面读到时已经在了
+            match &event {
+                AgentEvent::Text(text) => log.add("text", json!({"text": text}))?,
+                AgentEvent::Thinking(text) => log.add("thinking", json!({"text": text}))?,
+                AgentEvent::ToolUse { id, name, input } => log.add("tool", json!({"id": id, "name": name, "input": input}))?,
+                AgentEvent::ToolResult { id, content, is_error } => log.add("result", json!({"id": id, "content": content, "is_error": is_error}))?,
+                _ => {}
+            }
             on_event(&event);
             match &event {
                 // CLI 确认会话建好了才记下，下次返工续接它
@@ -316,6 +380,10 @@ async fn execute<A: Approver>(
                         "tool": request.tool_name, "input": request.input, "decided_by": by, "reason": reason,
                         "decision": if decision == Decision::Allow { "allow" } else { "deny" },
                     })))?;
+                    // 策略自动放行的不记，免得淹没其他内容
+                    if by == "human" || decision != Decision::Allow {
+                        log.add("approval", json!({"tool": request.tool_name, "input": request.input, "allowed": decision == Decision::Allow, "by": by}))?;
+                    }
                     process.respond(request, &decision).await?;
                 }
                 AgentEvent::RateLimit { status, five_hour, seven_day, five_resets_at, seven_resets_at } => {

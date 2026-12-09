@@ -51,6 +51,7 @@ impl ClaudeSpec {
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--verbose",
+            "--include-partial-messages",
             "--permission-mode", "default",
             "--permission-prompt-tool", "stdio",
         ]
@@ -160,6 +161,12 @@ pub struct ModelUse {
 pub enum AgentEvent {
     Init { session_id: String },
     Text(String),
+    /// 正在生成的文字片段，只用于边生成边显示；完整内容随后以 Text 给出
+    TextDelta(String),
+    /// 一段思考（有内容才给出）
+    Thinking(String),
+    ThinkingDelta(String),
+    ToolResult { id: String, content: String, is_error: bool },
     ToolUse { id: String, name: String, input: Value },
     Approval(ApprovalRequest),
     RateLimit {
@@ -195,6 +202,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                     .iter()
                     .filter_map(|b| match b["type"].as_str() {
                         Some("text") => Some(AgentEvent::Text(b["text"].as_str()?.to_string())),
+                        Some("thinking") => b["thinking"].as_str().filter(|t| !t.is_empty()).map(|t| AgentEvent::Thinking(t.to_string())),
                         Some("tool_use") => Some(AgentEvent::ToolUse {
                             id: b["id"].as_str()?.to_string(),
                             name: b["name"].as_str()?.to_string(),
@@ -207,6 +215,30 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
             .unwrap_or_default());
             out
         }
+        // 子代理的片段不显示
+        Some("stream_event") if v["parent_tool_use_id"].is_null() => {
+            let delta = &v["event"]["delta"];
+            match delta["type"].as_str() {
+                Some("text_delta") => delta["text"].as_str().map(|t| AgentEvent::TextDelta(t.to_string())).into_iter().collect(),
+                Some("thinking_delta") => delta["thinking"].as_str().filter(|t| !t.is_empty()).map(|t| AgentEvent::ThinkingDelta(t.to_string())).into_iter().collect(),
+                _ => vec![],
+            }
+        }
+        Some("user") => v["message"]["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|b| {
+                // 内容是字符串，或一组块；非文字的块只记个占位
+                let content = match &b["content"] {
+                    Value::String(text) => text.clone(),
+                    Value::Array(parts) => parts.iter().map(|p| p["text"].as_str().map(str::to_string).unwrap_or_else(|| "（非文字内容）".into())).collect::<Vec<_>>().join("\n"),
+                    _ => String::new(),
+                };
+                AgentEvent::ToolResult { id: b["tool_use_id"].as_str().unwrap_or_default().into(), content, is_error: b["is_error"].as_bool().unwrap_or(false) }
+            })
+            .collect(),
         Some("control_request") if v["request"]["subtype"] == "can_use_tool" => {
             let r = &v["request"];
             match (v["request_id"].as_str(), r["tool_name"].as_str()) {
@@ -398,6 +430,21 @@ mod tests {
         let a = s.args();
         assert!(a.windows(2).any(|w| w == ["--resume", "sid"]));
         assert!(!a.contains(&"--append-system-prompt".to_string()));
+    }
+
+    #[test]
+    fn parses_live_fragments_and_tool_results() {
+        // 取自真实 CLI 的输出（2026-12-09），字段有删减
+        let delta = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"a.txt 的"}},"parent_tool_use_id":null}"#;
+        assert_eq!(parse_line(delta), vec![AgentEvent::TextDelta("a.txt 的".into())]);
+        let thinking = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"想"}},"parent_tool_use_id":null}"#;
+        assert_eq!(parse_line(thinking), vec![AgentEvent::ThinkingDelta("想".into())]);
+        let nested = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}},"parent_tool_use_id":"t0"}"#;
+        assert!(parse_line(nested).is_empty());
+        let result = r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"hello","is_error":false}]}}"#;
+        assert_eq!(parse_line(result), vec![AgentEvent::ToolResult { id: "toolu_1".into(), content: "hello".into(), is_error: false }]);
+        let blocks = r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t2","is_error":true,"content":[{"type":"text","text":"失败"},{"type":"image"}]}]}}"#;
+        assert_eq!(parse_line(blocks), vec![AgentEvent::ToolResult { id: "t2".into(), content: "失败\n（非文字内容）".into(), is_error: true }]);
     }
 
     #[test]

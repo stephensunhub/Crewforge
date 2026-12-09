@@ -219,3 +219,34 @@ async fn settings_pause_domains_quota_and_disabled_engine_apply_to_runs() {
     f.run("001", Role::Tester, "四", &deny).await.unwrap();
     assert_eq!(after(&f.args(), "--model"), "claude-sonnet-5-5");
 }
+
+/// 记录里有指令、文字、工具和结果；执行中可以停掉。
+#[tokio::test]
+async fn runs_are_recorded_and_can_be_stopped() {
+    use crewforge_studio::transcript;
+    let mut f = fixture();
+    f.fake(r#"echo '{"type":"assistant","message":{"content":[{"type":"text","text":"先看看"},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"AGENTS.md","is_error":false}]}}'"#);
+    f.run("001", Role::Developer, "看一下目录", &Deny::default()).await.unwrap();
+    let entries = transcript::read(f.app.root(), &f.project.id, "001", 50).unwrap();
+    assert_eq!(entries.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["run_start", "text", "tool", "result", "run_end"]);
+    assert_eq!(entries[0].data["instruction"], "看一下目录");
+    assert_eq!((entries[3].data["content"].as_str(), entries[4].data["is_error"].as_bool()), (Some("AGENTS.md"), Some(false)));
+
+    f.fake("sleep 30");
+    let project_id = f.project.id.clone();
+    assert!(!session::stop(&project_id, "001"), "没有在执行");
+    let stopper = tokio::spawn(async move {
+        for _ in 0..200 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if session::stop(&project_id, "001") {
+                return;
+            }
+        }
+    });
+    let started = std::time::Instant::now();
+    let error = f.run("001", Role::Developer, "很慢的事", &Deny::default()).await.unwrap_err().to_string();
+    stopper.await.unwrap();
+    assert!(error.contains("已由你停止"), "{error}");
+    assert!(started.elapsed().as_secs() < 20, "不等假 CLI 睡完");
+}
