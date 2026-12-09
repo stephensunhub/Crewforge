@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StateIcon } from "./common";
+import { PURPOSE_ICON } from "./studio/Transcript";
 import { api } from "./studio/api";
 import type { CallRec, CostGroup, SeriesPoint, Totals, UsageFilter, UsageOverview, UsagePageData } from "./studio/types";
 
@@ -395,9 +396,10 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
         <FilterSelect label="角色" value={employee} groups={ov.employees} onChange={setEmployee} />
         <FilterSelect label="模型" value={model} groups={ov.models} onChange={setModel} />
         <FilterSelect label="项目" value={project} groups={ov.projects} onChange={setProject} />
-        <select className={`u-pill ${purpose ? "active" : ""}`} value={purpose ?? ""} onChange={(e) => setPurpose(e.target.value || null)} aria-label="用途">
-          <option value="">用途：全部</option>{PURPOSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select>
+        <div className={`u-seg ${purpose ? "active" : ""}`} role="group" aria-label="用途">
+          <button className={purpose == null ? "on" : ""} onClick={() => setPurpose(null)} title="用途：全部" aria-label="用途：全部"><StateIcon name="layers" /></button>
+          {PURPOSES.map(([k, l]) => <button key={k} className={purpose === k ? "on" : ""} onClick={() => setPurpose(k)} title={l} aria-label={l}><StateIcon name={PURPOSE_ICON[k] ?? "dot"} /></button>)}
+        </div>
         <select className={`u-pill ${status ? "active" : ""}`} value={status ?? ""} onChange={(e) => setStatus((e.target.value || null) as "ok" | "error" | null)} aria-label="状态">
           <option value="">状态：全部</option><option value="ok">成功</option><option value="error">出错</option>
         </select>
