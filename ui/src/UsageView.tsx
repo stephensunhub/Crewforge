@@ -400,9 +400,11 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
           <button className={purpose == null ? "on" : ""} onClick={() => setPurpose(null)} title="用途：全部" aria-label="用途：全部"><StateIcon name="layers" /></button>
           {PURPOSES.map(([k, l]) => <button key={k} className={purpose === k ? "on" : ""} onClick={() => setPurpose(k)} title={l} aria-label={l}><StateIcon name={PURPOSE_ICON[k] ?? "dot"} /></button>)}
         </div>
-        <select className={`u-pill ${status ? "active" : ""}`} value={status ?? ""} onChange={(e) => setStatus((e.target.value || null) as "ok" | "error" | null)} aria-label="状态">
-          <option value="">状态：全部</option><option value="ok">成功</option><option value="error">出错</option>
-        </select>
+        <div className={`u-seg ${status ? "active" : ""}`} role="group" aria-label="状态">
+          <button className={status == null ? "on" : ""} onClick={() => setStatus(null)} title="状态：全部" aria-label="状态：全部"><StateIcon name="layers" /></button>
+          <button className={status === "ok" ? "on" : ""} onClick={() => setStatus("ok")} title="成功" aria-label="成功"><StateIcon name="check-circle" /></button>
+          <button className={status === "error" ? "on" : ""} onClick={() => setStatus("error")} title="出错" aria-label="出错"><StateIcon name="alert" /></button>
+        </div>
         {anyFilter && <button className="link" onClick={clearAll} title="清除筛选" aria-label="清除筛选"><StateIcon name="x" /></button>}
       </div>
 
