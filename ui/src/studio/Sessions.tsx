@@ -1,4 +1,5 @@
 // 会话页：项目里所有 agent 会话（需求、任务、对话、架构会话里的每一个），活跃的在最上面，能跳到关联的需求。
+import { StateIcon } from "../common";
 import { PURPOSE } from "./Transcript";
 import type { AgentSession } from "./types";
 
@@ -74,7 +75,7 @@ export function SessionPage({ session, onJump }: { session: AgentSession | undef
           {runs.map((r, i) => (
             <li key={`${r.at}-${i}`}>
               <div><b>{PURPOSE[r.purpose] ?? r.purpose}</b> <span className="hint">{ago(r.at)}{r.resumed ? " · 续用会话" : " · 新会话"}{r.duration_ms > 0 && ` · ${Math.round(r.duration_ms / 1000)} 秒`}{money(r.cost_usd) && ` · ${money(r.cost_usd)}`}</span>
-                {!r.finished ? <span className="nav-state attention"> · 没有结束</span> : r.failed ? <span className="nav-state attention"> · 失败</span> : <span className="nav-state done"> · 完成</span>}</div>
+                {!r.finished ? <span className="nav-state attention"> <StateIcon name="alert" label="没有结束" /></span> : r.failed ? <span className="nav-state bad"> <StateIcon name="x" label="失败" /></span> : <span className="nav-state done"> <StateIcon name="check-circle" label="完成" /></span>}</div>
               {r.instruction && <div className="hint">{r.instruction}</div>}
               {r.failed && r.error && <div className="note bad">{r.error}</div>}
               {r.changed.length > 0 && <div className="hint">改了：{r.changed.join("、")}</div>}

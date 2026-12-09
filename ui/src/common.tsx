@@ -14,6 +14,28 @@ export function formatApprovalInput(tool: string, input: Record<string, unknown>
   return JSON.stringify(input, null, 2);
 }
 
+const ICONS: Record<string, ReactNode> = {
+  check: <path d="M3.5 8.5l3 3 6-7" />,
+  circle: <circle cx="8" cy="8" r="5.5" />,
+  "check-circle": <><circle cx="8" cy="8" r="6" /><path d="M5.3 8.3l1.9 1.9 3.5-4" /></>,
+  play: <><circle cx="8" cy="8" r="6" /><path d="M6.8 5.6l3.4 2.4-3.4 2.4z" fill="currentColor" /></>,
+  alert: <><circle cx="8" cy="8" r="6" /><path d="M8 5v3.4M8 10.6v.1" /></>,
+  spinner: <path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5" />,
+  branch: <><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 2.5-3 2-7 4" /></>,
+  x: <path d="M4 4l8 8M12 4l-8 8" />,
+  dot: <circle cx="8" cy="8" r="2.5" fill="currentColor" />,
+};
+
+/** 状态和操作用的小图标。颜色跟随文字颜色；label 同时作悬停提示和读屏文字。 */
+export function StateIcon({ name, label, spin }: { name: keyof typeof ICONS | string; label?: string; spin?: boolean }) {
+  return (
+    <svg className={`icon ${spin ? "spin" : ""}`} viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" role="img" aria-label={label} aria-hidden={label ? undefined : true}>
+      {label && <title>{label}</title>}
+      {ICONS[name]}
+    </svg>
+  );
+}
+
 export function Modal({ title, onClose, children, width = 520 }: { title: string; onClose: () => void; children: ReactNode; width?: number }) {
   return (
     <div className="modal-back" onClick={onClose}>

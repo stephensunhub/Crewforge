@@ -1,5 +1,5 @@
 // 规范页：本项目的约定、通用协议、门禁状态。只读。
-import { Md } from "../common";
+import { StateIcon, Md } from "../common";
 import { Diff } from "./Work";
 import type { Standards, UpgradeView } from "./types";
 
@@ -20,7 +20,7 @@ function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: {
         <table className="md-table">
           <tbody>
             <tr><td>框架副本版本</td><td>{s.version || "未知"}{s.outdated && <span className="nav-state attention"> · 内置的是 {s.builtin}，已过期</span>}</td></tr>
-            <tr><td>检查结果</td><td>{!s.ran ? <span className="nav-state attention">没有运行</span> : s.ok ? <span className="nav-state done">通过</span> : <span className="nav-state attention">有 {s.problems.length} 项问题</span>}</td></tr>
+            <tr><td>检查结果</td><td>{!s.ran ? <span className="nav-state attention"><StateIcon name="circle" label="没有运行" /></span> : s.ok ? <span className="nav-state done"><StateIcon name="check-circle" label="通过" /></span> : <span className="nav-state attention">有 {s.problems.length} 项问题</span>}</td></tr>
           </tbody>
         </table>
         {s.problems.length > 0 && <ul className="check-problems">{s.problems.map((p) => <li key={p}>{p}</li>)}</ul>}

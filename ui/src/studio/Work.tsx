@@ -1,6 +1,6 @@
 // 中间看需求的内容；右边是对话窗口：Spec（围绕一个需求）和 Vibe（小改动）。
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Md } from "../common";
+import { StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
 import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
@@ -73,7 +73,7 @@ export function RequirementView({ detail, item, onPick, onImplementTask }: { det
     const task = view.tasks.find((t) => t.id === id);
     body = !task ? <div className="hint">这个任务已经不在了。</div> : (
       <div className="studio-item">
-        <h3><span className="badge">{task.phase || task.state}</span> {task.id} {task.title}</h3>
+        <h3><span className="badge state-badge"><StateIcon name={task.state === "完成" ? "check-circle" : task.state === "阻塞" ? "alert" : task.state === "取消" ? "x" : task.state === "进行中" ? "spinner" : "circle"} label={task.phase || task.state} /></span> {task.id} {task.title}</h3>
         {task.blocked && <div className="note bad">{task.blocked}</div>}
         {task.cases.length > 0 && <div className="studio-refs"><span className="hint">要通过的用例</span>{links("case", task.cases, (x) => view.case_items.some((c) => c.id === x))}</div>}
         {task.depends.length > 0 && <div className="studio-refs"><span className="hint">依赖</span>{links("task", task.depends, (x) => view.tasks.some((t) => t.id === x))}</div>}

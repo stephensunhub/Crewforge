@@ -1,7 +1,7 @@
 // 左边用图标标签切换需求、文档、目录、规范；中间看内容；右边是 Spec / Vibe 对话窗口。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Field, Modal, formatApprovalInput } from "../common";
+import { Field, Modal, StateIcon, formatApprovalInput } from "../common";
 import { ModelsView } from "../ModelsView";
 import { SettingsView } from "../SettingsView";
 import { useNavHistory } from "../useNav";
@@ -424,7 +424,7 @@ export default function Studio() {
                   <div key={r.id}>
                     <button className={`nav-item ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
                       <span className="scope-name">{r.id} {r.name}</span>
-                      <span className={`nav-state ${r.status === "完成" ? "done" : ["设计", "用例", "复核", "拆任务", "待批准", "待实施", "测试", "待审"].includes(r.status) || r.status === "待确认拆分" ? "attention" : ""}`}>{running(r.id) ? "执行中" : r.status === "完成" ? "✓" : STEP_LABEL[r.status] ?? r.status}</span>
+                      <ReqState status={r.status} running={running(r.id)} />
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
                       <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} />
@@ -459,7 +459,7 @@ export default function Studio() {
                 <button className={`nav-item ${!page && stdPicked === "" ? "on" : ""}`} onClick={() => show(STD)}><span className="scope-name">门禁状态</span></button>
                 <button className={`nav-item ${!page && stdPicked === CHECK ? "on" : ""}`} onClick={() => show(STD + CHECK)}>
                   <span className="scope-name">结构自检</span>
-                  <span className={`nav-state ${standards.structure.ran && standards.structure.ok && !standards.structure.outdated ? "done" : "attention"}`}>{!standards.structure.ran ? "未运行" : standards.structure.ok ? (standards.structure.outdated ? "版本旧" : "✓") : `${standards.structure.problems.length} 项问题`}</span>
+                  <span className={`nav-state ${standards.structure.ran && standards.structure.ok && !standards.structure.outdated ? "done" : "attention"}`}>{!standards.structure.ran ? <StateIcon name="circle" label="未运行" /> : standards.structure.ok ? (standards.structure.outdated ? <StateIcon name="alert" label="内置框架版本更新，副本旧了" /> : <StateIcon name="check-circle" label="通过" />) : <><StateIcon name="alert" label={`${standards.structure.problems.length} 项问题`} />{standards.structure.problems.length}</>}</span>
                 </button>
               </> : <div className="hint nav-empty">加载中…</div>)
               : tab === "会话" ? <SessionList sessions={agentSessions} picked={sesPicked ?? agentSessions[0]?.id ?? ""} onPick={(id) => show(SES + id)} />
@@ -599,9 +599,30 @@ export default function Studio() {
   );
 }
 
+/** 需求的状态：一个图标，具体是哪一步放在悬停提示里（详情页上方有进度条）。 */
+function ReqState({ status, running }: { status: string; running: boolean }) {
+  const label = running ? "执行中" : STEP_LABEL[status] ?? status;
+  const [icon, tone] = running ? ["spinner", "attention"]
+    : status === "完成" ? ["check-circle", "done"]
+    : status === "已拆分" ? ["branch", ""]
+    : status === "待确认拆分" || status === "待确认架构" ? ["alert", "attention"]
+    : status === "实施中" ? ["circle", "attention"]
+    : ["play", "attention"];
+  return <span className={`nav-state ${tone}`}><StateIcon name={icon} label={label} spin={running} /></span>;
+}
+
+/** 任务的状态：已完成 / 阻塞 / 进行中 / 待开始。 */
+function TaskState({ task }: { task: Detail["view"]["tasks"][number] }) {
+  if (task.state === "完成") return <StateIcon name="check-circle" label="已完成" />;
+  if (task.state === "阻塞") return <StateIcon name="alert" label="阻塞" />;
+  if (task.state === "取消") return <StateIcon name="x" label="已取消" />;
+  if (task.state === "进行中") return <StateIcon name="spinner" label={task.phase || "进行中"} />;
+  return <StateIcon name="circle" label="待开始" />;
+}
+
 /** 当前需求下面的三样：一个设计、若干任务、若干用例。 */
 function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picked: string; onPick: (part: string) => void }) {
-  const leaf = (part: string, label: string, state: string, tone = "") => (
+  const leaf = (part: string, label: string, state: ReactNode, tone = "") => (
     <button key={part} className={`nav-item ${picked === part ? "on" : ""}`} onClick={() => onPick(part)} title={label}>
       <span className="scope-name">{label}</span><span className={`nav-state ${tone}`}>{state}</span>
     </button>
@@ -612,7 +633,7 @@ function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picke
   return (
     <div className="nav-tree">
       {view.designs.length === 0 ? <div className="nav-none">设计<span className="nav-state">还没写</span></div> : leaf("design", "设计", "")}
-      {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, t.state === "完成" ? "✓" : t.phase || t.state, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
+      {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, <TaskState task={t} />, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
       {group("用例", view.case_items.length, "还没写", view.case_items.map((c) => leaf(`case:${c.id}`, `${c.id} ${c.title}`, c.verify)))}
     </div>
   );
