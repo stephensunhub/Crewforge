@@ -290,7 +290,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const sayable = !running && (writing || next() !== null);
   const goal = section(view.requirement.content, "目标");
 
-  const act = (label: string, run: () => void) => <button className="btn primary" onClick={run} title={label} aria-label={label}><StateIcon name={label.includes("合并") ? "merge" : label.startsWith("去架构") ? "arch" : "play"} /></button>;
+  const act = (label: string, run: () => void) => <button className="btn primary" onClick={run} title={label} aria-label={label}><StateIcon name={label.includes("合并") ? "merge" : label.startsWith("去架构") ? "arch" : "play"} /> {label}</button>;
   const [say, button]: [string, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
     : status === "待确认架构" ? [`架构师认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}`, <>
         {act("去架构会话处理", () => onGoArch(view.arch_reason))}
@@ -336,16 +336,17 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         <Transcript entries={entries} live={live} running={running} />
         {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
-        {running ? <Running onStop={onStop} /> : (
-          <div className="chat-card">
-            <div>{say}</div>
-            {status === "待确认拆分" && view.proposals.length > 0
-              ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmSplit} onDecline={onDeclineSplit} />
-              : view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}
-            {button && <div className="studio-actions">{button}</div>}
-          </div>
-        )}
+        {running ? <Running onStop={onStop} /> : status === "待确认拆分" && view.proposals.length > 0
+          ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmSplit} onDecline={onDeclineSplit} />
+          : view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}
       </Stream>
+      {/* 下一步固定在输入框上方，不随对话滚走：说明和主按钮都在这里 */}
+      {!running && (
+        <div className="next-bar">
+          <div>{say}</div>
+          {button && <div className="studio-actions">{button}</div>}
+        </div>
+      )}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
       <Composer value={comment} onChange={setComment} onSubmit={send}
         placeholder={blocked ? "写下你的决定和意见" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : "拆任务之后不能再改设计和用例"}>
