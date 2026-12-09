@@ -35,6 +35,8 @@ const READ_ONLY_COMMANDS: &[&str] = &[
 ];
 
 const READ_ONLY_TOOLS: &[&str] = &["Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite"];
+/// 需要在界面上弹窗回答或确认的工具：这里是后台执行，没人能点，放行了也只会得到“用户没有回答”。
+const INTERACTIVE_TOOLS: &[&str] = &["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"];
 const WRITE_TOOLS: &[&str] = &["Write", "Edit", "MultiEdit", "NotebookEdit"];
 const SAFE_COMMANDS: &[&str] = &[
     "ls", "pwd", "git status", "git diff", "git log", "git branch",
@@ -67,6 +69,9 @@ impl Policy {
     pub fn decide(&self, tool: &str, input: &Value) -> PolicyDecision {
         if READ_ONLY_TOOLS.contains(&tool) {
             return PolicyDecision::Allow("只读工具");
+        }
+        if INTERACTIVE_TOOLS.contains(&tool) {
+            return PolicyDecision::Deny(format!("这里没法弹出问题或计划确认，没有人能回答，不要再调用 {tool}。需要问提出人的事，直接写在回复里：编号列出，每项给出你的推荐，等提出人下一条消息回答。"));
         }
         if self.read_only {
             if tool == "Bash" {
@@ -311,5 +316,17 @@ mod tests {
     #[test]
     fn unknown_tool_asks() {
         assert!(matches!(pol().decide("WebFetch", &json!({})), PolicyDecision::Ask(_)));
+    }
+
+    #[test]
+    fn interactive_tools_are_denied_with_a_reason_instead_of_asking_a_human() {
+        for tool in ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"] {
+            for p in [pol(), Policy::read_only("/w")] {
+                let PolicyDecision::Deny(why) = p.decide(tool, &json!({"questions": []})) else { panic!("{tool} 应当被拒绝") };
+                assert!(why.contains("直接写在回复里") && why.contains(tool), "{why}");
+            }
+        }
+        // 别的未知工具仍然问人
+        assert!(matches!(pol().decide("SomeNewTool", &json!({})), PolicyDecision::Ask(_)));
     }
 }
