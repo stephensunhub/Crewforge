@@ -18,7 +18,6 @@ pub fn run() {
             let _reaped = crewforge_engine::proc_registry::init(data_dir);
             let shared = studio::Studio::default();
             tauri::Manager::manage(app, shared.clone());
-            studio::resume_auto(app.handle(), &shared);
             tauri::Manager::manage(app, terminal::Terminals::default());
             Ok(())
         })
@@ -46,8 +45,6 @@ pub fn run() {
             studio::studio_file,
             studio::studio_search,
             studio::studio_reveal,
-            studio::studio_auto,
-            studio::studio_set_auto,
             studio::studio_arch,
             studio::studio_create_scaffold,
             studio::studio_arch_send,

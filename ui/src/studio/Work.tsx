@@ -1,6 +1,6 @@
 // 中间看需求的内容；右边是对话窗口：Spec（围绕一个需求）和 Vibe（小改动）。
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { StateIcon, Md } from "../common";
+import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
 import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
@@ -148,7 +148,7 @@ function Stream({ children, version }: { children: ReactNode; version: string })
 function Running({ onStop }: { onStop: () => void }) {
   return (
     <div className="running">
-      <span className="status run">执行中…</span>
+      <span className="status run"><StateIcon name="spinner" label="执行中" spin /></span>
       <button className="btn danger" onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /></button>
     </div>
   );
@@ -157,7 +157,7 @@ function Running({ onStop }: { onStop: () => void }) {
 function Bubble({ from, children }: { from: string; children: ReactNode }) {
   return (
     <div className={`studio-message ${from === "你" ? "me" : ""}`}>
-      <div className="hint">{from}</div>
+      <div className="hint">{ROLE_ICON[from] ? <StateIcon name={ROLE_ICON[from]} label={from} /> : from}</div>
       {children}
     </div>
   );

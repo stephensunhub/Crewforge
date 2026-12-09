@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::ARCH;
-use crewforge_studio::{arch, auto, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
+use crewforge_studio::{arch, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -66,8 +66,6 @@ struct Shared {
     running: HashSet<(String, String)>,
     activity: HashMap<(String, String), Vec<String>>,
     approvals: HashMap<String, (Approval, oneshot::Sender<Reply>)>,
-    /// 正在自动推进的项目
-    auto: HashSet<String>,
 }
 
 #[derive(Default, Clone)]
@@ -149,18 +147,8 @@ impl Approver for Host {
             input: request.input.clone(),
             reason: reason.to_string(),
         };
-        let unattended = {
-            let mut shared = self.studio.0.lock().unwrap();
-            shared.approvals.insert(approval.id.clone(), (approval, sender));
-            shared.auto.contains(&self.project_id)
-        };
+        self.studio.0.lock().unwrap().approvals.insert(approval.id.clone(), (approval, sender));
         self.notify();
-        // 自动推进时人多半没在看，不提醒的话会一直停在这里
-        if unattended {
-            let name = data().ok().and_then(|app| project(&app, &self.project_id).ok()).map(|p| p.name).unwrap_or_default();
-            let what = if request.tool_name == "AskUserQuestion" { "有一个问题等你回答" } else { "有一条命令等你批准" };
-            system_notification(&name, &format!("{}{what}", role.name())).await;
-        }
         decide(&request.tool_name, &request.input, receiver.await.ok())
     }
 }
@@ -215,8 +203,6 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             return Err("正在执行中，等它结束".into());
         }
     }
-    // 需求上的操作做成了，开着自动推进的项目接着往下走
-    let moves_on = matches!(action, Action::Advance | Action::Revise(..) | Action::Implement | Action::ImplementTask(..) | Action::Accept | Action::Unblock(..));
     let host = Host { studio, handle, project_id, requirement };
     host.notify();
     let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
@@ -239,14 +225,10 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
-        let succeeded = result.is_ok();
         if let Err(e) = result {
             host.note(format!("停下了：{e:#}"));
         }
         host.finish(&key);
-        if moves_on && succeeded {
-            push_on(host.handle.clone(), host.studio.clone(), target);
-        }
     });
     Ok(())
 }
@@ -259,76 +241,6 @@ impl Host {
         shared.approvals.retain(|_, (a, _)| (a.project_id.clone(), a.requirement.clone()) != *key);
         drop(shared);
         self.notify();
-    }
-}
-
-struct AutoHosts {
-    studio: Studio,
-    handle: AppHandle,
-    project_id: String,
-}
-
-impl auto::Hosts for AutoHosts {
-    type Host = Host;
-
-    fn begin(&self, requirement: &str) -> Option<Host> {
-        let key = (self.project_id.clone(), requirement.to_string());
-        let mut shared = self.studio.0.lock().unwrap();
-        if held(&self.handle, &key) || !shared.running.insert(key) {
-            return None;
-        }
-        drop(shared);
-        let host = Host { studio: self.studio.clone(), handle: self.handle.clone(), project_id: self.project_id.clone(), requirement: requirement.to_string() };
-        host.notify();
-        Some(host)
-    }
-
-    fn end(&self, _: &str, host: Host) {
-        host.finish(&host.key());
-    }
-}
-
-/// 项目开着自动推进时在后台推进；同一项目同时只有一个。
-fn push_on(handle: AppHandle, studio: Studio, target: Project) {
-    let enabled = data().and_then(|app| auto::config(app.root(), &target.id).map_err(text)).is_ok_and(|c| c.enabled);
-    if !enabled || !studio.0.lock().unwrap().auto.insert(target.id.clone()) {
-        return;
-    }
-    tauri::async_runtime::spawn(async move {
-        let hosts = AutoHosts { studio, handle, project_id: target.id.clone() };
-        let outcome = async {
-            let mut app = data()?;
-            keep_awake::set_enabled(settings::load(app.root()).map_err(text)?.keep_awake);
-            let _awake = keep_awake::hold();
-            auto::run(&mut app, &target, &hosts).await.map_err(text)
-        }
-        .await;
-        hosts.studio.0.lock().unwrap().auto.remove(&target.id);
-        let _ = hosts.handle.emit("studio://changed", ());
-        match outcome {
-            // 这次真的干了活才打扰人
-            Ok(stop) if stop.calls > 0 => {
-                let place = if stop.requirement.is_empty() { String::new() } else { format!("需求 {}：", stop.requirement) };
-                system_notification(&target.name, &format!("{place}{}", stop.reason)).await;
-            }
-            Ok(_) => {}
-            Err(e) => system_notification(&target.name, &format!("自动推进出错：{e}")).await,
-        }
-    });
-}
-
-async fn system_notification(project: &str, body: &str) {
-    let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ").chars().take(200).collect::<String>();
-    let script = format!("display notification \"{}\" with title \"Crewforge：{}\"", quote(body), quote(project));
-    // 通知发不出去不影响流程，页面和“待你处理”里仍能看到
-    let _ = tokio::process::Command::new("osascript").args(["-e", &script]).output().await;
-}
-
-/// 应用启动时：开着开关的项目接着做。
-pub fn resume_auto(handle: &AppHandle, studio: &Studio) {
-    let Ok(projects) = data().and_then(|app| auto::enabled_projects(&app).map_err(text)) else { return };
-    for p in projects {
-        push_on(handle.clone(), studio.clone(), p);
     }
 }
 
@@ -1018,33 +930,6 @@ pub async fn studio_upgrade_discard(project_id: String) -> Result<()> {
     let mut app = data()?;
     let target = project(&app, &project_id)?;
     upgrade::discard(&mut app, &target).await.map_err(text)
-}
-
-#[derive(Serialize)]
-pub struct AutoDetail {
-    config: auto::Config,
-    running: bool,
-    last: Option<auto::Stop>,
-}
-
-#[tauri::command]
-pub async fn studio_auto(studio: State<'_, Studio>, project_id: String) -> Result<AutoDetail> {
-    let app = data()?;
-    Ok(AutoDetail {
-        config: auto::config(app.root(), &project_id).map_err(text)?,
-        last: auto::last_stop(&app, &project_id).map_err(text)?,
-        running: studio.0.lock().unwrap().auto.contains(&project_id),
-    })
-}
-
-#[tauri::command]
-pub async fn studio_set_auto(handle: AppHandle, studio: State<'_, Studio>, project_id: String, enabled: bool, max_calls: u32) -> Result<()> {
-    let app = data()?;
-    let target = project(&app, &project_id)?;
-    auto::set_config(app.root(), &project_id, auto::Config { enabled, max_calls }).map_err(text)?;
-    push_on(handle.clone(), studio.inner().clone(), target);
-    let _ = handle.emit("studio://changed", ());
-    Ok(())
 }
 
 // ---- 目录 ----

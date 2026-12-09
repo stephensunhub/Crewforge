@@ -51,6 +51,10 @@ const ICONS: Record<string, ReactNode> = {
   calendar: <path d="M2.5 4h11v9.5h-11zM2.5 7h11M5.5 2.5V5M10.5 2.5V5" />,
   infinity: <path d="M4.5 5.5a2.5 2.5 0 1 0 0 5c3 0 4-5 7-5a2.5 2.5 0 1 1 0 5c-3 0-4-5-7-5z" />,
   sliders: <path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6M10 3.5v3M6 9.5v3" />,
+  flask: <path d="M6.5 2.5h3M7 2.5v4L3.5 13a.8.8 0 0 0 .7 1.2h7.6a.8.8 0 0 0 .7-1.2L9 6.5v-4M5 10h6" />,
+  code: <path d="M5.5 4L2 8l3.5 4M10.5 4L14 8l-3.5 4M9 3l-2 10" />,
+  pencil: <path d="M10.5 3l2.5 2.5L5.5 13H3v-2.5zM9 4.5L11.5 7" />,
+  brain: <path d="M8 3v10M8 4.5C8 3.5 7 2.5 5.7 2.8 4.5 3 4 4.2 4.3 5.2 3.2 5.7 3 7.2 3.8 8c-.8.8-.5 2.30.5 2.8-.2 1.5 1 2.7 2.3 2.40.8-.2 1.4-.9 1.4-1.7M8 4.5c0-1 1-2 2.3-1.7 1.20.2 1.7 1.4 1.4 2.4 1.10.5 1.3 2 .5 2.80.8.80.5 2.3-.5 2.80.2 1.5-1 2.7-2.3 2.4-.8-.2-1.4-.9-1.4-1.7" />,
   layers: <path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" />,
   folder: <path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />,
   download: <path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10" />,
@@ -73,6 +77,9 @@ export function StateIcon({ name, label, spin }: { name: keyof typeof ICONS | st
     </svg>
   );
 }
+
+/** 角色（中文名或英文键）对应的图标。 */
+export const ROLE_ICON: Record<string, string> = { 架构师: "arch", architect: "arch", 测试: "flask", tester: "flask", 开发: "code", developer: "code", 你: "person" };
 
 export function Modal({ title, onClose, children, width = 520 }: { title: string; onClose: () => void; children: ReactNode; width?: number }) {
   return (

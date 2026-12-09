@@ -2,7 +2,6 @@
 //! 角色只是配置（职责、能写哪些文件、用哪个引擎和模型），项目知识都在仓库文件里。
 
 pub mod arch;
-pub mod auto;
 pub mod docs;
 pub mod files;
 pub mod flow;

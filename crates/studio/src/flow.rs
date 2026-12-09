@@ -64,10 +64,6 @@ pub trait Observer: Sync {
     fn event(&self, role: Role, event: &AgentEvent);
     /// 状态或文件有变化，可以重新读取。
     fn changed(&self);
-    /// 启动一次模型调用前问一下；自动推进用它限制次数。
-    fn allow_call(&self) -> Result<()> {
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -485,7 +481,7 @@ async fn check_structure(worktree: &Path) -> Result<()> {
     Ok(())
 }
 
-/// 每次只做当前状态对应的一步，做完停下；下一步由人点“继续”触发（项目开了自动推进时由系统触发）。
+/// 每次只做当前状态对应的一步，做完停下；下一步由人点“继续”触发。
 async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let (worktree, branch) = prepare_worktree(app.root(), &project.path, id).await?;
     let repo = Repo::open(&worktree)?;
@@ -644,7 +640,6 @@ async fn step<A: Approver>(
         _ => Mode::Normal,
     };
     let request = Request { project, target: id, role, instruction: &instruction, mode, purpose };
-    observer.allow_call().map_err(NotRun)?;
     session::run(app, &request, approver, &|event| observer.event(role, event)).await.map_err(|e| NotRun(e).into())
 }
 

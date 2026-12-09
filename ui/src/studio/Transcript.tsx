@@ -1,6 +1,6 @@
 // 执行记录：每次执行一段（谁、做什么），里面是文字、思考和可展开的工具卡片，末尾是耗时和费用。
 import { useState, type ReactNode } from "react";
-import { Md } from "../common";
+import { Md, ROLE_ICON, StateIcon } from "../common";
 import type { Entry, Live } from "./types";
 
 const ROLE: Record<string, string> = { architect: "架构师", tester: "测试", developer: "开发" };
@@ -19,6 +19,7 @@ function summary(name: string, input: Record<string, unknown>): string {
 }
 
 const VERB: Record<string, string> = { Read: "读取", Write: "写入", Edit: "修改", MultiEdit: "修改", Bash: "运行", Grep: "搜索", Glob: "查找文件", TodoWrite: "更新计划" };
+const VERB_ICON: Record<string, string> = { Read: "doc", Write: "pencil", Edit: "pencil", MultiEdit: "pencil", Bash: "terminal", Grep: "search", Glob: "folder", TodoWrite: "list" };
 
 function Lines({ value, tone }: { value: string; tone: "add" | "del" }) {
   return <>{value.split("\n").map((line, i) => <div key={i} className={tone}>{tone === "add" ? "+" : "-"} {line}</div>)}</>;
@@ -55,7 +56,7 @@ function Tool({ entry, result, running }: { entry: Entry; result?: Result; runni
     <div className={`tool ${open ? "open" : ""}`}>
       <button className="tool-head" aria-expanded={open} onClick={() => setOpen((v) => !v)} title={summary(name, input)}>
         <i className={`dot ${state}`} aria-label={state === "bad" ? "出错" : state === "run" ? "进行中" : "完成"} />
-        <b>{VERB[name] ?? name}</b>
+        <b>{VERB_ICON[name] ? <StateIcon name={VERB_ICON[name]} label={VERB[name]} /> : name}</b>
         <span className="mono">{summary(name, input)}</span>
         <i className={`chevron ${open ? "open" : ""}`} aria-hidden="true" />
       </button>
@@ -66,7 +67,7 @@ function Tool({ entry, result, running }: { entry: Entry; result?: Result; runni
 
 function Footer({ data }: { data: Record<string, unknown> }) {
   const parts = [
-    typeof data.duration_ms === "number" ? `${Math.max(1, Math.round(data.duration_ms / 1000))} 秒` : "",
+    typeof data.duration_ms === "number" ? `${Math.max(1, Math.round(data.duration_ms / 1000))} s` : "",
     typeof data.cost_usd === "number" ? `约 $${data.cost_usd.toFixed(3)}` : "",
     typeof data.output_tokens === "number" ? `输出 ${data.output_tokens} token` : "",
     typeof data.premium_requests === "number" ? `${data.premium_requests} 高级请求` : "",
@@ -92,28 +93,28 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
             const instruction = text(e.data.instruction);
             // 小改动里第一句就是人说的话；其余指令由系统生成，收起来
             if (purpose === "vibe" && !instruction.startsWith("系统检查")) {
-              return <div key={i} className="studio-message me"><div className="hint">你</div><Md text={instruction} compact /></div>;
+              return <div key={i} className="studio-message me"><div className="hint"><StateIcon name="person" label="你" /></div><Md text={instruction} compact /></div>;
             }
             return (
               <details key={i} className="run-start">
-                <summary><span className={`who ${e.role}`}>{ROLE[e.role] ?? e.role}</span>{PURPOSE[purpose] ?? purpose}<span className="hint">{new Date(e.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}{text(e.data.model) && ` · ${text(e.data.model)}`}</span></summary>
+                <summary><span className={`who ${e.role}`}>{ROLE_ICON[e.role] ? <StateIcon name={ROLE_ICON[e.role]} label={ROLE[e.role]} /> : ROLE[e.role] ?? e.role}</span>{PURPOSE[purpose] ?? purpose}<span className="hint">{new Date(e.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}{text(e.data.model) && ` · ${text(e.data.model)}`}</span></summary>
                 <div className="hint" style={{ whiteSpace: "pre-wrap" }}>{instruction}</div>
               </details>
             );
           }
           case "text": return <div key={i} className="say"><Md text={text(e.data.text)} compact /></div>;
-          case "thinking": return <details key={i} className="thinking"><summary>思考</summary><div>{text(e.data.text)}</div></details>;
+          case "thinking": return <details key={i} className="thinking"><summary><StateIcon name="brain" label="思考" /></summary><div>{text(e.data.text)}</div></details>;
           case "tool": return <Tool key={i} entry={e} result={results.get(text(e.data.id))} running={running} />;
           case "approval": if (e.data.tool === "AskUserQuestion") {
             const answers = ((e.data.input ?? {}) as { answers?: Record<string, string> }).answers;
-            return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{answers ? <>你回答了：{Object.entries(answers).map(([q, a]) => <div key={q}>{q} → <b>{a}</b></div>)}</> : "你跳过了这个问题"}</div>;
-          } else return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{e.data.by === "human" ? "你" : "系统规则"}{e.data.allowed ? "允许了" : "拒绝了"} {text(e.data.tool)}：{summary(text(e.data.tool), (e.data.input ?? {}) as Record<string, unknown>)}</div>;
+            return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{answers ? <><StateIcon name="person" label="你回答了" />{Object.entries(answers).map(([q, a]) => <div key={q}>{q} → <b>{a}</b></div>)}</> : <><StateIcon name="person" label="你" /> <StateIcon name="next" label="跳过了这个问题" /></>}</div>;
+          } else return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{e.data.by === "human" ? <StateIcon name="person" label="你" /> : <StateIcon name="shield" label="系统规则" />} {e.data.allowed ? <StateIcon name="check" label="允许了" /> : <StateIcon name="x" label="拒绝了" />} {text(e.data.tool)}：{summary(text(e.data.tool), (e.data.input ?? {}) as Record<string, unknown>)}</div>;
           case "note": return <div key={i} className="note ok" style={{ whiteSpace: "pre-wrap" }}>{text(e.data.text)}</div>;
           case "run_end": return <Footer key={i} data={e.data} />;
           default: return null;
         }
       })}
-      {running && live.thinking && <details className="thinking" open><summary>思考中</summary><div>{live.thinking}</div></details>}
+      {running && live.thinking && <details className="thinking" open><summary><StateIcon name="brain" label="思考中" spin /></summary><div>{live.thinking}</div></details>}
       {running && live.text && <div className="say typing"><Md text={live.text} compact /></div>}
     </>
   );

@@ -15,7 +15,7 @@ import { SessionList, SessionPage } from "./Sessions";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
-import type { AgentSession, Approval, AutoDetail, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
+import type { AgentSession, Approval, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -96,7 +96,6 @@ export default function Studio() {
   const [terminalOpen, setTerminalOpen] = useState(false);
   /** 按“项目/需求或对话”存正在生成的文字 */
   const [lives, setLives] = useState<Record<string, Live>>({});
-  const [autoState, setAutoState] = useState<AutoDetail | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
@@ -123,11 +122,10 @@ export default function Studio() {
       const next = await api.overview();
       setOverview(next);
       if (!next.projects.some((p) => p.id === at.projectId)) {
-        setRequirements([]); setDetail(null); setDocs(null); setStandards(null); setAutoState(null); docsOf.current = "";
+        setRequirements([]); setDetail(null); setDocs(null); setStandards(null); docsOf.current = "";
         return;
       }
       const list = await api.requirements(at.projectId);
-      const pushing = await api.auto(at.projectId);
       // 整套文档读起来比其他内容重：执行中又没在看文档时沿用上次的
       const busy = next.running.some(([p]) => p === at.projectId);
       const tree = docsOf.current !== at.projectId || !busy || at.shown.startsWith(DOC) ? await api.docs(at.projectId) : null;
@@ -149,7 +147,7 @@ export default function Studio() {
       if (rules) setStandards(rules);
       if (upgrading) setUpgrade(upgrading);
       if (agents) setAgentSessions(agents);
-      setRequirements(list); setAutoState(pushing);
+      setRequirements(list);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setArchDetail(architect); setContent(file);
       if (at.tab === "目录") { if (files) setListing(files); else if (at.workspace) setWorkspace(""); }
@@ -203,7 +201,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setAutoState(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -465,9 +463,6 @@ export default function Studio() {
               : tab === "会话" ? <SessionList sessions={agentSessions} picked={sesPicked ?? agentSessions[0]?.id ?? ""} onPick={(id) => show(SES + id)} />
               : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onOpen={(path, at = 0) => { setLine(at); show(FILE + path); }} onSearch={(query) => api.search(projectId, workspace, query)} /> : <div className="hint nav-empty">加载中…</div>}
             </div>
-            {tab === "需求" && autoState && project && (
-              <AutoBar key={project.id} detail={autoState} onChange={(enabled, maxCalls) => act(() => api.setAuto(project.id, enabled, maxCalls))} />
-            )}
           </aside>
         )}
         <main className="center">
@@ -523,8 +518,8 @@ export default function Studio() {
                 <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")} title={`Vibe：小改动，直接对话${running(CHAT) ? "（执行中）" : ""}`} aria-label="Vibe"><StateIcon name={running(CHAT) ? "spinner" : "bolt"} spin={running(CHAT)} /></button>
               </div>
               <div className="chat-subject">
-                {mode === "vibe" ? <span className="hint">小改动直接说</span>
-                  : composing || !detail ? <span className="hint">新需求</span>
+                {mode === "vibe" ? <span className="hint"><StateIcon name="bolt" label="小改动直接说" /></span>
+                  : composing || !detail ? <span className="hint"><StateIcon name="plus" label="新需求" /></span>
                   : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button></>}
                 {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)} title={`返回 ${detail.view.summary.id}`} aria-label={`返回 ${detail.view.summary.id}`}><StateIcon name="prev" /></button>}
               </div>
@@ -638,29 +633,6 @@ function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picke
       {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, <TaskState task={t} />, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
       {group("用例", view.case_items.length, "还没写", view.case_items.map((c) => leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={c.verify === "人工" ? "hand" : "bolt"} label={`${c.verify}验证`} />)))}
     </div>
-  );
-}
-
-function AutoBar({ detail, onChange }: { detail: AutoDetail; onChange: (enabled: boolean, maxCalls: number) => void }) {
-  const { config, running, last } = detail;
-  const [limit, setLimit] = useState(String(config.max_calls));
-  const parsed = Math.max(0, Math.floor(Number(limit) || 0));
-  return (
-    <section className="studio-auto">
-      <label title="需求按编号一个接一个往下走：每一步（设计、用例、复核、拆任务）都停下等你点继续；做完后自动实现，待合并、阻塞或出错时也停下。">
-        <input type="checkbox" checked={config.enabled} onChange={(e) => onChange(e.target.checked, parsed)} /> 自动推进
-      </label>
-      <label className="hint">上限
-        <input type="number" min={0} value={limit} onChange={(e) => setLimit(e.target.value)} onBlur={() => { if (parsed !== config.max_calls) onChange(config.enabled, parsed); }} aria-label="每次最多调用次数" />
-        次调用（0 不限）
-      </label>
-      <div className="hint">
-        {!config.enabled ? "关着：每一步由你点。"
-          : running ? "正在推进…"
-          : last ? `停下了${last.requirement ? `（需求 ${last.requirement}）` : ""}：${last.reason}${last.calls > 0 ? `，这次调用了 ${last.calls} 次` : ""}`
-          : "开着。"}
-      </div>
-    </section>
   );
 }
 

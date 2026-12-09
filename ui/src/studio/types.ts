@@ -68,11 +68,6 @@ export interface Settings { concurrency: number; silence_minutes: number; keep_a
 export interface Domain { domain: string; warning: string | null }
 // 模型页、设置页读写的都是应用数据目录里的文件
 export interface SettingsPage { settings: Settings; builtin_domains: string[]; domains: Domain[]; claude_version: string; data_dir: string }
-export interface AutoDetail {
-  config: { enabled: boolean; max_calls: number };
-  running: boolean;
-  last: { requirement: string; reason: string; calls: number } | null;
-}
 // 用量页
 export interface Totals {
   turns: number; errors: number; cost_usd: number; turns_with_cost: number; input_tokens: number; output_tokens: number;

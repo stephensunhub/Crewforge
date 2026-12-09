@@ -93,8 +93,8 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
   return (
     <section className="terminal" hidden={!visible} aria-label="终端">
       <div className="terminal-head">
-        <b>终端</b>
-        <span className="hint scope-name">{at ? at.label : label}{exited ? " · 已退出" : at?.takeover && " · 接管中，系统暂停在这里派角色"}</span>
+        <b title="终端"><StateIcon name="terminal" label="终端" /></b>
+        <span className="hint scope-name">{at ? at.label : label}{exited ? <> <StateIcon name="x" label="已退出" /></> : at?.takeover && <> <StateIcon name="terminal" label="接管中，系统暂停在这里派角色" /></>}</span>
         <span className="spacer" />
         {resumable.map((r) => (
           <button key={r.role} className="link" title={`在终端里继续${r.name}的会话：${r.command}`}

@@ -54,10 +54,9 @@ pub fn set_enabled(on: bool) {
     sync(&mut s);
 }
 
-pub fn is_enabled() -> bool { state().lock().unwrap().enabled }
-
 /// 此刻是不是真的有一个防睡眠进程在撑着。
-pub fn holding() -> bool {
+#[cfg(test)]
+pub(crate) fn holding() -> bool {
     let mut s = state().lock().unwrap();
     s.child.as_mut().map(alive).unwrap_or(false)
 }
