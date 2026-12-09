@@ -158,14 +158,14 @@ function Composer({ value, onChange, placeholder, onSubmit, children }: { value:
 /** 需求名放进文件名，去掉不能用的字符。 */
 const nameFrom = (goal: string) => goal.split("\n")[0].replace(/[\\/:*?"<>|#\s]+/g, "").slice(0, 16);
 
-export function NewRequirement({ onCreate }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void }) {
+export function NewRequirement({ onCreate, locked, onPrepare }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void; /** 新项目还没有总体设计，先不能提需求 */ locked: boolean; onPrepare: () => void }) {
   const [goal, setGoal] = useState("");
   const [name, setName] = useState("");
   const [level, setLevel] = useState("M");
   const [busy, setBusy] = useState(false);
   const finalName = name.trim() || nameFrom(goal);
   const submit = async () => {
-    if (!goal.trim() || !finalName || busy) return;
+    if (locked || !goal.trim() || !finalName || busy) return;
     setBusy(true);
     await onCreate(finalName, level, goal);
     setBusy(false);
@@ -177,12 +177,18 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
           <b>新需求</b>
           <div className="hint">说一句要做什么。架构师写设计、开发复核、测试写用例，然后停下等你批准。会消耗模型额度。</div>
           <div className="hint">小改动用上面的 Vibe，不用建需求。</div>
+          {locked && (
+            <div className="note warn">
+              这个项目还没有总体设计（技术栈、版本、总体架构），需求要在它的基础上写。先和架构师定下来。
+              <div className="studio-actions"><button className="btn primary" onClick={onPrepare}>开始项目准备</button></div>
+            </div>
+          )}
         </div>
       </Stream>
       <Composer value={goal} onChange={setGoal} placeholder="例如：支付后 7 天内可以全额退款" onSubmit={submit}>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={nameFrom(goal) || "名称（可不填）"} aria-label="需求名称" />
         <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="级别"><option>M</option><option>L</option><option>高风险</option></select>
-        <button className="btn primary" disabled={!goal.trim() || busy} onClick={submit}>开始</button>
+        <button className="btn primary" disabled={locked || !goal.trim() || busy} onClick={submit}>开始</button>
       </Composer>
     </>
   );
@@ -325,8 +331,10 @@ export function PrepareChat({ detail, entries, live, onStop, onSend, onConfirm }
     <>
       <Stream version={`${messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}`}>
         <div className="chat-intro hint">
-          {documented ? "技术地图已经有了，这里可以继续讨论，确认后架构师会更新文档。" : "还没有技术地图。先和架构师定下技术栈和架构，确认后它写进 docs/ 并合进主分支。"}
-          仓库里已经有设计文档、或想直接提需求时可以跳过。会消耗模型额度。
+          {documented
+            ? "这个项目已经有技术地图，但还没有总体设计。可以补写：架构师会按现有代码和文档整理，确认后合进主分支，不影响已有需求。"
+            : "先和架构师定下总体设计：用什么语言、什么版本、什么框架，整体由哪些部分组成。确认后它写进总体设计和技术地图并合进主分支；做完这一步才能提需求。"}
+          会消耗模型额度。
         </div>
         {/* 旧的讨论没有执行记录时，只显示文字 */}
         {entries.length === 0

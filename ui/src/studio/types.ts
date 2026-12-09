@@ -25,7 +25,7 @@ export interface View {
   waivers: string[];
 }
 export interface Detail { view: View; maps: Record<string, MapNode>; running: boolean; activity: string[] }
-export interface PreparationDetail { state: { documented: boolean; messages: { from: string; text: string }[] }; running: boolean }
+export interface PreparationDetail { state: { documented: boolean; overall: boolean; messages: { from: string; text: string }[] }; running: boolean }
 export interface ChatView {
   id: string;
   status: string;

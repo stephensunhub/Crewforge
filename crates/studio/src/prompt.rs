@@ -20,6 +20,10 @@ pub fn system(role: Role, duty: &str, workdir: &Path) -> String {
     if role == Role::Architect || duty == VIBE_DUTY {
         text.push_str("\n\n");
         text.push_str(crewforge_store::maps::FORMAT);
+        if role == Role::Architect {
+            text.push_str("\n\n");
+            text.push_str(crewforge_store::maps::OVERALL_FORMAT);
+        }
     }
     // 项目里没有框架副本时就不带
     let core = std::fs::read_to_string(workdir.join("agent-playbook/core.md")).unwrap_or_default();
@@ -44,6 +48,7 @@ pub fn first_message(workdir: &Path, requirement_file: Option<&Path>, task_line:
     let design = requirement_file.and_then(Path::file_name).map(|f| format!("docs/设计/{}", f.to_string_lossy())).unwrap_or_default();
     for (title, path) in [
         ("项目目标与边界", "docs/范围.md"),
+        ("项目总体设计：技术栈和总体架构", crewforge_store::maps::OVERALL),
         ("公司工程规范", "rules/公司规范.md"),
         ("项目入口", "AGENTS.md"),
         ("本次需求", relative.as_str()),

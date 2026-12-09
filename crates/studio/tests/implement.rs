@@ -104,7 +104,7 @@ impl Fixture {
         let t = self.tmp.path().display();
         let script = format!(
             "#!/bin/sh\nT='{t}'\nread -r line\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
-             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *我确认*) mkdir -p docs; echo '# 技术地图' > docs/技术地图.md ;; *地图*) if [ -f \"$T/maps.sh\" ]; then . \"$T/maps.sh\"; fi ;; esac ;;\nesac\n\
+             case \"$*\" in\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\n*你是架构师*) case \"$line\" in *我确认*) mkdir -p docs/技术设计; echo '# 技术地图' > docs/技术地图.md; if [ -f \"$T/bad-overall\" ]; then echo '# 总体设计' > docs/技术设计/总体设计.md; else cp \"$T/overall.md\" docs/技术设计/总体设计.md; fi ;; *地图*) if [ -f \"$T/maps.sh\" ]; then . \"$T/maps.sh\"; fi ;; esac ;;\nesac\n\
              echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{reply}\",\"usage\":{{}}}}'\n"
         );
         let path = self.tmp.path().join("fake");
@@ -242,6 +242,7 @@ async fn missing_test_setup_is_done_first_and_reviewed() {
 #[tokio::test]
 async fn discussion_changes_nothing_until_confirmed() {
     let mut f = fixture("M", true).await;
+    std::fs::write(f.tmp.path().join("overall.md"), OVERALL_DOC).unwrap();
     f.fake("true", "true", "建议用 Python");
     assert!(!prepare::state(&f.app, &f.project).unwrap().documented);
     assert!(prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.is_err(), "还没讨论过");
@@ -261,6 +262,43 @@ async fn discussion_changes_nothing_until_confirmed() {
     assert!(f.main_has("docs/技术地图.md"));
     let log = crewforge_studio::transcript::read(f.app.root(), &f.project.id, "prepare", 400).unwrap();
     assert_eq!(log.iter().filter(|e| e.kind == "human").last().and_then(|e| e.data["text"].as_str()), Some("确认，写进文档"));
+}
+
+const OVERALL_DOC: &str = "# 总体设计\n\n## 目标与约束\n\n命令行小工具。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n";
+
+#[tokio::test]
+async fn a_new_project_needs_an_overall_design_before_requirements() {
+    let mut f = fixture("M", true).await;
+    std::fs::write(f.tmp.path().join("overall.md"), OVERALL_DOC).unwrap();
+    f.fake("true", "true", "建议用 Python");
+    // 什么都没有的新项目：不能提需求
+    assert!(!prepare::state(&f.app, &f.project).unwrap().overall);
+    assert!(prepare::ensure_ready(&f.project).is_err());
+
+    // 架构师写出的总体设计格式不对：不合并，说明缺什么
+    std::fs::write(f.tmp.path().join("bad-overall"), "").unwrap();
+    prepare::discuss(&mut f.app, &f.project, "做个命令行小工具", &Deny, &Quiet).await.unwrap();
+    let refused = prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(refused.contains("没有合并") && refused.contains("技术栈") && refused.contains("总体架构"), "{refused}");
+    assert!(!f.main_has("docs/技术设计/总体设计.md") && !f.main_has("docs/技术地图.md"), "格式不对时什么都没合进主分支");
+    assert!(prepare::ensure_ready(&f.project).is_err());
+
+    // 补充意见后写对了：合并，门禁放行
+    std::fs::remove_file(f.tmp.path().join("bad-overall")).unwrap();
+    prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.unwrap();
+    assert!(f.main_has("docs/技术设计/总体设计.md"));
+    let state = prepare::state(&f.app, &f.project).unwrap();
+    assert!(state.overall && state.documented);
+    prepare::ensure_ready(&f.project).unwrap();
+}
+
+#[tokio::test]
+async fn an_old_project_with_a_tech_map_is_not_blocked() {
+    let f = fixture("M", true).await;
+    std::fs::create_dir_all(f.project.path.join("docs")).unwrap();
+    std::fs::write(f.project.path.join("docs/技术地图.md"), "# 技术地图\n").unwrap();
+    prepare::ensure_ready(&f.project).unwrap();
+    assert!(!prepare::state(&f.app, &f.project).unwrap().overall, "老项目没有总体设计，界面仍提示可以补写");
 }
 
 const MAPS: &str = "mkdir -p docs

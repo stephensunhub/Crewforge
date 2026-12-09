@@ -9,6 +9,7 @@ import { UsageView } from "../UsageView";
 import { api } from "./api";
 import { DocsPage } from "./Docs";
 import { FileTree, FileView } from "./Files";
+import { OVERALL_PATH, OverallPage } from "./Overall";
 import { StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { NewRequirement, PrepareChat, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
@@ -18,12 +19,13 @@ import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, Fi
 const CHAT = "vibe";
 /** 项目准备对话在后端的键。 */
 const PREPARE = "prepare";
-/** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）。 */
+/** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）；"ovr:小节"（空是总体设计全文）。 */
 const DOC = "doc:";
 const FILE = "file:";
 const STD = "std:";
+const OVR = "ovr:";
 
-type Tab = "需求" | "文档" | "目录" | "规范";
+type Tab = "总体设计" | "需求" | "文档" | "目录" | "规范";
 type Mode = "spec" | "vibe" | "prepare";
 type Dialog =
   | { kind: "company" }
@@ -45,6 +47,7 @@ const ICONS = {
   folder: "M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z",
   company: "M3 14V3h6v11M9 6.5h4V14M2 14h12M5 5.5h2M5 8h2M5 10.5h2",
   model: "M8 2l5 3v6l-5 3-5-3V5zM3 5l5 3 5-3M8 8v6",
+  arch: "M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3",
   rules: "M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4zM5.8 8l1.6 1.6L10.4 6.6",
   usage: "M3 13V8M8 13V3M13 13v-7",
   settings: "M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4",
@@ -52,7 +55,7 @@ const ICONS = {
 const Icon = ({ name }: { name: keyof typeof ICONS }) => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>
 );
-const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "需求", icon: "spec" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }];
+const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "总体设计", icon: "arch" }, { tab: "需求", icon: "spec" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }];
 const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string }[] = [
   { page: "models", icon: "model", label: "模型" },
   { page: "usage", icon: "usage", label: "用量" },
@@ -235,6 +238,7 @@ export default function Studio() {
   const newRequirement = () => { setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
     setPage("");
+    if (next === "需求" && shown.startsWith(OVR)) setShown("req");
     if (next === tab) setLeftOpen((v) => !v);
     else { setTab(next); setLeftOpen(true); }
   };
@@ -255,8 +259,9 @@ export default function Studio() {
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
   const stdPicked = shown.startsWith(STD) ? shown.slice(STD.length) : null;
-  const onRequirement = docPicked === null && !filePicked && stdPicked === null;
+  const onRequirement = docPicked === null && !filePicked && stdPicked === null && !shown.startsWith(OVR);
   const part = onRequirement ? shown : "req";
+  const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
   const approvals = overview.approvals.length > 0 && (
     <div className="approvals">
       {overview.approvals.map((a) => (
@@ -264,10 +269,13 @@ export default function Studio() {
       ))}
     </div>
   );
-  const preparing = project && preparation && (!preparation.state.documented || preparation.running);
+  /** 还没有总体设计（或正在执行）时才有“准备”；新项目提需求前必须先做完 */
+  const preparing = project && preparation && (!preparation.state.overall || preparation.running);
+  const needsOverall = !!preparation && !preparation.state.documented && !preparation.state.overall;
   const chatShown = rightOpen && project && !page;
   // 技术地图写好后，停在“准备”上的退回 Spec
   useEffect(() => { if (mode === "prepare" && preparation && !preparing) setMode("spec"); }, [mode, preparation, preparing]);
+  const goPrepare = () => { setPage(""); setMode("prepare"); setRightOpen(true); };
   if (terminalOpen) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
   const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
@@ -370,7 +378,15 @@ export default function Studio() {
               </div>
             )}
             <div className="nav-list">
-              {!project ? null : tab === "需求" ? <>
+              {!project ? null : tab === "总体设计" ? (() => {
+                const file = docs?.files.find((f) => f.path === OVERALL_PATH);
+                const item = (key: string, label: string) => (
+                  <button key={key} className={`nav-item ${!page && ovrPicked === key ? "on" : ""}`} onClick={() => show(OVR + key)}><span className="scope-name">{label}</span></button>
+                );
+                return !docs ? <div className="hint nav-empty">加载中…</div>
+                  : !file ? <div className="hint nav-empty">还没有总体设计</div>
+                  : <>{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
+              })() : tab === "需求" ? <>
                 {requirements.length === 0 && <div className="hint nav-empty">还没有需求</div>}
                 {requirements.map((r) => (
                   <div key={r.id}>
@@ -430,7 +446,9 @@ export default function Studio() {
                 {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
                   : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
               </div>
-            ) : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} />
+            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={docs?.files.find((f) => f.path === OVERALL_PATH)} section="" onPrepare={goPrepare} />
+            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={docs?.files.find((f) => f.path === OVERALL_PATH)} section={ovrPicked} onPrepare={goPrepare} />
+            : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
                 <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
@@ -496,7 +514,7 @@ export default function Studio() {
               />
             ) : <div className="stream hint">加载中…</div>)
               : composing || (!detail && requirements.length === 0) ? (
-                <NewRequirement key={project.id} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
+                <NewRequirement key={project.id} locked={needsOverall} onPrepare={goPrepare} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
               ) : detail ? (
                 <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}

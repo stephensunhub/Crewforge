@@ -481,6 +481,7 @@ pub async fn studio_create_requirement(
     goal: String,
 ) -> Result<Summary> {
     let target = project(&data()?, &project_id)?;
+    prepare::ensure_ready(&target).map_err(text)?;
     let summary = flow::create_requirement(&target, &name, &level, &goal).await.map_err(text)?;
     start(handle, studio.inner().clone(), project_id, summary.id.clone(), Action::Advance)?;
     Ok(summary)
@@ -860,6 +861,7 @@ pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, proj
     if message.trim().is_empty() {
         return Err("请写下要改什么".into());
     }
+    prepare::ensure_ready(&project(&data()?, &project_id)?).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(message))
 }
 

@@ -46,6 +46,7 @@ const GROUPS: &[(&str, &str)] = &[
     ("docs/需求/", "需求"),
     ("docs/任务/", "任务"),
     ("docs/设计/", "需求设计"),
+    (crewforge_store::maps::OVERALL, "总体设计"),
     ("docs/技术设计/", "现行设计"),
     ("docs/技术地图.md", "技术地图"),
     ("docs/业务地图.md", "业务地图"),
@@ -190,7 +191,8 @@ pub async fn view(app: &AppData, project: &Project) -> Result<View> {
     } else {
         features(&scan.business.parsed.nodes, &contents)
     };
-    let mut technical: Vec<Node> = branch("模块", modules(&scan)).into_iter().collect();
+    let mut technical: Vec<Node> = branch("总体设计", as_files("总体设计")).into_iter().collect();
+    technical.extend(branch("模块", modules(&scan)));
     technical.extend(branch("设计", as_files("现行设计")));
     if !scan.unlisted.is_empty() {
         let mut extra = node("没登记的代码", "", scan.unlisted.iter().map(|f| node(f, "", Vec::new())).collect());

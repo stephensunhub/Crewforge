@@ -179,10 +179,12 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
 async fn update_maps<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
     let design = flow::design_path(&work.repo()?.requirement(work.id)?)?;
     let mut instruction = format!(
-        "这个需求的任务都做完了。对照实际代码和用例做两件事：\n\
+        "这个需求的任务都做完了。对照实际代码和用例做三件事：\n\
          1. 把需求设计 {design}（没有这个文件就跳过）里实际落地的内容并进 docs/技术设计/ 下的现行设计（按主题分文件，只写系统现在怎么运作，没有就新建）；需求设计本身不改。\n\
          2. 核对并更新 docs/技术地图.md 和 docs/业务地图.md（没有就新建）。\n\
+         3. 如果这个需求改变了总体设计（{overall}）里的技术栈、版本或总体架构，一并更新，格式不变；没变就不动。\n\
          只改这些文档和相关链接，不改代码、测试、用例和状态；确实不用改时说明原因。",
+        overall = crewforge_store::maps::OVERALL,
     );
     let mut reason = String::new();
     for _ in 0..2 {

@@ -16,6 +16,16 @@ pub const FORMAT: &str = "两张地图格式固定，系统按它画图：\n\
 - docs/业务地图.md 里有 `## 功能` 一节，用缩进两格的 `- ` 列表写功能结构，有用例的节点写成 `- 名称 → [用例](用例/文件.md)`；协作关系另写一行 `协作：甲 → 乙、丙`。状态机、资金流向等另起小节自由写。\n\
 - 图（docs/图/）由系统生成，不要手画。";
 
+/// 项目级的总体设计：技术栈和总体架构。属于现行设计，需求阶段不改，做完需求才并入。
+pub const OVERALL: &str = "docs/技术设计/总体设计.md";
+
+/// 给写总体设计的角色看的格式说明。和 `overall_problems`、项目 AGENTS.md 模板里的要求一致。
+pub const OVERALL_FORMAT: &str = "总体设计（docs/技术设计/总体设计.md）是项目级的，格式固定：\n\
+- `## 目标与约束`：给谁用、有哪些硬约束（性能、合规、部署环境等）。\n\
+- `## 技术栈`：表头为 `| 项目 | 选型 | 版本 | 原因 |` 的表，覆盖语言、框架、数据库、中间件、构建和测试命令；版本写具体号，不写“最新”。\n\
+- `## 总体架构`：先用文字说明部署方式和关键数据流，再写表头为 `| 部分 | 类型 | 技术 | 负责 | 依赖 |` 的组成表（部分指服务、进程、客户端等；依赖写其他部分的名字，没有写“—”）。暂时不要画图，图由系统之后按这张表生成。\n\
+- `## 外部依赖`：外部系统和第三方服务，没有写“无”。";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Module {
     /// 实际路径
@@ -121,6 +131,42 @@ pub fn problems(root: &Path) -> Vec<String> {
     let tech = read(root, TECH).and_then(|t| parse_tech(&t).err()).map(|e| format!("{TECH}：{e}"));
     let business = read(root, BUSINESS).and_then(|t| parse_business(&t).err()).map(|e| format!("{BUSINESS}：{e}"));
     tech.into_iter().chain(business).collect()
+}
+
+/// 某一节（`## 名称` 到下一个 `## ` 之前）的正文。
+fn section_of<'a>(content: &'a str, name: &str) -> Option<&'a str> {
+    let heading = format!("## {name}");
+    let start = content.lines().scan(0usize, |at, l| { let here = *at; *at += l.len() + 1; Some((here, l)) }).find(|(_, l)| l.trim_end() == heading)?.0;
+    let body = &content[start..];
+    let after = body.find('\n').map_or(body.len(), |i| i + 1);
+    let end = body[after..].find("\n## ").map_or(body.len(), |i| after + i);
+    Some(&body[after..end])
+}
+
+/// 这一节里有没有这个表头的表，并且至少有一行内容。
+fn has_table(section: &str, header: &[&str]) -> bool {
+    let cells = |line: &str| line.trim().trim_matches('|').split('|').map(|c| c.trim().to_string()).collect::<Vec<_>>();
+    let rows: Vec<&str> = section.lines().filter(|l| l.trim_start().starts_with('|')).collect();
+    let Some(head) = rows.iter().position(|l| cells(l) == header) else { return false };
+    rows[head + 1..].iter().any(|l| !cells(l).iter().all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':')) && cells(l).iter().any(|c| !c.is_empty()))
+}
+
+/// 总体设计缺什么；没问题返回空。内容正确与否不检查，只查格式。
+pub fn overall_problems(content: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for name in ["目标与约束", "外部依赖"] {
+        if section_of(content, name).is_none_or(|s| s.trim().is_empty()) {
+            found.push(format!("缺少“## {name}”一节，或这一节是空的"));
+        }
+    }
+    for (name, header) in [("技术栈", ["项目", "选型", "版本", "原因"].as_slice()), ("总体架构", ["部分", "类型", "技术", "负责", "依赖"].as_slice())] {
+        match section_of(content, name) {
+            None => found.push(format!("缺少“## {name}”一节")),
+            Some(s) if !has_table(s, header) => found.push(format!("“## {name}”里没有表头为 `| {} |` 的表，或表里没有内容", header.join(" | "))),
+            Some(_) => {}
+        }
+    }
+    found
 }
 
 /// 按文字重新生成图，返回有变化的文件。认不出格式的地图保留原来的图。
@@ -283,5 +329,32 @@ mod tests {
         let svg = std::fs::read_to_string(dir.path().join(BUSINESS_SVG)).unwrap();
         assert!(svg.starts_with("<svg xmlns=") && svg.contains("viewBox") && svg.contains("实时 &lt;推送&gt;"), "{svg}");
         assert!(problems(dir.path()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod overall_tests {
+    use super::*;
+
+    const GOOD: &str = "# 总体设计\n\n## 目标与约束\n\n给交易员用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Rust | 1.85 | 性能 |\n\n## 总体架构\n\n撮合服务经消息队列推送行情。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| match | 服务 | Rust | 撮合 | — |\n\n## 外部依赖\n\n无\n";
+
+    #[test]
+    fn a_complete_overall_design_has_no_problems() {
+        assert_eq!(overall_problems(GOOD), Vec::<String>::new());
+    }
+
+    #[test]
+    fn missing_sections_and_empty_tables_are_reported() {
+        assert_eq!(overall_problems("# x\n").len(), 4);
+        let no_rows = GOOD.replace("| 语言 | Rust | 1.85 | 性能 |\n", "");
+        let found = overall_problems(&no_rows);
+        assert!(found.len() == 1 && found[0].contains("技术栈"), "{found:?}");
+        let wrong_header = GOOD.replace("| 部分 | 类型 | 技术 | 负责 | 依赖 |", "| 名称 | 类型 | 技术 | 负责 | 依赖 |");
+        assert!(overall_problems(&wrong_header).iter().any(|p| p.contains("总体架构")));
+        let empty_external = GOOD.replace("无\n", "");
+        assert!(overall_problems(&empty_external).iter().any(|p| p.contains("外部依赖")));
+        // 表在别的节里不算
+        let moved = GOOD.replace("## 外部依赖", "## 附录").replace("## 总体架构\n\n撮合服务经消息队列推送行情。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| match | 服务 | Rust | 撮合 | — |\n", "## 总体架构\n\n只有文字\n");
+        assert!(overall_problems(&moved).len() >= 2);
     }
 }
