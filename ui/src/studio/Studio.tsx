@@ -519,8 +519,8 @@ export default function Studio() {
                 <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? "执行中" : "基础设施和总体架构"}</span></div>
               ) : <>
               <div className="seg wide-seg" role="tablist" aria-label="对话方式">
-                <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")}>Spec</button>
-                <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")}>Vibe{running(CHAT) ? " · 执行中" : ""}</button>
+                <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")} title="Spec：围绕一个需求，逐步推进" aria-label="Spec"><StateIcon name="spec" /></button>
+                <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")} title={`Vibe：小改动，直接对话${running(CHAT) ? "（执行中）" : ""}`} aria-label="Vibe"><StateIcon name={running(CHAT) ? "spinner" : "bolt"} spin={running(CHAT)} /></button>
               </div>
               <div className="chat-subject">
                 {mode === "vibe" ? <span className="hint">小改动直接说</span>
