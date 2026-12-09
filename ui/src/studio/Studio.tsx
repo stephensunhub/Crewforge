@@ -634,7 +634,7 @@ function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picke
     <div className="nav-tree">
       {view.designs.length === 0 ? <div className="nav-none">设计<span className="nav-state">还没写</span></div> : leaf("design", "设计", "")}
       {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, <TaskState task={t} />, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
-      {group("用例", view.case_items.length, "还没写", view.case_items.map((c) => leaf(`case:${c.id}`, `${c.id} ${c.title}`, c.verify)))}
+      {group("用例", view.case_items.length, "还没写", view.case_items.map((c) => leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={c.verify === "人工" ? "hand" : "bolt"} label={`${c.verify}验证`} />)))}
     </div>
   );
 }

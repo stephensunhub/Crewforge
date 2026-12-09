@@ -23,6 +23,8 @@ const ICONS: Record<string, ReactNode> = {
   spinner: <path d="M8 2.5a5.5 5.5 0 1 1-5.5 5.5" />,
   branch: <><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="5.5" r="1.5" /><path d="M4.5 5v6M11.5 7c0 2.5-3 2-7 4" /></>,
   x: <path d="M4 4l8 8M12 4l-8 8" />,
+  bolt: <path d="M9 1.8L3.8 9H8l-1 5.2L12.2 7H8z" />,
+  hand: <path d="M5.5 8V3.8a1 1 0 0 1 2 0V7m0-3.2a1 1 0 0 1 2 0V7m0-2.2a1 1 0 0 1 2 0V10c0 2.2-1.5 3.8-3.5 3.8-1.6 0-2.6-.7-3.5-2L3 9.2a1 1 0 0 1 1.6-1.1z" />,
   dot: <circle cx="8" cy="8" r="2.5" fill="currentColor" />,
 };
 

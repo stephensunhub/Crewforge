@@ -93,7 +93,7 @@ export function RequirementView({ detail, item, onPick, onImplementTask }: { det
     const found = view.case_items.find((c) => c.id === id);
     body = !found ? <div className="hint">这条用例已经不在了。</div> : (
       <div className="studio-item">
-        <h3><span className="badge">{found.verify}验证</span> {found.id} {found.title}</h3>
+        <h3><span className="badge state-badge"><StateIcon name={found.verify === "人工" ? "hand" : "bolt"} label={`${found.verify}验证`} /></span> {found.id} {found.title}</h3>
         <div className="hint">{found.path}</div>
         <Md text={found.body} />
       </div>

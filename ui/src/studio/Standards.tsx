@@ -5,6 +5,8 @@ import type { Standards, UpgradeView } from "./types";
 
 const TONE: Record<string, string> = { 已接入: "done", 待定: "attention" };
 
+const GATE_ICON: Record<string, string> = { 已接入: "check-circle", 待定: "circle" };
+
 /** 结构自检页的路径 */
 export const CHECK = "~check";
 
@@ -85,7 +87,7 @@ export function StandardsPage({ standards, path, upgrade, onPrepare, onAccept, o
               {standards.gates.map((g) => (
                 <tr key={g.name}>
                   <td>{g.label}</td>
-                  <td><span className={`nav-state ${TONE[g.status] ?? ""}`}>{g.status || "没写结论"}</span></td>
+                  <td><span className={`nav-state ${TONE[g.status] ?? ""}`}>{GATE_ICON[g.status] ? <StateIcon name={GATE_ICON[g.status]} label={g.status} /> : g.status || <StateIcon name="circle" label="没写结论" />}</span></td>
                   <td>{g.note}</td>
                 </tr>
               ))}
