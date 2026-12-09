@@ -1,6 +1,7 @@
 //! Tauri 外壳：只做桥接。业务逻辑在 crewforge-studio、crewforge-store 和 crewforge-engine。
 
 mod studio;
+mod terminal;
 
 use crewforge_store::app::AppData;
 
@@ -18,6 +19,7 @@ pub fn run() {
             let shared = studio::Studio::default();
             tauri::Manager::manage(app, shared.clone());
             studio::resume_auto(app.handle(), &shared);
+            tauri::Manager::manage(app, terminal::Terminals::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -32,6 +34,11 @@ pub fn run() {
             studio::studio_files,
             studio::studio_transcript,
             studio::studio_stop,
+            studio::studio_term_open,
+            studio::studio_term_write,
+            studio::studio_term_resize,
+            studio::studio_term_close,
+            studio::studio_resumable,
             studio::studio_file,
             studio::studio_reveal,
             studio::studio_auto,
@@ -72,10 +79,13 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("启动 Crewforge 失败")
-        .run(|_app, event| {
-            // 应用退出：把 CLI 进程一起终止，不留下还在改文件的孤儿
+        .run(|app, event| {
+            // 应用退出：把 CLI 进程和终端一起终止，不留下还在改文件的孤儿
             if let tauri::RunEvent::Exit = event {
                 crewforge_engine::proc_registry::terminate_all();
+                if let Some(terminals) = tauri::Manager::try_state::<terminal::Terminals>(app) {
+                    terminals.close_all();
+                }
             }
         });
 }

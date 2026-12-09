@@ -410,6 +410,35 @@ async fn execute<A: Approver>(
     }
 }
 
+/// 可以在终端里接着对话的会话。
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct ResumeTarget {
+    pub role: &'static str,
+    pub name: &'static str,
+    /// 在哪个工作区里运行（需求号或对话号）
+    pub workspace: String,
+    pub command: String,
+}
+
+/// 这个需求（或对话）里各角色最近一次的 Claude 会话。会话和工作区绑定，工作区不在就没有。
+pub fn resumable(app: &AppData, project: &Project, thread: &str) -> Result<Vec<ResumeTarget>> {
+    if WorkspaceManager::new(app.root()).worktree_path(&project.path, thread).join(".git").exists() {
+        let events = app.events()?.events;
+        return Ok(Role::ALL
+            .into_iter()
+            .filter_map(|role| {
+                let found = events.iter().rev().find(|e| {
+                    e.kind == "session_ready" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == thread && e.data["role"] == role.key() && e.data["engine"] == "claude"
+                })?;
+                // 编号会拼进命令行，只接受会话号该有的字符
+                let id = found.data["session_id"].as_str().filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))?;
+                Some(ResumeTarget { role: role.key(), name: role.name(), workspace: thread.to_string(), command: format!("claude --resume {id}") })
+            })
+            .collect());
+    }
+    Ok(Vec::new())
+}
+
 /// 对话编号：v 加数字。
 fn is_chat(target: &str) -> bool {
     target.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))

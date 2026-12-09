@@ -1,0 +1,110 @@
+// 中间区域下方的终端。收起时保留进程；换工作区要点“在当前工作区重开”。
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FitAddon } from "@xterm/addon-fit";
+import { Terminal as Xterm } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { api } from "./api";
+import type { ResumeTarget } from "./types";
+
+const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+export function TerminalPanel({ visible, projectId, workspace, label, resumable, onHide, onError }: {
+  visible: boolean;
+  projectId: string;
+  workspace: string;
+  label: string;
+  /** 当前需求或对话里可以接管的会话 */
+  resumable: ResumeTarget[];
+  onHide: () => void;
+  onError: (message: string) => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const term = useRef<Xterm | null>(null);
+  const fit = useRef<FitAddon | null>(null);
+  const id = useRef("");
+  /** 已经为哪个终端控件启动过 shell：打开是异步的，不能靠状态来防重复 */
+  const started = useRef<Xterm | null>(null);
+  /** 并发的打开里只认最后一次 */
+  const latest = useRef(0);
+  /** 终端实际开在哪 */
+  const [at, setAt] = useState<{ projectId: string; workspace: string; label: string } | null>(null);
+  const [exited, setExited] = useState(false);
+
+  const start = useCallback(async (target: { projectId: string; workspace: string; label: string }, command?: string) => {
+    const view = term.current;
+    if (!view) return;
+    const turn = ++latest.current;
+    started.current = view;
+    if (id.current) await api.termClose(id.current).catch(() => undefined);
+    id.current = "";
+    view.reset();
+    setExited(false);
+    try {
+      fit.current?.fit();
+      const opened = await api.termOpen(target.projectId, target.workspace, view.cols, view.rows);
+      // 期间又开了一次，或控件已经换掉：多出来的这个关掉
+      if (turn !== latest.current || term.current !== view) {
+        await api.termClose(opened).catch(() => undefined);
+        return;
+      }
+      id.current = opened;
+      setAt(target);
+      view.focus();
+      if (command) await api.termWrite(id.current, `${command}\r`);
+    } catch (e) {
+      onError(String(e));
+    }
+  }, [onError]);
+
+  // 终端控件建一次；面板收起时只是隐藏
+  useEffect(() => {
+    const view = new Xterm({
+      fontFamily: 'ui-monospace, "SF Mono", Menlo, monospace', fontSize: 12, lineHeight: 1.25, cursorBlink: true, scrollback: 5000,
+      theme: { background: css("--bg"), foreground: css("--text"), cursor: css("--accent"), selectionBackground: css("--line-strong") },
+    });
+    const addon = new FitAddon();
+    view.loadAddon(addon);
+    view.open(host.current!);
+    term.current = view;
+    fit.current = addon;
+    view.onData((data) => { if (id.current) void api.termWrite(id.current, data).catch(() => undefined); });
+    view.onResize(({ cols, rows }) => { if (id.current) void api.termResize(id.current, cols, rows).catch(() => undefined); });
+    const watch = new ResizeObserver(() => { if (host.current?.offsetHeight) addon.fit(); });
+    watch.observe(host.current!);
+    const data = api.onTermData((out) => { if (out.id === id.current) view.write(new Uint8Array(out.bytes)); });
+    const exit = api.onTermExit((closed) => { if (closed === id.current) { id.current = ""; setExited(true); } });
+    return () => {
+      watch.disconnect();
+      void data.then((f) => f());
+      void exit.then((f) => f());
+      if (id.current) void api.termClose(id.current).catch(() => undefined);
+      view.dispose();
+    };
+  }, []);
+
+  // 第一次展开时按当前工作区打开
+  useEffect(() => {
+    if (visible && projectId && started.current !== term.current) void start({ projectId, workspace, label });
+  }, [visible, at, projectId, workspace, label, start]);
+
+  const moved = at && (at.projectId !== projectId || at.workspace !== workspace);
+
+  return (
+    <section className="terminal" hidden={!visible} aria-label="终端">
+      <div className="terminal-head">
+        <b>终端</b>
+        <span className="hint scope-name">{at ? at.label : label}{exited && " · 已退出"}</span>
+        <span className="spacer" />
+        {resumable.map((r) => (
+          <button key={r.role} className="link" title={`在终端里继续${r.name}的会话：${r.command}`}
+            onClick={() => void start({ projectId, workspace: r.workspace, label: `${r.name}的会话` }, r.command)}>
+            接管{r.name}
+          </button>
+        ))}
+        {(moved || exited) && <button className="link" onClick={() => void start({ projectId, workspace, label })}>在当前工作区重开</button>}
+        <button className="link" onClick={onHide}>收起</button>
+      </div>
+      <div className="terminal-body" ref={host} />
+    </section>
+  );
+}

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Delta, Entry, FileContent, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
+import type { ResumeTarget, Delta, Entry, FileContent, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -57,5 +57,12 @@ export const api = {
   transcript: (projectId: string, thread: string) => invoke<Entry[]>("studio_transcript", { projectId, thread }),
   stop: (projectId: string, thread: string) => invoke<boolean>("studio_stop", { projectId, thread }),
   onDelta: (handler: (delta: Delta) => void) => listen<Delta>("studio://delta", (e) => handler(e.payload)),
+  termOpen: (projectId: string, workspace: string, cols: number, rows: number) => invoke<string>("studio_term_open", { projectId, workspace, cols, rows }),
+  termWrite: (id: string, data: string) => invoke<void>("studio_term_write", { id, data }),
+  termResize: (id: string, cols: number, rows: number) => invoke<void>("studio_term_resize", { id, cols, rows }),
+  termClose: (id: string) => invoke<void>("studio_term_close", { id }),
+  resumable: (projectId: string, thread: string) => invoke<ResumeTarget[]>("studio_resumable", { projectId, thread }),
+  onTermData: (handler: (out: { id: string; bytes: number[] }) => void) => listen<{ id: string; bytes: number[] }>("term://data", (e) => handler(e.payload)),
+  onTermExit: (handler: (id: string) => void) => listen<string>("term://exit", (e) => handler(e.payload)),
   onChanged: (handler: () => void) => listen("studio://changed", handler),
 };

@@ -250,3 +250,16 @@ echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"
     assert!(error.contains("已由你停止"), "{error}");
     assert!(started.elapsed().as_secs() < 20, "不等假 CLI 睡完");
 }
+
+#[tokio::test]
+async fn finished_sessions_can_be_taken_over_in_a_terminal() {
+    use crewforge_studio::session;
+    let mut f = fixture();
+    assert!(session::resumable(&f.app, &f.project, "001").unwrap().is_empty(), "还没有工作区");
+    f.fake("true");
+    f.run("001", Role::Developer, "看一下", &Deny::default()).await.unwrap();
+    let targets = session::resumable(&f.app, &f.project, "001").unwrap();
+    assert_eq!(targets.len(), 1);
+    assert_eq!((targets[0].role, targets[0].workspace.as_str()), ("developer", "001"));
+    assert!(targets[0].command.starts_with("claude --resume "), "{}", targets[0].command);
+}

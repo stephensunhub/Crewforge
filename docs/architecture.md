@@ -9,7 +9,7 @@
 | `crates/engine` | 启动 Claude / Copilot CLI 并解析事件流、审批策略、进程登记、git 工作区、沙箱域名、防睡眠 | 业务流程、存储 |
 | `crates/store` | 应用数据（TOML / JSONL）、项目模板、需求与任务等文档的读写、地图解析与出图 | 启动模型 |
 | `crates/studio` | 三个角色、一次执行、需求流程、实施、对话模式、地图页数据、用量汇总 | 界面 |
-| `src-tauri` | 把 studio 的函数包成命令，后台跑流程并通知界面 | 业务判断 |
+| `src-tauri` | 把 studio 的函数包成命令，后台跑流程并通知界面；应用内终端（`terminal.rs`） | 业务判断 |
 | `ui` | 界面。`studio/api.ts` 是 `invoke` 封装，`studio/types.ts` 是后端结构的镜像 | — |
 | `crates/cli` | `crewforge v2` 命令行 | — |
 

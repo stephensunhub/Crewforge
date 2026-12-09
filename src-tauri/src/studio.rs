@@ -13,6 +13,7 @@ use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, 
 use crewforge_studio::{auto, docs, files, implement, session::PREPARE, transcript, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
+use crate::terminal::Terminals;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -928,4 +929,35 @@ pub async fn studio_transcript(project_id: String, thread: String) -> Result<Vec
 #[tauri::command]
 pub async fn studio_stop(project_id: String, thread: String) -> Result<bool> {
     Ok(crewforge_studio::session::stop(&project_id, &thread))
+}
+
+// ---- 终端 ----
+
+#[tauri::command]
+pub async fn studio_term_open(handle: AppHandle, terminals: State<'_, Terminals>, project_id: String, workspace: String, cols: u16, rows: u16) -> Result<String> {
+    let app = data()?;
+    let dir = files::root_of(app.root(), &project(&app, &project_id)?, &workspace).map_err(text)?;
+    terminals.open(handle, &dir, cols, rows)
+}
+
+#[tauri::command]
+pub async fn studio_term_write(terminals: State<'_, Terminals>, id: String, data: String) -> Result<()> {
+    terminals.write(&id, &data)
+}
+
+#[tauri::command]
+pub async fn studio_term_resize(terminals: State<'_, Terminals>, id: String, cols: u16, rows: u16) -> Result<()> {
+    terminals.resize(&id, cols, rows)
+}
+
+#[tauri::command]
+pub async fn studio_term_close(terminals: State<'_, Terminals>, id: String) -> Result<()> {
+    terminals.close(&id);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn studio_resumable(project_id: String, thread: String) -> Result<Vec<crewforge_studio::session::ResumeTarget>> {
+    let app = data()?;
+    crewforge_studio::session::resumable(&app, &project(&app, &project_id)?, &thread).map_err(text)
 }

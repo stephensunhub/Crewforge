@@ -10,17 +10,17 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 
 ## 汇总
 
-### Rust 依赖（413 个）
-- `MIT OR Apache-2.0`：186 个
-- `MIT`：100 个
+### Rust 依赖（423 个）
+- `MIT OR Apache-2.0`：187 个
+- `MIT`：105 个
 - `Apache-2.0 OR MIT`：33 个
 - `Unicode-3.0`：18 个
 - `Zlib OR Apache-2.0 OR MIT`：17 个
-- `MIT/Apache-2.0`：12 个
+- `MIT/Apache-2.0`：14 个
 - `Unlicense OR MIT`：9 个
 - `MPL-2.0`：5 个
 - `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT`：5 个
-- `Apache-2.0/MIT`：3 个
+- `Apache-2.0/MIT`：4 个
 - `BSD-3-Clause`：2 个
 - `Zlib`：2 个
 - `MIT OR Zlib OR Apache-2.0`：2 个
@@ -36,16 +36,17 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 - `CC0-1.0 OR MIT-0 OR Apache-2.0`：1 个
 - `Apache-2.0 / MIT`：1 个
 - `ISC`：1 个
+- `BSD-2-Clause OR Apache-2.0`：1 个
 - `Apache-2.0 WITH LLVM-exception`：1 个
 - `(MIT OR Apache-2.0) AND Unicode-3.0`：1 个
 
-### 前端运行时依赖（5 个）
-- `MIT`：3 个
+### 前端运行时依赖（7 个）
+- `MIT`：5 个
 - `Apache-2.0 OR MIT`：1 个
 - `MIT OR Apache-2.0`：1 个
 
-### 前端构建期依赖（23 个，不会进入最终应用）
-- `MIT`：14 个
+### 前端构建期依赖（24 个，不会进入最终应用）
+- `MIT`：15 个
 - `Apache-2.0`：3 个
 - `Apache-2.0 OR MIT`：2 个
 - `MPL-2.0`：2 个
@@ -94,6 +95,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | cfb | 0.14.0 | MIT |
 | cfg-expr | 0.15.8 | MIT OR Apache-2.0 |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 |
+| cfg_aliases | 0.1.1 | MIT |
 | chrono | 0.4.45 | MIT OR Apache-2.0 |
 | combine | 4.6.9 | MIT |
 | cookie | 0.18.3 | MIT OR Apache-2.0 |
@@ -124,6 +126,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | dlopen2 | 0.8.2 | MIT |
 | dlopen2_derive | 0.4.3 | MIT |
 | dom_query | 0.28.0 | MIT |
+| downcast-rs | 1.2.1 | MIT/Apache-2.0 |
 | dpi | 0.1.2 | Apache-2.0 AND MIT |
 | dtoa | 1.0.11 | MIT OR Apache-2.0 |
 | dtoa-short | 0.3.5 | MPL-2.0 |
@@ -137,6 +140,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | fastrand | 2.5.0 | Apache-2.0 OR MIT |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 |
 | field-offset | 0.3.6 | MIT OR Apache-2.0 |
+| filedescriptor | 0.8.3 | MIT |
 | find-msvc-tools | 0.1.15 | MIT OR Apache-2.0 |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 |
 | fnv | 1.0.7 | Apache-2.0 / MIT |
@@ -218,6 +222,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | json-patch | 4.2.0 | MIT/Apache-2.0 |
 | jsonptr | 0.7.1 | MIT OR Apache-2.0 |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 |
+| lazy_static | 1.5.1 | MIT OR Apache-2.0 |
 | libappindicator | 0.9.0 | Apache-2.0 OR MIT |
 | libappindicator-sys | 0.9.0 | Apache-2.0 OR MIT |
 | libc | 0.2.191 | MIT OR Apache-2.0 |
@@ -240,6 +245,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | ndk-context | 0.1.1 | MIT OR Apache-2.0 |
 | ndk-sys | 0.6.0+11769913 | MIT OR Apache-2.0 |
 | new_debug_unreachable | 1.0.6 | MIT |
+| nix | 0.28.0 | MIT |
 | num-conv | 0.2.2 | MIT OR Apache-2.0 |
 | num-traits | 0.2.19 | MIT OR Apache-2.0 |
 | num_enum | 0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0 |
@@ -279,6 +285,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | png | 0.18.1 | MIT OR Apache-2.0 |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT |
 | portable-atomic-util | 0.2.8 | Apache-2.0 OR MIT |
+| portable-pty | 0.9.0 | MIT |
 | potential_utf | 0.1.6 | Unicode-3.0 |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 |
 | precomputed-hash | 0.1.1 | MIT |
@@ -325,10 +332,13 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 |
 | serde_with | 3.24.0 | MIT OR Apache-2.0 |
 | serde_with_macros | 3.24.0 | MIT OR Apache-2.0 |
+| serial2 | 0.2.39 | BSD-2-Clause OR Apache-2.0 |
 | serialize-to-javascript | 0.1.2 | MIT OR Apache-2.0 |
 | serialize-to-javascript-impl | 0.1.2 | MIT OR Apache-2.0 |
 | servo_arc | 0.4.3 | MIT OR Apache-2.0 |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |
+| shared_library | 0.1.9 | Apache-2.0/MIT |
+| shell-words | 1.1.1 | MIT/Apache-2.0 |
 | shlex | 2.0.1 | MIT OR Apache-2.0 |
 | signal-hook-registry | 1.4.8 | MIT OR Apache-2.0 |
 | simd-adler32 | 0.3.10 | MIT |
@@ -456,6 +466,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | windows_x86_64_msvc | 0.42.2 | MIT OR Apache-2.0 |
 | winnow | 0.5.40 | MIT |
 | winnow | 1.0.5 | MIT |
+| winreg | 0.10.1 | MIT |
 | winreg | 0.56.0 | MIT |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | writeable | 0.6.4 | Unicode-3.0 |
@@ -478,6 +489,8 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 |---|---|---|
 | @tauri-apps/api | 2.12.4 | Apache-2.0 OR MIT |
 | @tauri-apps/plugin-dialog | 2.8.4 | MIT OR Apache-2.0 |
+| @xterm/addon-fit | 0.11.0 | MIT |
+| @xterm/xterm | 6.0.0 | MIT |
 | react | 19.3.1 | MIT |
 | react-dom | 19.3.1 | MIT |
 | scheduler | 0.28.0 | MIT |
@@ -498,6 +511,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | csstype | 3.2.3 | MIT |
 | detect-libc | 2.1.2 | Apache-2.0 |
 | fdir | 6.5.0 | MIT |
+| fsevents | 2.3.3 | MIT |
 | lightningcss | 1.33.0 | MPL-2.0 |
 | lightningcss-darwin-arm64 | 1.33.0 | MPL-2.0 |
 | nanoid | 3.3.20 | MIT |

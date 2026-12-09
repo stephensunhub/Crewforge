@@ -44,6 +44,7 @@ export interface Entry { at: number; kind: string; role: string; data: Record<st
 /** 正在生成、还没成条的文字 */
 export interface Live { text: string; thinking: string }
 export interface Delta { project_id: string; requirement: string; kind: "text" | "thinking"; text: string }
+export interface ResumeTarget { role: string; name: string; workspace: string; command: string }
 export interface Model { provider: string; model_id: string; label: string; note: string; enabled: boolean; builtin: boolean }
 export interface Engine { provider: string; label: string; enabled: boolean; installed: boolean; version: string; program: string }
 export interface RoleSetting { key: string; name: string; engine: string; model: string }

@@ -9,8 +9,9 @@ import { UsageView } from "../UsageView";
 import { api } from "./api";
 import { DocsPage } from "./Docs";
 import { FileTree, FileView } from "./Files";
+import { TerminalPanel } from "./Terminal";
 import { NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat } from "./Work";
-import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, PreparationDetail, Summary } from "./types";
+import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, PreparationDetail, ResumeTarget, Summary } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -36,6 +37,7 @@ const ICONS = {
   plus: "M8 3.5v9M3.5 8h9",
   spec: "M3 4l1.2 1.2L6.5 3M3 10l1.2 1.2L6.5 9M9 4h4.5M9 10h4.5",
   doc: "M4 2h5l3 3v9H4zM9 2v3h3M6 8.5h4M6 11h4",
+  terminal: "M2.5 3h11v10h-11zM4.8 6.2 6.8 8l-2 1.8M8.2 10h3",
   folder: "M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z",
   company: "M3 14V3h6v11M9 6.5h4V14M2 14h12M5 5.5h2M5 8h2M5 10.5h2",
   model: "M8 2l5 3v6l-5 3-5-3V5zM3 5l5 3 5-3M8 8v6",
@@ -72,6 +74,8 @@ export default function Studio() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [content, setContent] = useState<FileContent | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [resumable, setResumable] = useState<ResumeTarget[]>([]);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   /** 按“项目/需求或对话”存正在生成的文字 */
   const [lives, setLives] = useState<Record<string, Live>>({});
   const [preparation, setPreparation] = useState<PreparationDetail | null>(null);
@@ -83,6 +87,7 @@ export default function Studio() {
   const [leftOpen, setLeftOpen] = useState(() => remembered("crewforge.side", "1") !== "0");
   const [rightOpen, setRightOpen] = useState(() => remembered("crewforge.panel", "1") !== "0");
 
+  const terminalUsed = useRef(false);
   /** 手上这份文档清单属于哪个项目 */
   const docsOf = useRef("");
   const wanted = { projectId, requirement, shown, tab, mode, workspace };
@@ -115,8 +120,9 @@ export default function Studio() {
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
       const thread = at.mode === "vibe" ? talk?.view.id ?? "" : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
+      const sessions = thread ? await api.resumable(at.projectId, thread) : [];
       if (stale()) return;
-      setEntries(log);
+      setEntries(log); setResumable(sessions);
       setRequirements(list); setPreparation(prepared); setAutoState(pushing);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setContent(file);
@@ -151,13 +157,19 @@ export default function Studio() {
   // 记录里多了成条的内容，对应的“正在生成”就清掉
   useEffect(() => { setLives({}); }, [entries.length]);
 
+  useEffect(() => {
+    const toggle = (e: KeyboardEvent) => { if (e.ctrlKey && e.key === "`") { e.preventDefault(); setTerminalOpen((v) => !v); } };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
+  }, []);
+
   useEffect(() => { remember("crewforge.side", leftOpen ? "1" : "0"); }, [leftOpen]);
   useEffect(() => { remember("crewforge.panel", rightOpen ? "1" : "0"); }, [rightOpen]);
   useEffect(() => { remember("crewforge.tab", tab); }, [tab]);
   useEffect(() => { remember("crewforge.mode", mode); }, [mode]);
 
   const forget = () => {
-    setEntries([]); setLives({});
+    setEntries([]); setLives({}); setResumable([]);
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
     setListing(null); setContent(null); setAutoState(null); setPreparation(null); setWorkspace(""); setComposing(false);
   };
@@ -220,6 +232,9 @@ export default function Studio() {
   );
   const preparing = project && preparation && (!preparation.state.documented || preparation.running);
   const chatShown = rightOpen && project && !page;
+  if (terminalOpen) terminalUsed.current = true;
+  // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
+  const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && r.status !== "完成" && r.status !== "设计") ? requirement : "";
   const workspaceLabel = workspace ? (workspace.startsWith("v") ? "对话分支" : `需求 ${workspace} 的分支`) : "项目主目录";
 
   return (
@@ -243,6 +258,7 @@ export default function Studio() {
           <button className={`icon-btn ${inbox ? "on" : ""}`} onClick={() => setInbox((v) => !v)} title="待你处理" aria-label="待你处理">
             <Icon name="bell" />{waiting > 0 && <span className="count">{waiting}</span>}
           </button>
+          <button className={`icon-btn ${terminalOpen ? "on" : ""}`} onClick={() => { setPage(""); setTerminalOpen((v) => !v); }} title={terminalOpen ? "收起终端（Ctrl+`）" : "打开终端（Ctrl+`）"} aria-label="终端"><Icon name="terminal" /></button>
           <button className={`icon-btn ${rightOpen ? "on" : ""}`} onClick={() => setRightOpen((v) => !v)} title={rightOpen ? "收起对话窗口" : "打开对话窗口"} aria-label="对话窗口"><Icon name="right" /></button>
         </div>
         {inbox && (
@@ -366,6 +382,18 @@ export default function Studio() {
                   <button className="btn primary" onClick={newRequirement}>新需求</button>
                 </div>
               )}
+          {/* 终端第一次打开后一直挂着，收起或切到其他页时只隐藏 */}
+          {project && (terminalOpen || terminalUsed.current) && (
+            <TerminalPanel
+              visible={terminalOpen && !page}
+              projectId={project.id}
+              workspace={terminalWorkspace}
+              label={terminalWorkspace ? `${terminalWorkspace.startsWith("v") ? "对话" : `需求 ${terminalWorkspace}`} 的工作区` : "项目主目录"}
+              resumable={resumable}
+              onHide={() => setTerminalOpen(false)}
+              onError={setError}
+            />
+          )}
         </main>
         {chatShown && (
           <aside className="chat">

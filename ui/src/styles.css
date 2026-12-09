@@ -225,6 +225,15 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .run-end { padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
 .running { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 
+/* 终端 */
+.terminal { flex: none; height: 38%; min-height: 180px; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.terminal[hidden] { display: none; }
+.terminal-head { display: flex; align-items: center; gap: 12px; flex: none; padding: 4px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.terminal-head .link { font-size: 12px; white-space: nowrap; }
+.terminal-body { flex: 1; min-height: 0; padding: 6px 0 0 12px; background: var(--bg); }
+.terminal-body .xterm { height: 100%; }
+.terminal-body .xterm-viewport { background: var(--bg) !important; }
+
 /* 自动推进（左栏底部） */
 .studio-auto { flex: none; display: grid; gap: 4px; padding: 10px 14px; border-top: 1px solid var(--line); }
 .studio-auto label { display: flex; align-items: center; gap: 6px; }
