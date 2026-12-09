@@ -201,7 +201,7 @@ function LogTable({ filter, refreshKey, onOpen }: { filter: UsageFilter; refresh
     <div>
       <div className="u-toolbar">
         <div style={{ position: "relative" }}>
-          <button className="btn" onClick={() => setMenu((v) => !v)} aria-label="显示的列">列 ▾</button>
+          <button className="btn" onClick={() => setMenu((v) => !v)} aria-label="显示的列" title="显示的列"><StateIcon name="columns" /></button>
           {menu && (
             <div className="u-menu" onMouseLeave={() => setMenu(false)}>
               {COLS.map((c) => (
@@ -352,7 +352,7 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span className="hint" title="点“刷新”读取最新记录">更新于 {hm(lastLoaded.current).slice(6)}</span>
           <button className="btn" onClick={() => setTick((x) => x + 1)} title="刷新" aria-label="刷新"><StateIcon name="refresh" /></button>
-          <button className="btn" onClick={() => setSettings((v) => !v)} aria-label="用量设置">⚙</button>
+          <button className="btn" onClick={() => setSettings((v) => !v)} aria-label="用量设置" title="用量设置"><StateIcon name="gear" /></button>
         </div>
       </div>
 

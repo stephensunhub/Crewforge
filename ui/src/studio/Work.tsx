@@ -87,7 +87,7 @@ export function RequirementView({ detail, item, onPick, onImplementTask }: { det
           const open = ["待实施", "实施中", "测试"].includes(view.summary.status) && task.state !== "完成" && view.summary.level !== "架构";
           return open && (
             <div className="studio-actions">
-              <button className="btn primary" disabled={detail.running || waiting.length > 0} title={waiting.length ? `先做完依赖：${waiting.join("、")}` : ""} onClick={() => onImplementTask(task.id)}>只执行这个任务</button>
+              <button className="btn primary" disabled={detail.running || waiting.length > 0} title={waiting.length ? `先做完依赖：${waiting.join("、")}` : "只执行这个任务"} aria-label="只执行这个任务" onClick={() => onImplementTask(task.id)}><StateIcon name="play" /></button>
               <span className="hint">也可以在右边“执行全部任务”，一次做完。</span>
             </div>
           );
@@ -229,8 +229,8 @@ function SplitEditor({ proposals, onConfirm, onDecline }: { proposals: Proposal[
       </div>
       {!complete && <div className="hint">名称和目标都要写。</div>}
       <div className="studio-actions">
-        <button className="btn primary" disabled={!ready} onClick={() => onConfirm(items)}>按这个拆</button>
-        <button className="btn" onClick={onDecline}>按一个需求写</button>
+        <button className="btn primary" disabled={!ready} onClick={() => onConfirm(items)} title="按这个拆" aria-label="按这个拆"><StateIcon name="branch" /></button>
+        <button className="btn" onClick={onDecline} title="按一个需求写" aria-label="按一个需求写"><StateIcon name="doc" /></button>
       </div>
     </>
   );
@@ -285,12 +285,12 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const sayable = !running && (writing || next() !== null);
   const goal = section(view.requirement.content, "目标");
 
-  const act = (label: string, run: () => void) => <button className="btn primary" onClick={run}>{label}</button>;
+  const act = (label: string, run: () => void) => <button className="btn primary" onClick={run} title={label} aria-label={label}><StateIcon name={label.includes("合并") ? "merge" : label.startsWith("去架构") ? "arch" : "play"} /></button>;
   const [say, button]: [string, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
     : status === "待确认架构" ? [`架构师认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}`, <>
         {act("去架构会话处理", () => onGoArch(view.arch_reason))}
-        <button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "" : "架构会话里还没有合并新的改动"} onClick={onResumeArch}>架构已更新，继续</button>
-        <button className="btn" onClick={onDeclineArch}>不改架构，按现有的写</button>
+        <button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "架构已更新，继续" : "架构会话里还没有合并新的改动"} onClick={onResumeArch} aria-label="架构已更新，继续"><StateIcon name="play" /></button>
+        <button className="btn" onClick={onDeclineArch} title="不改架构，按现有的写" aria-label="不改架构，按现有的写"><StateIcon name="next" /></button>
       </>]
     : status === "已拆分" ? ["已经拆成其他需求，这个到此为止。", null]
     : status === "设计" ? ["需求建好了。下一步：架构师写设计。", act("继续：写设计", onAdvance)]
@@ -302,7 +302,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "待审" ? [view.summary.level === "高风险" ? "测试全过了。高风险的需求要你看过“改动”页再合并。" : "测试全过了（或检查配置有改动）。看过“改动”页，点继续就合并进主分支。", act("继续：合并", onAccept)]
     : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。总体设计只能在架构会话里改。`, <>
         {act("去架构会话处理", () => onGoArch(blocked.blocked.replace("需要改架构：", "")))}
-        <button className="btn" onClick={() => onUnblock("测试", "架构已按需要更新，请按最新的总体设计重新确认测试和实现。")}>架构已更新，继续</button>
+        <button className="btn" onClick={() => onUnblock("测试", "架构已按需要更新，请按最新的总体设计重新确认测试和实现。")} title="架构已更新，继续" aria-label="架构已更新，继续"><StateIcon name="play" /></button>
       </>] : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
@@ -350,7 +350,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
           </select>
         </label>
         <span className="spacer" />
-        <button className="btn" disabled={!sayable || !comment.trim()} onClick={send}>{command(comment) ? "继续" : blocked ? "交给它处理" : "让它修改"}</button>
+        <button className="btn" disabled={!sayable || !comment.trim()} onClick={send} title={command(comment) ? "继续" : blocked ? "交给它处理" : "让它修改"} aria-label={command(comment) ? "继续" : blocked ? "交给它处理" : "让它修改"}><StateIcon name={command(comment) ? "play" : "send"} /></button>
       </Composer>
     </>
   );
@@ -394,8 +394,8 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
           <div className="chat-card">
             <div>架构师改了这些文件，还没写进项目：{view.files.join("、")}</div>
             <div className="studio-actions">
-              <button className="btn primary" onClick={onAccept}>看过了，写进项目</button>
-              <button className="btn" onClick={() => { if (window.confirm("放弃这次的改动？讨论和会话保留。")) onDiscard(); }}>放弃改动</button>
+              <button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /></button>
+              <button className="btn" onClick={() => { if (window.confirm("放弃这次的改动？讨论和会话保留。")) onDiscard(); }} title="放弃改动" aria-label="放弃改动"><StateIcon name="trash" /></button>
             </div>
           </div>
         )}
@@ -405,7 +405,7 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
         总体设计：{hasOverall ? "已写进项目" : "项目里还没有"} · {view.files.length > 0 ? `${view.files.length} 个文件的改动等你看（见上面）` : "没有等你看的改动"}
       </div>
       <Composer value={message} onChange={setMessage} onSubmit={send} placeholder="说说想做什么，或要改什么架构">
-        <button className="link" disabled={running || !view.has_session} title="压缩这个会话的上下文，会话继续沿用" onClick={onCompact}>压缩上下文</button>
+        <button className="link" disabled={running || !view.has_session} title="压缩上下文：压缩这个会话的上下文，会话继续沿用" onClick={onCompact} aria-label="压缩上下文"><StateIcon name="compress" /></button>
         <span className="spacer" />
         <button className="btn primary" disabled={running || !message.trim()} onClick={send} title="发给架构师" aria-label="发给架构师"><StateIcon name="send" /></button>
       </Composer>
@@ -456,7 +456,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
         {!running && view.status === "待审" && (
           <div className="chat-card">
             <div>{view.reason}</div>
-            <div className="studio-actions"><button className="btn primary" onClick={onAccept}>看过了，合并</button></div>
+            <div className="studio-actions"><button className="btn primary" onClick={onAccept} title="看过了，合并" aria-label="看过了，合并"><StateIcon name="merge" /></button></div>
           </div>
         )}
         {!running && escalated && (
@@ -464,7 +464,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
             <div style={{ whiteSpace: "pre-wrap" }}>不能直接合并。{view.reason}</div>
             <div className="row">
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder="需求名称" aria-label="需求名称" />
-              <button className="btn primary" disabled={!name.trim()} onClick={() => onConvert(name)}>转成需求</button>
+              <button className="btn primary" disabled={!name.trim()} onClick={() => onConvert(name)} title="转成需求" aria-label="转成需求"><StateIcon name="forward" /></button>
             </div>
             <div className="hint">转成需求后走设计、用例、复核、拆任务，每步点继续；这里改过的代码不带过去。</div>
           </div>
@@ -472,7 +472,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
       <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
-        {view.id && <button className="link" disabled={running} onClick={onClose}>{view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}</button>}
+        {view.id && <button className="link" disabled={running} onClick={onClose} title={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"} aria-label={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}><StateIcon name="x" /></button>}
         <span className="spacer" />
         <button className="btn primary" disabled={locked || running || escalated || !message.trim()} onClick={send} title="发给开发" aria-label="发给开发"><StateIcon name="send" /></button>
       </Composer>

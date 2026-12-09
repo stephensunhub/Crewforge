@@ -121,7 +121,7 @@ function EnginePanel({ engine, models, busy, act }: { engine: Engine; models: Mo
               <div style={{ display: "flex", gap: 8 }}>
                 <input style={{ flex: 1 }} value={path} onChange={(e) => setPath(e.target.value)} />
                 <button className="btn" disabled={busy === "path"} onClick={() => void act("path", () => api.setCopilotProgram(path), "已保存路径")} title="保存" aria-label="保存"><StateIcon name="check" /></button>
-                <button className="btn" disabled={busy === "install"} title="用 npm 装到应用自己的数据目录，不动系统全局" onClick={() => void act("install", () => api.installCopilot(), "已安装")}>{busy === "install" ? "安装中…" : "安装"}</button>
+                <button className="btn" disabled={busy === "install"} title="用 npm 装到应用自己的数据目录，不动系统全局" aria-label="安装" onClick={() => void act("install", () => api.installCopilot(), "已安装")}><StateIcon name="download" label={busy === "install" ? "安装中…" : "安装"} spin={busy === "install"} /></button>
               </div>
             ) : <code>{engine.program}</code>}
           </td></tr>
@@ -131,7 +131,7 @@ function EnginePanel({ engine, models, busy, act }: { engine: Engine; models: Mo
       <section className="panel-box">
         <div className="page-head" style={{ marginBottom: 6 }}>
           <h4 className="group-title" style={{ margin: 0 }}>可选模型（{models.length}）</h4>
-          {copilot && <button className="btn" disabled={busy === "discover"} title="读取 Copilot CLI 自己列出的模型" onClick={() => void act("discover", () => api.discoverCopilotModels(), "已读取 Copilot 的模型清单")}>读取模型清单</button>}
+          {copilot && <button className="btn" disabled={busy === "discover"} title="读取 Copilot CLI 自己列出的模型" onClick={() => void act("discover", () => api.discoverCopilotModels(), "已读取 Copilot 的模型清单")}aria-label="读取模型清单"><StateIcon name="refresh" /></button>}
         </div>
         <table className="cost-table">
           <thead><tr><th>模型</th><th>说明</th><th>启用</th><th></th></tr></thead>

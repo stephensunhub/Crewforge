@@ -1,5 +1,5 @@
 // 总体设计：项目级的技术栈和总体架构。读 docs/技术设计/总体设计.md，左边按小节列出，中间看某一节。
-import { Md } from "../common";
+import { Md, StateIcon } from "../common";
 import type { DocFile, Summary } from "./types";
 
 export const OVERALL_PATH = "docs/技术设计/总体设计.md";
@@ -26,7 +26,7 @@ export function OverallPage({ file, section, scaffold, onScaffold, draft, onAcce
         {draft && (
           <div className="note warn">
             <b>草稿：</b>这是架构师写的，还没写进项目，主分支上现在没有总体设计。看过没问题就写进项目；要改的话在右边的架构会话里说。
-            <div className="studio-actions"><button className="btn primary" onClick={onAccept}>看过了，写进项目</button></div>
+            <div className="studio-actions"><button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /></button></div>
           </div>
         )}
         <Md text={picked ? picked.detail : file.content} />
@@ -37,7 +37,7 @@ export function OverallPage({ file, section, scaffold, onScaffold, draft, onAcce
             ? <div className="hint">已经有骨架需求 {scaffold.id}（{scaffold.status}），在左边“需求”里继续。</div>
             : <>
                 <div className="hint">按总体设计建一个需求：由架构师写设计、拆任务并亲自搭工程、配置、脚本和测试门禁（不经开发和测试）；每步点继续，做完后看过改动才合并。</div>
-                <div className="studio-actions"><button className="btn primary" onClick={onScaffold}>按总体设计创建骨架需求</button></div>
+                <div className="studio-actions"><button className="btn primary" onClick={onScaffold} title="按总体设计创建骨架需求" aria-label="按总体设计创建骨架需求"><StateIcon name="layers" /></button></div>
               </>}
         </section>}
       </div>

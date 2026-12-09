@@ -344,13 +344,13 @@ export default function Studio() {
             {overview.approvals.map((a) => (
               <div className="inbox-item" key={a.id}>
                 <div><span className="badge">审批</span> {a.role}请求执行 {a.tool}<span className="hint"> · {nameOf(a.project_id)}</span></div>
-                <div className="btns"><button className="btn primary" onClick={() => openItem(a.project_id, a.requirement)}>去处理</button></div>
+                <div className="btns"><button className="btn primary" onClick={() => openItem(a.project_id, a.requirement)} title="去处理" aria-label="去处理"><StateIcon name="next" /></button></div>
               </div>
             ))}
             {overview.attention.map((x) => (
               <div className="inbox-item" key={`${x.project_id}/${x.requirement}`}>
                 <div><span className="badge">{attentionLabel[x.kind]}</span> {x.kind === "chat" ? "" : x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
-                <div className="btns"><button className="btn primary" onClick={() => openItem(x.project_id, x.requirement)}>去看看</button></div>
+                <div className="btns"><button className="btn primary" onClick={() => openItem(x.project_id, x.requirement)} title="去看看" aria-label="去看看"><StateIcon name="next" /></button></div>
               </div>
             ))}
           </div>
@@ -391,8 +391,8 @@ export default function Studio() {
               {company && (
                 <div className="nav-company">
                   <span className="scope-name" title={company.name}>{company.name}</span>
-                  <button className="link" onClick={() => setDialog({ kind: "standards", company })}>公司规范</button>
-                  <button className="link" onClick={() => setDialog({ kind: "project", company })}>＋项目</button>
+                  <button className="link" onClick={() => setDialog({ kind: "standards", company })} title="公司规范" aria-label="公司规范"><StateIcon name="shield" /></button>
+                  <button className="link" onClick={() => setDialog({ kind: "project", company })} title="新项目" aria-label="新项目"><StateIcon name="plus" /></button>
                 </div>
               )}
             </div>
@@ -481,8 +481,8 @@ export default function Studio() {
                 <img src="/logo.png" alt="" />
                 <h2>{!company ? "先创建一家公司" : ownProjects.length === 0 ? `${company.name} 还没有项目` : "选一个项目"}</h2>
                 <div className="hint">项目内容放在它自己仓库的 Markdown 里。</div>
-                {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
-                  : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
+                {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })} title="新公司" aria-label="新公司"><StateIcon name="plus" /></button>
+                  : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })} title="新项目" aria-label="新项目"><StateIcon name="plus" /></button>}
               </div>
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
@@ -526,7 +526,7 @@ export default function Studio() {
                 {mode === "vibe" ? <span className="hint">小改动直接说</span>
                   : composing || !detail ? <span className="hint">新需求</span>
                   : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button></>}
-                {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)}>返回 {detail.view.summary.id}</button>}
+                {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)} title={`返回 ${detail.view.summary.id}`} aria-label={`返回 ${detail.view.summary.id}`}><StateIcon name="prev" /></button>}
               </div>
               </>}
             </div>
@@ -725,7 +725,7 @@ function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
           <Field label="放在哪个文件夹下">
             <div className="row">
               <input value={parent} onChange={(e) => setParent(e.target.value)} placeholder="/Users/…/workspace" />
-              <button type="button" className="btn" onClick={async () => { const dir = await open({ directory: true }); if (typeof dir === "string") setParent(dir); }}>选择</button>
+              <button type="button" className="btn" onClick={async () => { const dir = await open({ directory: true }); if (typeof dir === "string") setParent(dir); }} title="选择" aria-label="选择"><StateIcon name="folder" /></button>
             </div>
           </Field>
           <Field label="项目文件夹名" hint="新建一个空文件夹；已有代码的项目暂时不支持导入。"><input value={folder} onChange={(e) => setFolder(e.target.value)} /></Field>

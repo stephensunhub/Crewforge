@@ -1,6 +1,6 @@
 // 目录：左边的文件树和中间的文件内容。只读。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Md } from "../common";
+import { Md, StateIcon } from "../common";
 import { ViewToggle } from "./Docs";
 import { highlight } from "./highlight";
 import type { FileContent, Found, Listing } from "./types";
@@ -136,7 +136,7 @@ export function FileView({ path, content, where, line, onReveal }: { path: strin
         <div className="center-title"><b>{path.split("/").pop()}</b><span className="hint">{where} · {path}</span></div>
         <div className="studio-actions">
           {markdown && <ViewToggle mode={mode === "text" ? "text" : "map"} labels={["排版", "源码"]} onChange={(m) => setMode(m === "text" ? "text" : "source")} />}
-          <button className="btn" onClick={onReveal}>在访达中显示</button>
+          <button className="btn" onClick={onReveal} title="在访达中显示" aria-label="在访达中显示"><StateIcon name="folder" /></button>
         </div>
       </div>
       <div className="center-body wide-body">

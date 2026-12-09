@@ -56,7 +56,7 @@ export function SessionPage({ session, onJump }: { session: AgentSession | undef
     <>
       <div className="center-head">
         <div className="center-title"><b>{session.role_name} · {sessionTitle(session)}</b><span className="hint">{session.active ? "正在执行" : `最近活动 ${ago(session.last_at)}`}</span></div>
-        {jump && <div className="studio-actions"><button className="btn primary" onClick={() => onJump(session)}>{jump}</button></div>}
+        {jump && <div className="studio-actions"><button className="btn primary" onClick={() => onJump(session)} title={jump} aria-label={jump}><StateIcon name="next" /></button></div>}
       </div>
       <div className="center-body">
         <table className="md-table">

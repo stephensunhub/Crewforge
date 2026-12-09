@@ -99,10 +99,10 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
         {resumable.map((r) => (
           <button key={r.role} className="link" title={`在终端里继续${r.name}的会话：${r.command}`}
             onClick={() => void start({ projectId, workspace: r.workspace, label: `${r.name}的会话` }, r.command, true)}>
-            接管{r.name}
+            <StateIcon name="terminal" />{r.name}
           </button>
         ))}
-        {(moved || exited || at?.takeover) && <button className="link" onClick={() => void start({ projectId, workspace, label })}>{at?.takeover && !exited ? "结束接管" : "在当前工作区重开"}</button>}
+        {(moved || exited || at?.takeover) && <button className="link" onClick={() => void start({ projectId, workspace, label })} title={at?.takeover && !exited ? "结束接管" : "在当前工作区重开"} aria-label={at?.takeover && !exited ? "结束接管" : "在当前工作区重开"}><StateIcon name={at?.takeover && !exited ? "x" : "refresh"} /></button>}
         <button className="link" onClick={onHide} title="收起" aria-label="收起"><StateIcon name="collapse" /></button>
       </div>
       <div className="terminal-body" ref={host} />
