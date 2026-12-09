@@ -122,7 +122,24 @@ pub struct ApprovalRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
     Allow,
+    /// 允许，并用这份输入替换原来的（AskUserQuestion 把人选的答案放在里面带回去）
+    AllowWith(Value),
     Deny(String),
+}
+
+impl Decision {
+    pub fn is_allow(&self) -> bool {
+        !matches!(self, Decision::Deny(_))
+    }
+}
+
+/// 回给 CLI 的权限应答。
+fn permission_body(req: &ApprovalRequest, decision: &Decision) -> Value {
+    match decision {
+        Decision::Allow => json!({"behavior": "allow", "updatedInput": req.input}),
+        Decision::AllowWith(input) => json!({"behavior": "allow", "updatedInput": input}),
+        Decision::Deny(msg) => json!({"behavior": "deny", "message": msg}),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -348,10 +365,7 @@ impl ClaudeProcess {
     }
 
     pub async fn respond(&mut self, req: &ApprovalRequest, decision: &Decision) -> Result<()> {
-        let body = match decision {
-            Decision::Allow => json!({"behavior": "allow", "updatedInput": req.input}),
-            Decision::Deny(msg) => json!({"behavior": "deny", "message": msg}),
-        };
+        let body = permission_body(req, decision);
         self.write_json(&json!({
             "type": "control_response",
             "response": {"subtype": "success", "request_id": req.request_id, "response": body}
@@ -518,5 +532,15 @@ mod tests {
         for d in ["proxy.golang.org", "sum.golang.org", "extra.example.com", "crates.io", "registry.npmjs.org"] {
             assert!(domains.contains(&d), "沙箱白名单缺少 {d}");
         }
+    }
+
+    #[test]
+    fn answers_travel_back_in_the_updated_input() {
+        let req = ApprovalRequest { request_id: "r".into(), tool_name: "AskUserQuestion".into(), tool_use_id: "t".into(), input: json!({"questions": []}) };
+        assert_eq!(permission_body(&req, &Decision::Allow), json!({"behavior": "allow", "updatedInput": {"questions": []}}));
+        let answered = json!({"questions": [], "answers": {"问题": "Rust"}});
+        assert_eq!(permission_body(&req, &Decision::AllowWith(answered.clone())), json!({"behavior": "allow", "updatedInput": answered}));
+        assert_eq!(permission_body(&req, &Decision::Deny("不".into())), json!({"behavior": "deny", "message": "不"}));
+        assert!(Decision::AllowWith(json!({})).is_allow() && Decision::Allow.is_allow() && !Decision::Deny(String::new()).is_allow());
     }
 }

@@ -397,11 +397,13 @@ async fn execute<A: Approver>(
                     };
                     app.append_event("approval", Some(project_id), merge(record, json!({
                         "tool": request.tool_name, "input": request.input, "decided_by": by, "reason": reason,
-                        "decision": if decision == Decision::Allow { "allow" } else { "deny" },
+                        "decision": if decision.is_allow() { "allow" } else { "deny" },
                     })))?;
                     // 策略自动放行的不记，免得淹没其他内容
-                    if by == "human" || decision != Decision::Allow {
-                        log.add("approval", json!({"tool": request.tool_name, "input": request.input, "allowed": decision == Decision::Allow, "by": by}))?;
+                    if by == "human" || !decision.is_allow() {
+                        // 回答了问题时记下带答案的输入
+                        let input = if let Decision::AllowWith(updated) = &decision { updated } else { &request.input };
+                        log.add("approval", json!({"tool": request.tool_name, "input": input, "allowed": decision.is_allow(), "by": by}))?;
                     }
                     process.respond(request, &decision).await?;
                 }

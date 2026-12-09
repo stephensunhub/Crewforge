@@ -104,7 +104,10 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
           case "text": return <div key={i} className="say"><Md text={text(e.data.text)} compact /></div>;
           case "thinking": return <details key={i} className="thinking"><summary>思考</summary><div>{text(e.data.text)}</div></details>;
           case "tool": return <Tool key={i} entry={e} result={results.get(text(e.data.id))} running={running} />;
-          case "approval": return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{e.data.by === "human" ? "你" : "系统规则"}{e.data.allowed ? "允许了" : "拒绝了"} {text(e.data.tool)}：{summary(text(e.data.tool), (e.data.input ?? {}) as Record<string, unknown>)}</div>;
+          case "approval": if (e.data.tool === "AskUserQuestion") {
+            const answers = ((e.data.input ?? {}) as { answers?: Record<string, string> }).answers;
+            return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{answers ? <>你回答了：{Object.entries(answers).map(([q, a]) => <div key={q}>{q} → <b>{a}</b></div>)}</> : "你跳过了这个问题"}</div>;
+          } else return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{e.data.by === "human" ? "你" : "系统规则"}{e.data.allowed ? "允许了" : "拒绝了"} {text(e.data.tool)}：{summary(text(e.data.tool), (e.data.input ?? {}) as Record<string, unknown>)}</div>;
           case "note": return <div key={i} className="note ok" style={{ whiteSpace: "pre-wrap" }}>{text(e.data.text)}</div>;
           case "run_end": return <Footer key={i} data={e.data} />;
           default: return null;

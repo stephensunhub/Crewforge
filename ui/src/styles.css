@@ -177,6 +177,17 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .tree-search { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; align-items: center; padding: 2px 4px 6px; background: var(--panel); }
 .tree-search input { padding: 3px 8px; font-size: 12px; }
 .arch-status { flex: none; padding: 4px 16px 0; font-size: 12px; }
+.chat > .questions { order: 1; flex: none; padding: 0 12px 8px; display: grid; gap: 8px; }
+.chat > .composer { order: 2; }
+.ask { border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line)); background: var(--bg); border-radius: var(--radius-lg); padding: 10px 12px; display: grid; gap: 10px; max-height: 55vh; overflow: auto; }
+.ask-head { display: flex; align-items: center; gap: 8px; }
+.ask-head b { color: var(--accent); }
+.ask-q { display: grid; gap: 6px; }
+.ask-options { display: grid; gap: 4px; }
+.ask-option { display: grid; gap: 1px; text-align: left; padding: 6px 10px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius); }
+.ask-option:hover { border-color: var(--accent); }
+.ask-option.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.ask .btns { display: flex; gap: 8px; }
 .check-problems { margin: 10px 0; padding-left: 20px; display: grid; gap: 4px; color: var(--bad); }
 .tree-hits { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .hit-file { padding: 6px 8px 2px; font-size: 11px; font-weight: 600; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

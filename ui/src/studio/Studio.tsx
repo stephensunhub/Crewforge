@@ -10,6 +10,7 @@ import { api } from "./api";
 import { DocsPage } from "./Docs";
 import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
+import { QuestionCard } from "./Question";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
@@ -269,10 +270,20 @@ export default function Studio() {
   const archChat = tab === "总体设计";
   const scaffold = requirements.find((r) => r.level === "架构");
   const createScaffold = () => act(async () => { const made = await api.createScaffold(project!.id); setTab("需求"); openRequirement(made.id); });
-  const approvals = overview.approvals.length > 0 && (
+  const plain = overview.approvals.filter((a) => a.tool !== "AskUserQuestion");
+  const asks = overview.approvals.filter((a) => a.tool === "AskUserQuestion");
+  const approvals = plain.length > 0 && (
     <div className="approvals">
-      {overview.approvals.map((a) => (
+      {plain.map((a) => (
         <ApprovalCard key={a.id} approval={a} project={nameOf(a.project_id)} onDecide={(allow) => act(() => api.respondApproval(a.id, allow))} />
+      ))}
+    </div>
+  );
+  /** 模型的提问：选项按钮卡片，放在对话输入框上方（样式里用 order 排在输入框前） */
+  const questions = asks.length > 0 && (
+    <div className="questions">
+      {asks.map((a) => (
+        <QuestionCard key={a.id} approval={a} project={nameOf(a.project_id)} onAnswer={(answers) => act(() => api.respondApproval(a.id, true, answers))} onSkip={() => act(() => api.respondApproval(a.id, false))} />
       ))}
     </div>
   );
@@ -440,6 +451,7 @@ export default function Studio() {
         )}
         <main className="center">
           {!chatShown && approvals}
+          {!chatShown && questions}
           {page === "models" ? <ModelsView onError={setError} />
             : page === "usage" ? <UsageView onError={setError} />
             : page === "settings" ? <SettingsView onError={setError} />
@@ -544,6 +556,7 @@ export default function Studio() {
                   onDeclineSplit={() => act(() => api.declineSplit(project.id, detail.view.summary.id))}
                 />
               ) : <div className="stream hint">加载中…</div>}
+          {questions}
           </aside>
         )}
       </div>

@@ -36,12 +36,36 @@ pub struct Approval {
     reason: String,
 }
 
+/// 人对一条审批的回应：允许、拒绝，或回答了提问（工具 AskUserQuestion）。
+enum Reply {
+    Allow,
+    Deny,
+    Answers(serde_json::Value),
+}
+
+/// 把回应变成给模型的决定。回答提问时把答案放进工具输入的 `answers`（问题文字 → 所选标签，多选用“, ”连起来）。
+fn decide(tool: &str, input: &serde_json::Value, reply: Option<Reply>) -> Decision {
+    match reply {
+        Some(Reply::Allow) => Decision::Allow,
+        Some(Reply::Answers(answers)) if tool == "AskUserQuestion" => {
+            let mut updated = input.clone();
+            if let Some(object) = updated.as_object_mut() {
+                object.insert("answers".into(), answers);
+            }
+            Decision::AllowWith(updated)
+        }
+        Some(Reply::Answers(_)) => Decision::Allow,
+        // 拒绝，或发送端被丢掉（应用在退出）
+        Some(Reply::Deny) | None => Decision::Deny(if tool == "AskUserQuestion" { "提出人跳过了这个问题，请按你的判断继续，或在回复里直接写出问题".into() } else { "人类拒绝了该操作".into() }),
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     /// 正在执行的（项目, 需求）
     running: HashSet<(String, String)>,
     activity: HashMap<(String, String), Vec<String>>,
-    approvals: HashMap<String, (Approval, oneshot::Sender<bool>)>,
+    approvals: HashMap<String, (Approval, oneshot::Sender<Reply>)>,
     /// 正在自动推进的项目
     auto: HashSet<String>,
 }
@@ -115,7 +139,7 @@ impl Observer for Host {
 
 impl Approver for Host {
     async fn ask(&self, role: Role, request: &ApprovalRequest, reason: &str) -> Decision {
-        let (sender, receiver) = oneshot::channel();
+        let (sender, receiver) = oneshot::channel::<Reply>();
         let approval = Approval {
             id: uuid::Uuid::new_v4().to_string(),
             project_id: self.project_id.clone(),
@@ -134,13 +158,10 @@ impl Approver for Host {
         // 自动推进时人多半没在看，不提醒的话会一直停在这里
         if unattended {
             let name = data().ok().and_then(|app| project(&app, &self.project_id).ok()).map(|p| p.name).unwrap_or_default();
-            system_notification(&name, &format!("{}有一条命令等你批准", role.name())).await;
+            let what = if request.tool_name == "AskUserQuestion" { "有一个问题等你回答" } else { "有一条命令等你批准" };
+            system_notification(&name, &format!("{}{what}", role.name())).await;
         }
-        // 发送端被丢掉（应用在退出）按拒绝处理
-        match receiver.await {
-            Ok(true) => Decision::Allow,
-            _ => Decision::Deny("人类拒绝了该操作".into()),
-        }
+        decide(&request.tool_name, &request.input, receiver.await.ok())
     }
 }
 
@@ -542,11 +563,16 @@ pub async fn studio_revise(
 }
 
 #[tauri::command]
-pub async fn studio_respond_approval(handle: AppHandle, studio: State<'_, Studio>, id: String, allow: bool) -> Result<()> {
+pub async fn studio_respond_approval(handle: AppHandle, studio: State<'_, Studio>, id: String, allow: bool, answers: Option<serde_json::Value>) -> Result<()> {
     let entry = studio.0.lock().unwrap().approvals.remove(&id);
     let (_, sender) = entry.ok_or("这个审批已经处理过或失效了")?;
+    let reply = match (allow, answers) {
+        (true, Some(answers)) => Reply::Answers(answers),
+        (true, None) => Reply::Allow,
+        (false, _) => Reply::Deny,
+    };
     // 接收端不在了说明那次执行已经结束
-    let _ = sender.send(allow);
+    let _ = sender.send(reply);
     let _ = handle.emit("studio://changed", ());
     Ok(())
 }
@@ -1077,4 +1103,25 @@ pub async fn studio_term_close(terminals: State<'_, Terminals>, id: String) -> R
 pub async fn studio_resumable(project_id: String, thread: String) -> Result<Vec<crewforge_studio::session::ResumeTarget>> {
     let app = data()?;
     crewforge_studio::session::resumable(&app, &project(&app, &project_id)?, &thread).map_err(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn answers_go_back_to_the_model_inside_the_tool_input() {
+        let input = json!({"questions": [{"question": "语言？", "options": []}]});
+        let answers = json!({"语言？": "Rust"});
+        assert_eq!(
+            decide("AskUserQuestion", &input, Some(Reply::Answers(answers.clone()))),
+            Decision::AllowWith(json!({"questions": [{"question": "语言？", "options": []}], "answers": answers}))
+        );
+        // 普通工具带了答案也只是允许；拒绝和发送端丢掉都是拒绝，提问被跳过时告诉模型怎么办
+        assert_eq!(decide("Bash", &input, Some(Reply::Answers(json!({})))), Decision::Allow);
+        assert_eq!(decide("Bash", &input, Some(Reply::Allow)), Decision::Allow);
+        assert!(matches!(decide("Bash", &input, Some(Reply::Deny)), Decision::Deny(m) if m.contains("拒绝")));
+        assert!(matches!(decide("AskUserQuestion", &input, None), Decision::Deny(m) if m.contains("跳过")));
+    }
 }
