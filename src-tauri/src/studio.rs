@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::prepare::{self, Preparation};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::{auto, docs, implement, session::PREPARE, vibe};
+use crewforge_studio::{auto, docs, files, implement, session::PREPARE, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use serde::Serialize;
@@ -870,5 +870,27 @@ pub async fn studio_set_auto(handle: AppHandle, studio: State<'_, Studio>, proje
     auto::set_config(app.root(), &project_id, auto::Config { enabled, max_calls }).map_err(text)?;
     push_on(handle.clone(), studio.inner().clone(), target);
     let _ = handle.emit("studio://changed", ());
+    Ok(())
+}
+
+// ---- 目录 ----
+
+#[tauri::command]
+pub async fn studio_files(project_id: String, workspace: String) -> Result<files::Listing> {
+    let app = data()?;
+    files::list(app.root(), &project(&app, &project_id)?, &workspace).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_file(project_id: String, workspace: String, path: String) -> Result<files::Content> {
+    let app = data()?;
+    files::read(app.root(), &project(&app, &project_id)?, &workspace, &path).map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_reveal(project_id: String, workspace: String, path: String) -> Result<()> {
+    let app = data()?;
+    let full = files::resolve(app.root(), &project(&app, &project_id)?, &workspace, &path).map_err(text)?;
+    tokio::process::Command::new("open").arg("-R").arg(full).status().await.map_err(|e| format!("无法打开访达：{e}"))?;
     Ok(())
 }

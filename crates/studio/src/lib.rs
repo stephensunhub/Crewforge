@@ -3,6 +3,7 @@
 
 pub mod auto;
 pub mod docs;
+pub mod files;
 pub mod flow;
 pub mod implement;
 pub mod maps;

@@ -38,6 +38,8 @@ export interface ChatDetail { view: ChatView; running: boolean; activity: string
 export interface MapNode { label: string; detail: string; note: string; children: MapNode[] }
 export interface DocFile { path: string; group: string; content: string; map: MapNode }
 export interface Docs { project: MapNode; files: DocFile[] }
+export interface Listing { root: string; files: string[]; changed: string[] }
+export interface FileContent { text: string; note: string }
 export interface Model { provider: string; model_id: string; label: string; note: string; enabled: boolean; builtin: boolean }
 export interface Engine { provider: string; label: string; enabled: boolean; installed: boolean; version: string; program: string }
 export interface RoleSetting { key: string; name: string; engine: string; model: string }

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
+import type { FileContent, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Detail, Domain, ModelsPage, Overview, PreparationDetail, Project, Settings, SettingsPage, Summary } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -26,6 +26,9 @@ export const api = {
   confirm: (projectId: string) => invoke<void>("studio_confirm", { projectId }),
   auto: (projectId: string) => invoke<AutoDetail>("studio_auto", { projectId }),
   setAuto: (projectId: string, enabled: boolean, maxCalls: number) => invoke<void>("studio_set_auto", { projectId, enabled, maxCalls }),
+  files: (projectId: string, workspace: string) => invoke<Listing>("studio_files", { projectId, workspace }),
+  file: (projectId: string, workspace: string, path: string) => invoke<FileContent>("studio_file", { projectId, workspace, path }),
+  reveal: (projectId: string, workspace: string, path: string) => invoke<void>("studio_reveal", { projectId, workspace, path }),
   docs: (projectId: string) => invoke<Docs>("studio_docs", { projectId }),
   chat: (projectId: string) => invoke<ChatDetail>("studio_chat", { projectId }),
   chatSend: (projectId: string, message: string) => invoke<void>("studio_chat_send", { projectId, message }),

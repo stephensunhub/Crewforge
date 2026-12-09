@@ -1,5 +1,5 @@
-// 中间栏：需求（按阶段分页签，操作固定在底部）和对话（消息流加输入框）。
-import { useState, type ReactNode } from "react";
+// 中间看需求的内容；右边是对话窗口：Spec（围绕一个需求）和 Vibe（小改动）。
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import type { ChatDetail, Detail, Doc, MapNode } from "./types";
@@ -14,25 +14,24 @@ export function Diff({ text }: { text: string }) {
   return <pre className="diff">{text.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>;
 }
 
-export function RequirementView({ detail, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock }: {
-  detail: Detail;
-  onAdvance: () => void;
-  onApprove: () => void;
-  onRevise: (role: string, comment: string) => Promise<void> | void;
-  onImplement: () => void;
-  onAccept: () => void;
-  onUnblock: (role: string, comment: string) => Promise<void> | void;
-}) {
-  const { view, maps, running, activity } = detail;
-  const status = view.summary.status;
+function Progress({ status }: { status: string }) {
   const step = STEPS.indexOf(status === "待审" ? "实施中" : status);
-  const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
+  return (
+    <ol className="progress" aria-label="进度">
+      {STEPS.map((s, i) => (
+        <li key={s} className={i < step || status === "完成" ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
+          <i aria-hidden="true" />{STEP_LABEL[status === "待审" && s === "实施中" ? "待审" : s]}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+export function RequirementView({ detail }: { detail: Detail }) {
+  const { view, maps } = detail;
+  const status = view.summary.status;
   const [tab, setTab] = useState<Tab>("需求");
   const [mode, setMode] = useState<"text" | "map">("text");
-  const [role, setRole] = useState("架构师");
-  const [handler, setHandler] = useState("开发");
-  const [comment, setComment] = useState("");
-  const beforeApproval = step >= 0 && step <= STEPS.indexOf("待批准");
 
   const lists: Partial<Record<Tab, [Doc[], string]>> = {
     需求: [[view.requirement], ""],
@@ -72,55 +71,151 @@ export function RequirementView({ detail, onAdvance, onApprove, onRevise, onImpl
     </> : <div className="hint">只有需要你看过才能合并时，这里才有内容。</div>;
   }
 
-  const primary = (label: string, run: () => void) => <button className="btn primary" onClick={run}>{label}</button>;
-  const action: [string, ReactNode] = running ? [`执行中…${activity.length > 0 ? ` ${activity[activity.length - 1].slice(0, 60)}` : ""}`, null]
-    : status === "待批准" ? ["批准后设计和用例合进主分支，然后拆任务。先看一下“复核意见”。", primary("批准设计和用例", onApprove)]
-    : status === "待实施" ? ["按依赖顺序逐个任务：写测试 → 实现 → 检查通过后合并。会消耗模型额度。", primary("开始实施", onImplement)]
-    : status === "待审" ? ["检查配置有变化或需求是高风险，看过“改动”页再合并。", primary("看过了，合并并继续", onAccept)]
-    : status === "实施中" ? (blocked ? [`任务 ${blocked.id} 阻塞了，写下你的决定。`, null] : ["从当前任务接着做。", primary("继续实施", onImplement)])
-    : status === "完成" ? ["全部任务已实现并合进主分支。", null]
-    : ["从当前这一步接着执行。", primary("继续", onAdvance)];
-  const writing = !running && (blocked !== undefined || beforeApproval);
-
   return (
     <>
       <div className="center-head">
         <div className="center-title"><b>{view.summary.id} {view.summary.name}</b><span className="hint">{view.summary.level} · 分支 {view.branch}</span></div>
         {list && <ViewToggle mode={mode} onChange={setMode} />}
       </div>
+      <Progress status={status} />
       <div className="tabbar">
         {TABS.map((t) => <button key={t} className={`tab ${t === tab ? "on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
       </div>
       <div className={`center-body ${list && mode === "map" ? "fill" : ""}`}>{body}</div>
-      <div className="dock">
-        {view.error && !running && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
-        {writing && (
-          <textarea value={comment} onChange={(e) => setComment(e.target.value)} placeholder={blocked ? "你的决定和意见" : "写下要改什么：设计找架构师，用例找测试"} />
-        )}
-        <div className="dock-row">
-          {writing && (
-            <label className="hint">给
-              <select value={blocked ? handler : role} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
-                {(blocked ? ["开发", "测试"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
-              </select>
-            </label>
-          )}
-          <span className={running ? "status run" : "hint"}>{action[0]}</span>
-          <span className="dock-buttons">
-            {writing && (
-              <button className={`btn ${blocked ? "primary" : ""}`} disabled={!comment.trim()} onClick={async () => { await (blocked ? onUnblock(handler, comment) : onRevise(role, comment)); setComment(""); }}>
-                {blocked ? "交给它处理" : "让它修改"}
-              </button>
-            )}
-            {action[1]}
-          </span>
-        </div>
-      </div>
     </>
   );
 }
 
-export function ChatView({ detail, onSend, onAccept, onClose, onConvert }: {
+/** 消息区：有新内容时停在最下面。 */
+function Stream({ children, version }: { children: ReactNode; version: string }) {
+  const end = useRef<HTMLDivElement>(null);
+  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [version]);
+  return <div className="stream">{children}<div ref={end} /></div>;
+}
+
+function Bubble({ from, children }: { from: string; children: ReactNode }) {
+  return (
+    <div className={`studio-message ${from === "你" ? "me" : ""}`}>
+      <div className="hint">{from}</div>
+      {children}
+    </div>
+  );
+}
+
+/** 输入框：Cmd+Enter 发送。 */
+function Composer({ value, onChange, placeholder, onSubmit, children }: { value: string; onChange: (v: string) => void; placeholder: string; onSubmit: () => void; children: ReactNode }) {
+  return (
+    <div className="composer">
+      <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder}
+        onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(); } }} />
+      <div className="composer-row">{children}</div>
+    </div>
+  );
+}
+
+/** 需求名放进文件名，去掉不能用的字符。 */
+const nameFrom = (goal: string) => goal.split("\n")[0].replace(/[\\/:*?"<>|#\s]+/g, "").slice(0, 16);
+
+export function NewRequirement({ onCreate }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void }) {
+  const [goal, setGoal] = useState("");
+  const [name, setName] = useState("");
+  const [level, setLevel] = useState("M");
+  const [busy, setBusy] = useState(false);
+  const finalName = name.trim() || nameFrom(goal);
+  const submit = async () => {
+    if (!goal.trim() || !finalName || busy) return;
+    setBusy(true);
+    await onCreate(finalName, level, goal);
+    setBusy(false);
+  };
+  return (
+    <>
+      <Stream version="new">
+        <div className="chat-intro">
+          <b>新需求</b>
+          <div className="hint">说一句要做什么。架构师写设计、开发复核、测试写用例，然后停下等你批准。会消耗模型额度。</div>
+          <div className="hint">小改动用上面的 Vibe，不用建需求。</div>
+        </div>
+      </Stream>
+      <Composer value={goal} onChange={setGoal} placeholder="例如：支付后 7 天内可以全额退款" onSubmit={submit}>
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder={nameFrom(goal) || "名称（可不填）"} aria-label="需求名称" />
+        <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="级别"><option>M</option><option>L</option><option>高风险</option></select>
+        <button className="btn primary" disabled={!goal.trim() || busy} onClick={submit}>开始</button>
+      </Composer>
+    </>
+  );
+}
+
+const section = (content: string, title: string) => content.split(/^## /m).find((s) => s.startsWith(title))?.slice(title.length).trim() ?? "";
+
+export function SpecChat({ detail, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock }: {
+  detail: Detail;
+  onAdvance: () => void;
+  onApprove: () => void;
+  onRevise: (role: string, comment: string) => Promise<void> | void;
+  onImplement: () => void;
+  onAccept: () => void;
+  onUnblock: (role: string, comment: string) => Promise<void> | void;
+}) {
+  const { view, running, activity } = detail;
+  const status = view.summary.status;
+  const step = STEPS.indexOf(status === "待审" ? "实施中" : status);
+  const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
+  const [role, setRole] = useState("架构师");
+  const [handler, setHandler] = useState("开发");
+  const [comment, setComment] = useState("");
+  const writing = !running && (blocked !== undefined || (step >= 0 && step <= STEPS.indexOf("待批准")));
+  const goal = section(view.requirement.content, "目标");
+
+  const act = (label: string, run: () => void) => <button className="btn primary" onClick={run}>{label}</button>;
+  const [say, button]: [string, ReactNode] = status === "待批准" ? ["设计和用例好了。批准后合进主分支，然后拆任务。", act("批准设计和用例", onApprove)]
+    : status === "待实施" ? ["任务清单就绪。按依赖顺序逐个做：写测试 → 实现 → 检查通过后合并。", act("开始实施", onImplement)]
+    : status === "待审" ? ["改了检查配置，或需求是高风险。看过中间的“改动”页再合并。", act("看过了，合并并继续", onAccept)]
+    : status === "实施中" ? (blocked ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null] : ["从当前任务接着做。", act("继续实施", onImplement)])
+    : status === "完成" ? ["全部任务已实现并合进主分支。", null]
+    : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
+
+  const send = async () => {
+    if (!comment.trim() || !writing) return;
+    await (blocked ? onUnblock(handler, comment) : onRevise(role, comment));
+    setComment("");
+  };
+
+  return (
+    <>
+      <Stream version={`${status}/${running}/${activity.length}/${view.error}`}>
+        {goal && <Bubble from="你"><Md text={goal} compact /></Bubble>}
+        {view.review && (
+          <details className="chat-fold">
+            <summary>开发的复核意见</summary>
+            <Md text={view.review} compact />
+          </details>
+        )}
+        {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
+        {activity.map((line, i) => <div key={i} className="activity-line" title={line}>{line}</div>)}
+        {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
+        {running ? <span className="status run">执行中…</span> : (
+          <div className="chat-card">
+            <div>{say}</div>
+            {button && <div className="studio-actions">{button}</div>}
+          </div>
+        )}
+      </Stream>
+      <Composer value={comment} onChange={setComment} onSubmit={send}
+        placeholder={blocked ? "写下你的决定和意见" : writing ? "写下要改什么：设计找架构师，用例找测试" : running ? "执行中，结束后可以继续说" : "批准之后这里不能再改设计和用例"}>
+        <label className="hint">给
+          <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
+            {(blocked ? ["开发", "测试"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
+          </select>
+        </label>
+        <span className="spacer" />
+        <button className="btn" disabled={!writing || !comment.trim()} onClick={send}>{blocked ? "交给它处理" : "让它修改"}</button>
+      </Composer>
+    </>
+  );
+}
+
+export function VibeChat({ detail, onSend, onAccept, onClose, onConvert }: {
   detail: ChatDetail;
   onSend: (message: string) => Promise<void> | void;
   onAccept: () => void;
@@ -131,53 +226,50 @@ export function ChatView({ detail, onSend, onAccept, onClose, onConvert }: {
   const [message, setMessage] = useState("");
   const [name, setName] = useState("");
   const escalated = view.status === "需升级";
-  const head = (
-    <div className="center-head">
-      <div className="center-title"><b>对话</b><span className="hint">小改动直接说，检查通过就合进主分支</span></div>
-      {view.id && !running && <button className="btn" onClick={onClose}>{view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}</button>}
-    </div>
-  );
 
   if (!view.ready) {
-    return <>{head}<div className="center-body"><div className="hint">这个项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好。</div></div></>;
+    return <Stream version="no-gate"><div className="chat-intro hint">这个项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好。</div></Stream>;
   }
+  const send = async () => {
+    if (running || !message.trim()) return;
+    await onSend(message);
+    setMessage("");
+  };
   return (
     <>
-      {head}
-      <div className="center-body chat">
-        <div className="hint">
-          一个开发会话直接改代码、测试和文档；改了用例或检查配置时停下给你看。会消耗模型额度。
+      <Stream version={`${view.messages.length}/${running}/${activity.length}/${view.status}`}>
+        <div className="chat-intro hint">
+          一个开发会话直接改代码、测试和文档，检查通过就合进主分支；改了用例或检查配置时停下给你看。会消耗模型额度。
           {view.protected.length === 0 ? " 还没有登记高风险路径（quality-gates.json 的 protected），现在不会按路径拦截。" : ` 高风险路径：${view.protected.join("、")}。`}
         </div>
-        {view.messages.map((m, i) => (
-          <div key={i} className={`studio-message ${m.from === "人" ? "me" : ""}`}>
-            <div className="hint">{m.from === "人" ? "你" : m.from}</div>
-            <Md text={m.text} compact />
-          </div>
-        ))}
+        {view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}><Md text={m.text} compact /></Bubble>)}
+        {running && activity.slice(-8).map((line, i) => <div key={i} className="activity-line" title={line}>{line}</div>)}
+        {running && <span className="status run">执行中…</span>}
         {!running && view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
-        {!running && view.diff && <Diff text={view.diff} />}
-      </div>
-      <div className="dock">
-        {running && <span className="status run">执行中…{activity.length > 0 && ` ${activity[activity.length - 1].slice(0, 80)}`}</span>}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && view.status === "待审" && (
-          <div className="dock-row"><span className="note warn">{view.reason}</span><span className="dock-buttons"><button className="btn primary" onClick={onAccept}>看过了，合并</button></span></div>
-        )}
-        {escalated ? (!running && <>
-          <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>不能直接合并。{view.reason}</div>
-          <div className="row">
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="需求名称" aria-label="需求名称" />
-            <button className="btn primary" disabled={!name.trim()} onClick={() => onConvert(name)}>转成需求</button>
-          </div>
-          <div className="hint">转成需求后会开始执行设计、复核、用例，然后等你批准；这里改过的代码不带过去。</div>
-        </>) : (
-          <div className="row">
-            <textarea value={message} onChange={(e) => setMessage(e.target.value)} placeholder="说说要改什么" />
-            <button className="btn primary" disabled={running || !message.trim()} onClick={async () => { await onSend(message); setMessage(""); }}>发给开发</button>
+          <div className="chat-card">
+            <div>{view.reason}</div>
+            <div className="studio-actions"><button className="btn primary" onClick={onAccept}>看过了，合并</button></div>
           </div>
         )}
-      </div>
+        {!running && escalated && (
+          <div className="chat-card">
+            <div style={{ whiteSpace: "pre-wrap" }}>不能直接合并。{view.reason}</div>
+            <div className="row">
+              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="需求名称" aria-label="需求名称" />
+              <button className="btn primary" disabled={!name.trim()} onClick={() => onConvert(name)}>转成需求</button>
+            </div>
+            <div className="hint">转成需求后走设计、用例、批准；这里改过的代码不带过去。</div>
+          </div>
+        )}
+        {!running && view.diff && <Diff text={view.diff} />}
+      </Stream>
+      <Composer value={message} onChange={setMessage} onSubmit={send} placeholder={escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
+        {view.id && <button className="link" disabled={running} onClick={onClose}>{view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}</button>}
+        <span className="spacer" />
+        <button className="btn primary" disabled={running || escalated || !message.trim()} onClick={send}>发给开发</button>
+      </Composer>
     </>
   );
 }

@@ -1,4 +1,4 @@
-// 三栏：左边找东西（项目 → 需求、对话、文档），中间干活，右边看状态。模型、用量、设置在左栏底部。
+// 左边用图标标签切换需求、文档、目录；中间看内容；右边是 Spec / Vibe 对话窗口。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Field, Md, Modal, formatApprovalInput } from "../common";
@@ -8,27 +8,24 @@ import { useNavHistory } from "../useNav";
 import { UsageView } from "../UsageView";
 import { api } from "./api";
 import { DocsPage } from "./Docs";
-import { ChatView, RequirementView, STEPS, STEP_LABEL } from "./Work";
-import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Overview, PreparationDetail, Project, Summary } from "./types";
+import { FileTree, FileView } from "./Files";
+import { NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat } from "./Work";
+import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, FileContent, Listing, Overview, PreparationDetail, Summary } from "./types";
 
-/** 选中的是对话。和后端的键一致。 */
+/** 对话在后端的键。 */
 const CHAT = "vibe";
-/** 选中的是文档：后面跟路径，空表示整个项目的导图。 */
+/** 中间看什么："req" 是当前需求；"doc:路径"（空路径是项目导图）；"file:路径"。 */
 const DOC = "doc:";
-const isRequirement = (selected: string) => selected !== "" && selected !== CHAT && !selected.startsWith(DOC);
+const FILE = "file:";
 
+type Tab = "需求" | "文档" | "目录";
+type Mode = "spec" | "vibe";
 type Dialog =
   | { kind: "company" }
   | { kind: "project"; company: Company }
-  | { kind: "standards"; company: Company }
-  | { kind: "requirement"; project: Project };
-
+  | { kind: "standards"; company: Company };
 type Page = "" | "models" | "usage" | "settings";
-const PAGES: { page: Exclude<Page, "">; label: string; title: string }[] = [
-  { page: "models", label: "模型", title: "三个角色的引擎和模型" },
-  { page: "usage", label: "用量", title: "调用次数、耗时和费用估算" },
-  { page: "settings", label: "设置", title: "并发、暂停线、沙箱域名" },
-];
+
 /** 线性图标，跟随文字颜色。 */
 const ICONS = {
   back: "M10 3 5 8l5 5",
@@ -37,21 +34,42 @@ const ICONS = {
   right: "M2.5 3h11v10h-11zM10 3v10",
   bell: "M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.5 14a1.6 1.6 0 0 0 3 0",
   plus: "M8 3.5v9M3.5 8h9",
+  spec: "M3 4l1.2 1.2L6.5 3M3 10l1.2 1.2L6.5 9M9 4h4.5M9 10h4.5",
+  doc: "M4 2h5l3 3v9H4zM9 2v3h3M6 8.5h4M6 11h4",
+  folder: "M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z",
+  company: "M3 14V3h6v11M9 6.5h4V14M2 14h12M5 5.5h2M5 8h2M5 10.5h2",
+  model: "M8 2l5 3v6l-5 3-5-3V5zM3 5l5 3 5-3M8 8v6",
+  usage: "M3 13V8M8 13V3M13 13v-7",
+  settings: "M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4",
 };
 const Icon = ({ name }: { name: keyof typeof ICONS }) => (
-  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>
 );
+const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "需求", icon: "spec" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }];
+const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string }[] = [
+  { page: "models", icon: "model", label: "模型" },
+  { page: "usage", icon: "usage", label: "用量" },
+  { page: "settings", icon: "settings", label: "设置" },
+];
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 记不住就算了 */ } };
 const remembered = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
 
 export default function Studio() {
   const [overview, setOverview] = useState<Overview>({ companies: [], projects: [], approvals: [], running: [], attention: [], quota: null });
   const [projectId, setProjectId] = useState(() => remembered("studio.project", ""));
-  const [selected, setSelected] = useState("");
+  /** 当前需求；空表示还没选（右边显示“新需求”） */
+  const [requirement, setRequirement] = useState("");
+  const [shown, setShown] = useState("req");
+  const [composing, setComposing] = useState(false);
+  const [tab, setTab] = useState<Tab>(() => remembered("crewforge.tab", "需求") as Tab);
+  const [mode, setMode] = useState<Mode>(() => remembered("crewforge.mode", "spec") as Mode);
+  const [workspace, setWorkspace] = useState("");
   const [requirements, setRequirements] = useState<Summary[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [chat, setChat] = useState<ChatDetail | null>(null);
   const [docs, setDocs] = useState<Docs | null>(null);
+  const [listing, setListing] = useState<Listing | null>(null);
+  const [content, setContent] = useState<FileContent | null>(null);
   const [preparation, setPreparation] = useState<PreparationDetail | null>(null);
   const [autoState, setAutoState] = useState<AutoDetail | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -60,43 +78,48 @@ export default function Studio() {
   const [inbox, setInbox] = useState(false);
   const [leftOpen, setLeftOpen] = useState(() => remembered("crewforge.side", "1") !== "0");
   const [rightOpen, setRightOpen] = useState(() => remembered("crewforge.panel", "1") !== "0");
+
   /** 手上这份文档清单属于哪个项目 */
   const docsOf = useRef("");
-  const selection = useRef({ projectId, selected });
-  selection.current = { projectId, selected };
+  const wanted = { projectId, requirement, shown, tab, mode, workspace };
+  const selection = useRef(wanted);
+  selection.current = wanted;
 
   const fail = useCallback((e: unknown) => setError(String(e)), []);
 
   const reload = useCallback(async () => {
-    const { projectId, selected } = selection.current;
+    const at = selection.current;
+    const stale = () => JSON.stringify(selection.current) !== JSON.stringify(at);
     try {
       const next = await api.overview();
       setOverview(next);
-      if (!next.projects.some((p) => p.id === projectId)) {
+      if (!next.projects.some((p) => p.id === at.projectId)) {
         setRequirements([]); setDetail(null); setDocs(null); setAutoState(null); docsOf.current = "";
         return;
       }
-      const list = await api.requirements(projectId);
-      const prepared = await api.preparation(projectId);
-      const pushing = await api.auto(projectId);
+      const list = await api.requirements(at.projectId);
+      const prepared = await api.preparation(at.projectId);
+      const pushing = await api.auto(at.projectId);
       // 整套文档读起来比其他内容重：执行中又没在看文档时沿用上次的
-      const busy = next.running.some(([p]) => p === projectId);
-      const tree = docsOf.current !== projectId || !busy || selected.startsWith(DOC) ? await api.docs(projectId) : null;
-      const valid = selected === CHAT || selected.startsWith(DOC) || list.some((r) => r.id === selected);
-      const now = valid ? selected : list[list.length - 1]?.id ?? "";
-      const found = isRequirement(now) ? await api.requirement(projectId, now) : null;
-      const talk = now === CHAT ? await api.chat(projectId) : null;
-      // 读取期间换了项目或选择就丢掉这次结果
-      if (selection.current.projectId !== projectId || selection.current.selected !== selected) return;
+      const busy = next.running.some(([p]) => p === at.projectId);
+      const tree = docsOf.current !== at.projectId || !busy || at.shown.startsWith(DOC) ? await api.docs(at.projectId) : null;
+      const now = list.some((r) => r.id === at.requirement) ? at.requirement : list[list.length - 1]?.id ?? "";
+      const found = now ? await api.requirement(at.projectId, now) : null;
+      const talk = at.mode === "vibe" ? await api.chat(at.projectId) : null;
+      // 工作区可能已经不在了（换了项目、需求还没建工作区），退回主目录
+      const files = at.tab === "目录" ? await api.files(at.projectId, at.workspace).catch(() => null) : null;
+      const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
+      if (stale()) return;
       setRequirements(list); setPreparation(prepared); setAutoState(pushing);
-      if (tree) { docsOf.current = projectId; setDocs(tree); }
-      setSelected(now); setDetail(found); setChat(talk);
+      if (tree) { docsOf.current = at.projectId; setDocs(tree); }
+      setRequirement(now); setDetail(found); setChat(talk); setContent(file);
+      if (at.tab === "目录") { if (files) setListing(files); else if (at.workspace) setWorkspace(""); }
     } catch (e) {
       fail(e);
     }
   }, []);
 
-  useEffect(() => { void reload(); }, [projectId, selected, reload]);
+  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, workspace, reload]);
 
   useEffect(() => {
     // 执行时事件很密，合并成最多每 300ms 读一次
@@ -109,18 +132,22 @@ export default function Studio() {
 
   useEffect(() => { remember("crewforge.side", leftOpen ? "1" : "0"); }, [leftOpen]);
   useEffect(() => { remember("crewforge.panel", rightOpen ? "1" : "0"); }, [rightOpen]);
+  useEffect(() => { remember("crewforge.tab", tab); }, [tab]);
+  useEffect(() => { remember("crewforge.mode", mode); }, [mode]);
 
-  const forget = () => { setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = ""; setAutoState(null); setPreparation(null); };
+  const forget = () => {
+    setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
+    setListing(null); setContent(null); setAutoState(null); setPreparation(null); setWorkspace(""); setComposing(false);
+  };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
   const nav = useNavHistory(
-    { page, projectId, selected },
-    (l) => l.page || `${l.projectId}/${l.selected}`,
+    { page, projectId, requirement, shown },
+    (l) => l.page || `${l.projectId}/${l.requirement}/${l.shown}`,
     (l) => {
       setPage(l.page); setInbox(false); setError("");
       if (l.projectId !== selection.current.projectId) forget();
-      setDetail(null); setProjectId(l.projectId); setSelected(l.selected);
-      void reload();
+      setProjectId(l.projectId); setRequirement(l.requirement); setShown(l.shown);
     },
     (l) => !!l.page || overview.projects.some((p) => p.id === l.projectId),
   );
@@ -128,16 +155,24 @@ export default function Studio() {
   const openProject = (id: string) => {
     setPage(""); setError("");
     remember("studio.project", id);
-    forget(); setSelected(""); setProjectId(id);
+    forget(); setRequirement(""); setShown("req"); setProjectId(id);
   };
-  const pick = (next: string) => {
-    setPage(""); setError("");
-    if (next !== selected) { setDetail(null); setChat(null); setSelected(next); }
+  const show = (next: string) => { setPage(""); setError(""); if (next !== shown) { setContent(null); setShown(next); } };
+  const openRequirement = (id: string) => {
+    setComposing(false); setMode("spec"); show("req");
+    if (id !== requirement) { setDetail(null); setRequirement(id); }
   };
+  const openChat = () => { setPage(""); setMode("vibe"); setRightOpen(true); };
   const openItem = (project: string, item: string) => {
     setInbox(false);
     if (project !== projectId) openProject(project);
-    pick(item);
+    if (item === CHAT) openChat(); else { openRequirement(item); setRightOpen(true); }
+  };
+  const newRequirement = () => { setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
+  const pickTab = (next: Tab) => {
+    setPage("");
+    if (next === tab) setLeftOpen((v) => !v);
+    else { setTab(next); setLeftOpen(true); }
   };
 
   const act = async (run: () => Promise<unknown>) => {
@@ -152,6 +187,18 @@ export default function Studio() {
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
   const attentionLabel = { approval: "等你批准", review: "等你看改动", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
+  const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
+  const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
+  const approvals = overview.approvals.length > 0 && (
+    <div className="approvals">
+      {overview.approvals.map((a) => (
+        <ApprovalCard key={a.id} approval={a} project={nameOf(a.project_id)} onDecide={(allow) => act(() => api.respondApproval(a.id, allow))} />
+      ))}
+    </div>
+  );
+  const preparing = project && preparation && (!preparation.state.documented || preparation.running);
+  const chatShown = rightOpen && project && !page;
+  const workspaceLabel = workspace ? (workspace.startsWith("v") ? "对话分支" : `需求 ${workspace} 的分支`) : "项目主目录";
 
   return (
     <div className="app">
@@ -174,7 +221,7 @@ export default function Studio() {
           <button className={`icon-btn ${inbox ? "on" : ""}`} onClick={() => setInbox((v) => !v)} title="待你处理" aria-label="待你处理">
             <Icon name="bell" />{waiting > 0 && <span className="count">{waiting}</span>}
           </button>
-          <button className={`icon-btn ${rightOpen ? "on" : ""}`} onClick={() => setRightOpen((v) => !v)} title={rightOpen ? "收起右栏" : "展开右栏"} aria-label="右栏"><Icon name="right" /></button>
+          <button className={`icon-btn ${rightOpen ? "on" : ""}`} onClick={() => setRightOpen((v) => !v)} title={rightOpen ? "收起对话窗口" : "打开对话窗口"} aria-label="对话窗口"><Icon name="right" /></button>
         </div>
         {inbox && (
           <div className="inbox">
@@ -197,6 +244,18 @@ export default function Studio() {
       </header>
       {error && <div className="banner"><span style={{ whiteSpace: "pre-wrap" }}>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
       <div className="shell">
+        <nav className="rail" aria-label="视图">
+          {TABS.map((t) => (
+            <button key={t.tab} className={!page && leftOpen && tab === t.tab ? "on" : ""} onClick={() => pickTab(t.tab)} aria-pressed={tab === t.tab}>
+              <Icon name={t.icon} /><span>{t.tab}</span>
+            </button>
+          ))}
+          <i className="spacer" />
+          <button onClick={() => setDialog({ kind: "company" })} title="创建公司"><Icon name="company" /><span>公司</span></button>
+          {PAGES.map((x) => (
+            <button key={x.page} className={page === x.page ? "on" : ""} onClick={() => setPage(x.page)}><Icon name={x.icon} /><span>{x.label}</span></button>
+          ))}
+        </nav>
         {leftOpen && (
           <aside className="nav">
             <div className="nav-project">
@@ -218,52 +277,53 @@ export default function Studio() {
                 )
               ))}
             </div>
-            <nav className="nav-list">
-              {project && <>
-                <div className="nav-head"><span>需求</span><button className="icon-btn" title="新需求" aria-label="新需求" onClick={() => setDialog({ kind: "requirement", project })}><Icon name="plus" /></button></div>
+            <div className="nav-head">
+              <span>{tab}</span>
+              {tab === "需求" && project && <button className="icon-btn" title="新需求" aria-label="新需求" onClick={newRequirement}><Icon name="plus" /></button>}
+            </div>
+            {tab === "目录" && project && (
+              <div className="nav-tools">
+                <select value={workspace} onChange={(e) => { setWorkspace(e.target.value); setListing(null); if (filePicked) show("req"); }} aria-label="工作区">
+                  <option value="">项目主目录</option>
+                  {requirements.filter((r) => r.status !== "完成").map((r) => <option key={r.id} value={r.id}>需求 {r.id} 的分支</option>)}
+                  {workspace && !requirements.some((r) => r.id === workspace && r.status !== "完成") && <option value={workspace}>{workspaceLabel}</option>}
+                </select>
+              </div>
+            )}
+            <div className="nav-list">
+              {!project ? null : tab === "需求" ? <>
                 {requirements.length === 0 && <div className="hint nav-empty">还没有需求</div>}
                 {requirements.map((r) => (
-                  <button key={r.id} className={`nav-item ${!page && r.id === selected ? "on" : ""}`} onClick={() => pick(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
+                  <button key={r.id} className={`nav-item ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
                     <span className="scope-name">{r.id} {r.name}</span>
                     <span className={`nav-state ${r.status === "完成" ? "done" : r.status === "待批准" || r.status === "待审" ? "attention" : ""}`}>{running(r.id) ? "执行中" : r.status === "完成" ? "✓" : STEP_LABEL[r.status] ?? r.status}</span>
                   </button>
                 ))}
-                <div className="nav-head"><span>对话</span></div>
-                <button className={`nav-item ${!page && selected === CHAT ? "on" : ""}`} onClick={() => pick(CHAT)}>
-                  <span className="scope-name">小改动</span><span className="nav-state">{running(CHAT) ? "执行中" : ""}</span>
-                </button>
-                <div className="nav-head"><span>文档</span></div>
-                <button className={`nav-item ${!page && selected === DOC ? "on" : ""}`} onClick={() => pick(DOC)}><span className="scope-name">整个项目（导图）</span></button>
+              </> : tab === "文档" ? <>
+                <button className={`nav-item ${!page && docPicked === "" ? "on" : ""}`} onClick={() => show(DOC)}><span className="scope-name">整个项目（导图）</span></button>
                 {groups.map((group) => {
                   const files = docs!.files.filter((f) => f.group === group);
                   const item = (path: string, label: string) => (
-                    <button key={path} className={`nav-item ${!page && selected === DOC + path ? "on" : ""}`} onClick={() => pick(DOC + path)} title={path}><span className="scope-name">{label}</span></button>
+                    <button key={path} className={`nav-item ${!page && docPicked === path ? "on" : ""}`} onClick={() => show(DOC + path)} title={path}><span className="scope-name">{label}</span></button>
                   );
                   // 一组只有一篇且同名（范围、技术地图等）时不用再套一层
                   if (files.length === 1 && files[0].path.endsWith(`${group}.md`)) return item(files[0].path, group);
                   return (
-                    <details key={group} className="nav-group" open={files.some((f) => selected === DOC + f.path) || undefined}>
+                    <details key={group} className="nav-group" open>
                       <summary>{group}<span className="nav-state">{files.length}</span></summary>
                       {files.map((f) => item(f.path, f.path.split("/").pop()!.replace(/\.md$/, "")))}
                     </details>
                   );
                 })}
-              </>}
-            </nav>
-            <div className="nav-foot">
-              <button className="nav-item" onClick={() => setDialog({ kind: "company" })} title="创建公司">＋ 公司</button>
-              {PAGES.map((x) => <button key={x.page} className={`nav-item ${page === x.page ? "on" : ""}`} onClick={() => setPage(x.page)} title={x.title}>{x.label}</button>)}
+              </> : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onPick={(path) => show(FILE + path)} /> : <div className="hint nav-empty">加载中…</div>}
             </div>
+            {tab === "需求" && autoState && project && (
+              <AutoBar key={project.id} detail={autoState} onChange={(enabled, maxCalls) => act(() => api.setAuto(project.id, enabled, maxCalls))} />
+            )}
           </aside>
         )}
         <main className="center">
-          {overview.approvals.length > 0 && (
-            <div className="approvals">
-              {overview.approvals.map((a) => (
-                <ApprovalCard key={a.id} approval={a} project={nameOf(a.project_id)} onDecide={(allow) => act(() => api.respondApproval(a.id, allow))} />
-              ))}
-            </div>
-          )}
+          {!chatShown && approvals}
           {page === "models" ? <ModelsView onError={setError} />
             : page === "usage" ? <UsageView onError={setError} />
             : page === "settings" ? <SettingsView onError={setError} />
@@ -273,28 +333,50 @@ export default function Studio() {
                 <h2>{overview.companies.length === 0 ? "先创建一家公司" : "选一个项目"}</h2>
                 <div className="hint">项目内容放在它自己仓库的 Markdown 里。</div>
               </div>
-            ) : <>
-              {preparation && (!preparation.state.documented || preparation.running) && (
-                <Prepare
-                  key={project.id}
-                  detail={preparation}
-                  onSend={(message) => act(() => api.discuss(project.id, message))}
-                  onConfirm={() => act(() => api.confirm(project.id))}
-                />
+            ) : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
+              : filePicked ? (
+                <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
+              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} />
+              : requirements.length === 0 && (
+                <div className="placeholder">
+                  <h2>还没有需求</h2>
+                  <div className="hint">在右边说一句要做什么；小改动用 Vibe。</div>
+                  <button className="btn primary" onClick={newRequirement}>新需求</button>
+                </div>
               )}
-              {selected === CHAT ? chat && (
-                <ChatView
-                  key={`${project.id}/${chat.view.id}`}
-                  detail={chat}
-                  onSend={(message) => act(() => api.chatSend(project.id, message))}
-                  onAccept={() => act(() => api.chatAccept(project.id))}
-                  onClose={() => act(() => api.chatClose(project.id))}
-                  onConvert={(name) => act(async () => { const made = await api.chatConvert(project.id, name); setChat(null); setSelected(made.id); selection.current = { projectId: project.id, selected: made.id }; })}
-                />
-              ) : selected.startsWith(DOC) ? docs && (
-                <DocsPage key={`${project.id}/${selected}`} docs={docs} path={selected.slice(DOC.length)} />
+        </main>
+        {chatShown && (
+          <aside className="chat">
+            <div className="chat-head">
+              <div className="seg wide-seg" role="tablist" aria-label="对话方式">
+                <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")}>Spec</button>
+                <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")}>Vibe{running(CHAT) ? " · 执行中" : ""}</button>
+              </div>
+              <div className="chat-subject">
+                {mode === "vibe" ? <span className="hint">小改动直接说</span>
+                  : composing || !detail ? <span className="hint">新需求</span>
+                  : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement}>＋新需求</button></>}
+                {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)}>返回 {detail.view.summary.id}</button>}
+              </div>
+            </div>
+            {approvals}
+            {preparing && (
+              <Prepare key={project.id} detail={preparation} onSend={(message) => act(() => api.discuss(project.id, message))} onConfirm={() => act(() => api.confirm(project.id))} />
+            )}
+            {mode === "vibe" ? (chat ? (
+              <VibeChat
+                key={`${project.id}/${chat.view.id}`}
+                detail={chat}
+                onSend={(message) => act(() => api.chatSend(project.id, message))}
+                onAccept={() => act(() => api.chatAccept(project.id))}
+                onClose={() => act(() => api.chatClose(project.id))}
+                onConvert={(name) => act(async () => { const made = await api.chatConvert(project.id, name); openRequirement(made.id); })}
+              />
+            ) : <div className="stream hint">加载中…</div>)
+              : composing || (!detail && requirements.length === 0) ? (
+                <NewRequirement key={project.id} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
               ) : detail ? (
-                <RequirementView
+                <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}
                   detail={detail}
                   onAdvance={() => act(() => api.advance(project.id, detail.view.summary.id))}
@@ -304,83 +386,19 @@ export default function Studio() {
                   onAccept={() => act(() => api.accept(project.id, detail.view.summary.id))}
                   onUnblock={(role, comment) => act(() => api.unblock(project.id, detail.view.summary.id, role, comment))}
                 />
-              ) : requirements.length === 0 && (
-                <div className="placeholder">
-                  <h2>还没有需求</h2>
-                  <div className="hint">用一句话提一个；小改动用左边的“对话”。</div>
-                  <button className="btn primary" onClick={() => setDialog({ kind: "requirement", project })}>新需求</button>
-                </div>
-              )}
-            </>}
-        </main>
-        {rightOpen && project && !page && (
-          <SidePanel
-            key={project.id}
-            project={project}
-            detail={isRequirement(selected) ? detail : null}
-            activity={(selected === CHAT ? chat?.activity : detail?.activity) ?? []}
-            autoState={autoState}
-            todo={[
-              ...overview.approvals.filter((a) => a.project_id === project.id).map((a) => ({ item: a.requirement, text: `${a.role}的命令等你批准` })),
-              ...overview.attention.filter((x) => x.project_id === project.id).map((x) => ({ item: x.requirement, text: `${x.kind === "chat" ? "对话" : x.requirement} ${attentionLabel[x.kind]}` })),
-            ]}
-            onOpen={pick}
-            onAuto={(enabled, maxCalls) => act(() => api.setAuto(project.id, enabled, maxCalls))}
-          />
+              ) : <div className="stream hint">加载中…</div>}
+          </aside>
         )}
       </div>
       {dialog && (
         <Dialogs
           dialog={dialog}
           onClose={() => setDialog(null)}
-          onProject={(id) => { setDialog(null); openProject(id); void reload(); }}
-          onRequirement={(id) => { setDialog(null); pick(id); }}
+          onProject={(id) => { setDialog(null); openProject(id); }}
           onDone={() => { setDialog(null); void reload(); }}
         />
       )}
     </div>
-  );
-}
-
-function SidePanel({ project, detail, activity, autoState, todo, onOpen, onAuto }: {
-  project: Project;
-  detail: Detail | null;
-  activity: string[];
-  autoState: AutoDetail | null;
-  todo: { item: string; text: string }[];
-  onOpen: (item: string) => void;
-  onAuto: (enabled: boolean, maxCalls: number) => void;
-}) {
-  const status = detail?.view.summary.status;
-  const step = status ? STEPS.indexOf(status === "待审" ? "实施中" : status) : -1;
-  return (
-    <aside className="panel">
-      {status && (
-        <section>
-          <h4>进度</h4>
-          <div className="progress">
-            {STEPS.map((s, i) => (
-              <div key={s} className={`progress-step ${i < step || status === "完成" ? "done" : i === step ? "now" : ""}`}>
-                <i aria-hidden="true" />{STEP_LABEL[status === "待审" && s === "实施中" ? "待审" : s]}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-      {autoState && <AutoBar detail={autoState} onChange={onAuto} />}
-      <section>
-        <h4>待你处理</h4>
-        {todo.length === 0 ? <div className="hint">没有</div> : todo.map((t, i) => <button key={i} className="link todo" onClick={() => onOpen(t.item)}>{t.text}</button>)}
-      </section>
-      <section>
-        <h4>动态</h4>
-        {activity.length === 0 ? <div className="hint">本次打开应用后还没有执行记录</div> : activity.slice(-20).reverse().map((line, i) => <div key={i} className="activity-line" title={line}>{line}</div>)}
-      </section>
-      <section>
-        <h4>项目</h4>
-        <div className="hint path-line">{project.path}</div>
-      </section>
-    </aside>
   );
 }
 
@@ -390,11 +408,10 @@ function AutoBar({ detail, onChange }: { detail: AutoDetail; onChange: (enabled:
   const parsed = Math.max(0, Math.floor(Number(limit) || 0));
   return (
     <section className="studio-auto">
-      <h4>自动推进</h4>
       <label title="需求按编号一个接一个往下走：批准后自动实施。待批准、待看改动、阻塞或出错时停下等你。">
-        <input type="checkbox" checked={config.enabled} onChange={(e) => onChange(e.target.checked, parsed)} /> 打开
+        <input type="checkbox" checked={config.enabled} onChange={(e) => onChange(e.target.checked, parsed)} /> 自动推进
       </label>
-      <label className="hint">每次最多
+      <label className="hint">上限
         <input type="number" min={0} value={limit} onChange={(e) => setLimit(e.target.value)} onBlur={() => { if (parsed !== config.max_calls) onChange(config.enabled, parsed); }} aria-label="每次最多调用次数" />
         次调用（0 不限）
       </label>
@@ -451,18 +468,16 @@ function Prepare({ detail, onSend, onConfirm }: { detail: PreparationDetail; onS
   );
 }
 
-function Dialogs({ dialog, onClose, onProject, onRequirement, onDone }: {
+function Dialogs({ dialog, onClose, onProject, onDone }: {
   dialog: Dialog;
   onClose: () => void;
   onProject: (id: string) => void;
-  onRequirement: (id: string) => void;
   onDone: () => void;
 }) {
   const [name, setName] = useState("");
   const [text, setText] = useState("");
   const [parent, setParent] = useState("");
   const [folder, setFolder] = useState("");
-  const [level, setLevel] = useState("M");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -478,15 +493,15 @@ function Dialogs({ dialog, onClose, onProject, onRequirement, onDone }: {
       else if (dialog.kind === "project") {
         const path = `${parent.replace(/\/$/, "")}/${folder.trim()}`;
         onProject((await api.createProject(dialog.company.id, name, text, path)).id);
-      } else onRequirement((await api.createRequirement(dialog.project.id, name, level, text)).id);
+      }
     } catch (e) {
       setError(String(e));
       setBusy(false);
     }
   };
 
-  const title = { company: "创建公司", project: "新项目", standards: "公司工程规范", requirement: "新需求" }[dialog.kind];
-  const ready = dialog.kind === "standards" || (name.trim() !== "" && (dialog.kind !== "project" || (parent !== "" && folder.trim() !== "")) && (dialog.kind !== "requirement" || text.trim() !== ""));
+  const title = { company: "创建公司", project: "新项目", standards: "公司工程规范" }[dialog.kind];
+  const ready = dialog.kind === "standards" || (name.trim() !== "" && (dialog.kind !== "project" || (parent !== "" && folder.trim() !== "")));
 
   return (
     <Modal title={title} onClose={onClose} width={520}>
@@ -504,15 +519,10 @@ function Dialogs({ dialog, onClose, onProject, onRequirement, onDone }: {
           </Field>
           <Field label="项目文件夹名" hint="新建一个空文件夹；已有代码的项目暂时不支持导入。"><input value={folder} onChange={(e) => setFolder(e.target.value)} /></Field>
         </>}
-        {dialog.kind === "requirement" && <>
-          <Field label="一句话需求"><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="例如：支付后 7 天内可以全额退款" /></Field>
-          <Field label="级别" hint="小改动直接用左边的“对话”，不用建需求。"><select value={level} onChange={(e) => setLevel(e.target.value)}><option>M</option><option>L</option><option>高风险</option></select></Field>
-          <div className="hint">提交后会自动执行：架构师写设计 → 开发复核 → 测试写用例，然后停下等你批准。会消耗模型额度。</div>
-        </>}
         {error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
         <div className="form-btns">
           <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={!ready || busy} onClick={submit}>{dialog.kind === "requirement" ? "提交并开始" : "确定"}</button>
+          <button className="btn primary" disabled={!ready || busy} onClick={submit}>确定</button>
         </div>
       </div>
     </Modal>

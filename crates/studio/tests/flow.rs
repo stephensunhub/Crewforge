@@ -2,6 +2,7 @@
 
 use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
+use crewforge_studio::files;
 use crewforge_studio::flow::{self, Observer};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
@@ -194,4 +195,36 @@ async fn revise_before_approval_and_refuse_to_approve_when_checks_fail() {
     f.fake(ARCHITECT, "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "待实施");
+}
+
+/// 目录页：忽略的不列、分支工作区标出改动、读不出工作区之外。
+#[tokio::test]
+async fn project_files_are_listed_and_read_only_inside_the_workspace() {
+    let mut f = fixture();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &Roles::default()).await.unwrap();
+    std::fs::write(f.project.path.join(".gitignore"), "ignored/\n").unwrap();
+    std::fs::create_dir_all(f.project.path.join("ignored")).unwrap();
+    std::fs::write(f.project.path.join("ignored/x.txt"), "x").unwrap();
+    std::fs::write(f.project.path.join("data.bin"), [0u8, 1, 2]).unwrap();
+    std::os::unix::fs::symlink(f.tmp.path(), f.project.path.join("outside")).unwrap();
+    std::fs::write(f.tmp.path().join("secret"), "s").unwrap();
+    let root = f.app.root().to_path_buf();
+
+    let main = files::list(&root, &f.project, "").await.unwrap();
+    assert!(main.files.contains(&"AGENTS.md".to_string()) && main.files.contains(&"data.bin".to_string()));
+    assert!(!main.files.iter().any(|p| p.starts_with("ignored/") || p.starts_with(".git/")), "{:?}", main.files);
+    assert!(!main.files.contains(&"docs/技术设计/退款.md".to_string()), "还没批准的设计不在主目录");
+
+    let branch = files::list(&root, &f.project, "001").await.unwrap();
+    assert!(branch.changed.contains(&"docs/技术设计/退款.md".to_string()), "{:?}", branch.changed);
+    assert!(files::read(&root, &f.project, "001", "docs/技术设计/退款.md").unwrap().text.contains("退款"));
+    assert_eq!(files::read(&root, &f.project, "", "data.bin").unwrap().note, "不是文本文件");
+
+    for bad in ["../secret", "outside/secret", ".git/config", "没有.md"] {
+        assert!(files::read(&root, &f.project, "", bad).is_err(), "{bad}");
+    }
+    assert!(files::list(&root, &f.project, "../x").await.is_err());
+    assert!(files::list(&root, &f.project, "009").await.is_err());
 }

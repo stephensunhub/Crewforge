@@ -90,11 +90,11 @@ export function MindMap({ root }: { root: MapNode }) {
   );
 }
 
-export function ViewToggle({ mode, onChange }: { mode: "text" | "map"; onChange: (mode: "text" | "map") => void }) {
+export function ViewToggle({ mode, onChange, labels = ["文本", "导图"] }: { mode: "text" | "map"; onChange: (mode: "text" | "map") => void; labels?: [string, string] }) {
   return (
     <div className="seg" role="group" aria-label="查看方式">
-      <button className={mode === "text" ? "on" : ""} aria-pressed={mode === "text"} onClick={() => onChange("text")}>文本</button>
-      <button className={mode === "map" ? "on" : ""} aria-pressed={mode === "map"} onClick={() => onChange("map")}>导图</button>
+      <button className={mode === "text" ? "on" : ""} aria-pressed={mode === "text"} onClick={() => onChange("text")}>{labels[0]}</button>
+      <button className={mode === "map" ? "on" : ""} aria-pressed={mode === "map"} onClick={() => onChange("map")}>{labels[1]}</button>
     </div>
   );
 }
