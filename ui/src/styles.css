@@ -431,3 +431,4 @@ button.u-cell:hover { background: var(--panel-2); }
 .step-no { font-variant-numeric: tabular-nums; margin-right: 2px; }
 .u-seg .u-n { margin-left: 3px; font-variant-numeric: tabular-nums; }
 .icon + .icon { margin-left: 4px; }
+.u-filter { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }

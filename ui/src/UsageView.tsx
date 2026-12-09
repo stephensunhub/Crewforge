@@ -149,13 +149,16 @@ function Heatmap({ days, metric }: { days: SeriesPoint[]; metric: Metric }) {
 }
 
 // ---------- 下拉过滤 ----------
-function FilterSelect({ label, value, groups, onChange }: { label: string; value: string | null | undefined; groups: CostGroup[]; onChange: (v: string | null) => void }) {
+function FilterSelect({ label, icon, value, groups, onChange }: { icon: string; label: string; value: string | null | undefined; groups: CostGroup[]; onChange: (v: string | null) => void }) {
   return (
+    <span className="u-filter" title={label}>
+    <StateIcon name={icon} />
     <select className={`u-pill ${value ? "active" : ""}`} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} aria-label={label}>
-      <option value="">{label}：全部</option>
+      <option value="">全部</option>
       {groups.map((g) => <option key={g.key} value={g.key}>{g.label}（{g.totals.turns}）</option>)}
       {value && !groups.some((g) => g.key === value) && <option value={value}>{value}</option>}
     </select>
+    </span>
   );
 }
 
@@ -393,9 +396,9 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
           <button className={provider == null ? "on" : ""} onClick={() => setProvider(null)} title="全部引擎" aria-label="全部引擎"><StateIcon name="layers" /></button>
           {ov.providers.map((g) => <button key={g.key} className={provider === g.key ? "on" : ""} onClick={() => setProvider(g.key)} title={g.label} aria-label={g.label}><StateIcon name={g.key === "copilot" ? "bot" : "asterisk"} /> <span className="hint">{g.totals.turns}</span></button>)}
         </div>
-        <FilterSelect label="角色" value={employee} groups={ov.employees} onChange={setEmployee} />
-        <FilterSelect label="模型" value={model} groups={ov.models} onChange={setModel} />
-        <FilterSelect label="项目" value={project} groups={ov.projects} onChange={setProject} />
+        <FilterSelect label="角色" icon="person" value={employee} groups={ov.employees} onChange={setEmployee} />
+        <FilterSelect label="模型" icon="cube" value={model} groups={ov.models} onChange={setModel} />
+        <FilterSelect label="项目" icon="folder" value={project} groups={ov.projects} onChange={setProject} />
         <div className={`u-seg ${purpose ? "active" : ""}`} role="group" aria-label="用途">
           <button className={purpose == null ? "on" : ""} onClick={() => setPurpose(null)} title="用途：全部" aria-label="用途：全部"><StateIcon name="layers" /></button>
           {PURPOSES.map(([k, l]) => <button key={k} className={purpose === k ? "on" : ""} onClick={() => setPurpose(k)} title={l} aria-label={l}><StateIcon name={PURPOSE_ICON[k] ?? "dot"} /></button>)}
