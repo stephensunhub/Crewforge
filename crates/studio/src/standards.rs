@@ -37,6 +37,25 @@ pub struct Skip {
     pub until: String,
 }
 
+/// 项目里的结构检查：运行项目自己带的 `agent-playbook/scripts/check_links.py`。
+#[derive(Debug, Clone, Serialize)]
+pub struct Structure {
+    /// 项目里框架副本的版本；没写为空
+    pub version: String,
+    /// Crewforge 内置的版本
+    pub builtin: String,
+    /// 项目的副本和内置的不是同一版
+    pub outdated: bool,
+    /// 脚本实际运行了
+    pub ran: bool,
+    /// 运行了且没有问题
+    pub ok: bool,
+    /// 发现的问题，一条一行
+    pub problems: Vec<String>,
+    /// 汇总行，或跑不了的原因
+    pub note: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
     /// 接入记录里写的框架版本；没写为空
@@ -46,9 +65,46 @@ pub struct View {
     pub skips: Vec<Skip>,
     /// 门禁配置读不出来时的原因
     pub problem: String,
+    pub structure: Structure,
 }
 
-pub fn view(data_root: &Path, project: &Project) -> Result<View> {
+async fn structure(project: &Project, version: &str) -> Structure {
+    let builtin = crewforge_store::scaffold::PLAYBOOK_VERSION.to_string();
+    let mut found = Structure { version: version.into(), outdated: !version.is_empty() && version != builtin, builtin, ran: false, ok: false, problems: Vec::new(), note: String::new() };
+    let script = project.path.join("agent-playbook/scripts/check_links.py");
+    if !script.is_file() {
+        found.note = format!("项目里的框架副本（版本 {}）没有 check_links.py，结构检查跑不了；升级到 {} 之后才有", if version.is_empty() { "未知" } else { version }, found.builtin);
+        return found;
+    }
+    // 只读：脚本只读文件和 git；限时，避免卡住界面
+    let run = tokio::process::Command::new("python3").args(["-B"]).arg(&script).current_dir(&project.path).kill_on_drop(true).output();
+    let out = match tokio::time::timeout(std::time::Duration::from_secs(30), run).await {
+        Err(_) => {
+            found.note = "结构检查超过 30 秒没有结束".into();
+            return found;
+        }
+        Ok(Err(e)) => {
+            found.note = format!("没法运行 python3：{e}");
+            return found;
+        }
+        Ok(Ok(out)) => out,
+    };
+    found.ran = true;
+    let text = String::from_utf8_lossy(&out.stdout);
+    found.problems = text.lines().filter_map(|l| l.strip_prefix("✗ ")).map(str::to_string).collect();
+    found.note = text.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("✗ ")).unwrap_or_default().to_string();
+    match out.status.code() {
+        Some(0) => found.ok = true,
+        Some(1) if !found.problems.is_empty() => {}
+        _ => {
+            found.ran = false;
+            found.note = format!("检查脚本异常退出：{}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("没有输出"));
+        }
+    }
+    found
+}
+
+pub async fn view(data_root: &Path, project: &Project) -> Result<View> {
     // 经目录页同一套读取：不跟符号链接走出仓库，过大或非文本不读
     let read = |path: &str| files::read(data_root, project, "", path).ok().filter(|c| c.note.is_empty()).map(|c| c.text);
 
@@ -102,5 +158,6 @@ pub fn view(data_root: &Path, project: &Project) -> Result<View> {
         .map(|s| Skip { path: field(s, "path"), reason: field(s, "reason"), owner: field(s, "owner"), until: field(s, "until") })
         .collect();
 
-    Ok(View { version, docs, gates, skips, problem })
+    let structure = structure(project, &version).await;
+    Ok(View { version, docs, gates, skips, problem, structure })
 }

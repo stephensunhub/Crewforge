@@ -869,9 +869,9 @@ pub async fn studio_docs(project_id: String) -> Result<docs::View> {
 }
 
 #[tauri::command]
-pub fn studio_project_standards(project_id: String) -> Result<standards::View> {
+pub async fn studio_project_standards(project_id: String) -> Result<standards::View> {
     let app = data()?;
-    standards::view(app.root(), &project(&app, &project_id)?).map_err(text)
+    standards::view(app.root(), &project(&app, &project_id)?).await.map_err(text)
 }
 
 #[derive(Serialize)]

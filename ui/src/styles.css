@@ -176,6 +176,7 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .tok-k { color: var(--b1); font-style: normal; }
 .tree-search { position: sticky; top: 0; z-index: 1; display: flex; gap: 6px; align-items: center; padding: 2px 4px 6px; background: var(--panel); }
 .tree-search input { padding: 3px 8px; font-size: 12px; }
+.check-problems { margin: 10px 0; padding-left: 20px; display: grid; gap: 4px; color: var(--bad); }
 .tree-hits { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
 .hit-file { padding: 6px 8px 2px; font-size: 11px; font-weight: 600; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hit-line { min-height: 22px; font-size: 12px; gap: 8px; }

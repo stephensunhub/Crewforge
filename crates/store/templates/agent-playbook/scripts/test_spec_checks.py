@@ -90,6 +90,42 @@ class SpecChecksTest(unittest.TestCase):
         self.write("docs/业务地图.md", "| 功能 | 现状 |\n|---|---|\n")
         self.links_fail_with("docs/业务地图.md 格式认不出")
 
+    OVERALL = (
+        "# 总体设计\n\n## 目标与约束\n\n给交易员用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n"
+        "| 语言 | Rust | 1.85 | 性能 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n"
+        "| match | 服务 | Rust | 撮合 | — |\n\n## 外部依赖\n\n无\n"
+    )
+
+    def test_overall_design_in_the_fixed_format_passes(self):
+        self.write("docs/技术设计/总体设计.md", self.OVERALL)
+        result = self.run_script("check_links.py")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_overall_design_without_a_section_fails(self):
+        self.write("docs/技术设计/总体设计.md", self.OVERALL.replace("## 外部依赖\n\n无\n", ""))
+        self.links_fail_with("缺少“## 外部依赖”一节")
+
+    def test_overall_design_with_empty_or_wrong_tables_fails(self):
+        self.write("docs/技术设计/总体设计.md", self.OVERALL.replace("| 语言 | Rust | 1.85 | 性能 |\n", ""))
+        self.links_fail_with("“## 技术栈”里没有表头")
+        self.write("docs/技术设计/总体设计.md", self.OVERALL.replace("| 部分 | 类型", "| 名称 | 类型"))
+        self.links_fail_with("“## 总体架构”里没有表头")
+
+    def test_a_table_under_another_section_does_not_count(self):
+        moved = self.OVERALL.replace("## 外部依赖\n\n无\n", "## 外部依赖\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| x | y | 1 | z |\n")
+        moved = moved.replace("| 语言 | Rust | 1.85 | 性能 |\n", "")
+        self.write("docs/技术设计/总体设计.md", moved)
+        self.links_fail_with("“## 技术栈”里没有表头")
+
+    def test_design_with_the_same_name_as_a_requirement_passes(self):
+        self.write("docs/设计/001-退款.md", "# 设计\n")
+        result = self.run_script("check_links.py")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_design_without_a_requirement_fails(self):
+        self.write("docs/设计/002-开票.md", "# 设计\n")
+        self.links_fail_with("docs/设计/002-开票.md 没有同名的需求文件")
+
     def test_unit_gate_passes_without_code(self):
         result = self.run_script("check_unit_gate.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

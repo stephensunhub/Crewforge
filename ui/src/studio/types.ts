@@ -49,6 +49,7 @@ export interface Standards {
   gates: { name: string; label: string; status: string; note: string }[];
   skips: { path: string; reason: string; owner: string; until: string }[];
   problem: string;
+  structure: { version: string; builtin: string; outdated: boolean; ran: boolean; ok: boolean; problems: string[]; note: string };
 }
 export interface Listing { root: string; files: string[]; changed: string[] }
 export interface FileContent { text: string; note: string }

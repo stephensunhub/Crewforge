@@ -8,6 +8,8 @@
   - 任务文件没有同编号的需求文件
   - Markdown 里的相对链接指向不存在的文件
   - 业务地图缺“## 功能”一节，或技术地图缺“模块 | 负责 | 不负责 | 允许依赖”表（有这两个文件且有内容时）
+  - docs/设计/ 里的设计文件没有同名的需求文件（一个需求一份设计）
+  - 总体设计（docs/技术设计/总体设计.md，有这个文件且有内容时）缺小节，或技术栈、总体架构里没有固定表头的表、表是空的
 代码块和行内代码里的内容不检查。退出码：0 通过；1 有问题。
 """
 import os
@@ -25,6 +27,14 @@ LINK = re.compile(r"\[[^\]\n]*\]\(\s*(<[^>\n]+>|[^)\s]+)[^)\n]*\)")
 MAPS = (
     ("docs/技术地图.md", re.compile(r"^\|\s*模块\s*\|\s*负责\s*\|\s*不负责\s*\|\s*允许依赖\s*\|", re.M), "表头为“模块 | 负责 | 不负责 | 允许依赖”的表"),
     ("docs/业务地图.md", re.compile(r"^## 功能\s*$", re.M), "“## 功能”一节"),
+)
+OVERALL = "docs/技术设计/总体设计.md"
+# (小节, 表头)：表头为空表示这一节只要求有内容
+OVERALL_PARTS = (
+    ("目标与约束", None),
+    ("技术栈", ("项目", "选型", "版本", "原因")),
+    ("总体架构", ("部分", "类型", "技术", "负责", "依赖")),
+    ("外部依赖", None),
 )
 REFERENCING = ("docs/需求/", "docs/任务/", "docs/bug/", "docs/技术设计/", "docs/业务地图.md", "docs/技术地图.md")
 
@@ -48,6 +58,43 @@ def prose(path):
                 fence = mark
             else:
                 yield number, re.sub(r"`[^`]*`", "", line)
+
+
+def section_of(text, name):
+    """“## 名称”到下一个“## ”之间的正文；没有这一节返回 None。"""
+    body, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if inside:
+                break
+            inside = line.rstrip() == f"## {name}"
+        elif inside:
+            body.append(line)
+    return "\n".join(body) if inside or body else None
+
+
+def has_table(body, header):
+    """这一节里有没有这个表头的表，并且至少有一行内容。"""
+    def cells(row):
+        return [c.strip() for c in row.strip().strip("|").split("|")]
+    rows = [r for r in body.splitlines() if r.lstrip().startswith("|")]
+    heads = [i for i, r in enumerate(rows) if cells(r) == list(header)]
+    if not heads:
+        return False
+    return any(any(cells(r)) and not all(re.fullmatch(r":?-+:?", c) for c in cells(r)) for r in rows[heads[0] + 1:])
+
+
+def overall_problems(text):
+    found = []
+    for name, header in OVERALL_PARTS:
+        body = section_of(text, name)
+        if body is None:
+            found.append(f"缺少“## {name}”一节")
+        elif header is None and not body.strip():
+            found.append(f"“## {name}”是空的")
+        elif header is not None and not has_table(body, header):
+            found.append(f"“## {name}”里没有表头为“{' | '.join(header)}”的表，或表里没有内容")
+    return found
 
 
 def main():
@@ -92,12 +139,19 @@ def main():
         task = re.match(r"docs/任务/(\d+)-", path)
         if task and task.group(1) not in requirements:
             errors.append(f"{path} 没有编号 {task.group(1)} 的需求文件")
+        if path.startswith("docs/设计/") and not os.path.isfile("docs/需求/" + path[len("docs/设计/"):]):
+            errors.append(f"{path} 没有同名的需求文件（一个需求一份设计，和需求同名）")
 
     for path, pattern, wanted in MAPS:
         if path in files:
             text = "\n".join(line for _, line in prose(path))
             if text.strip() and not pattern.search(text):
                 errors.append(f"{path} 格式认不出：需要{wanted}")
+
+    if OVERALL in files:
+        text = "\n".join(line for _, line in prose(OVERALL))
+        if text.strip():
+            errors += [f"{OVERALL} 格式认不出：{problem}" for problem in overall_problems(text)]
 
     for error in errors:
         print(f"✗ {error}")
