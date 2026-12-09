@@ -78,14 +78,6 @@ pub struct Task {
     pub blocked: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct NewTask {
-    pub title: String,
-    pub cases: Vec<String>,
-    /// 依赖的任务序号（本需求内，从 1 开始）
-    pub depends: Vec<usize>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaseKind {
     Integration,
@@ -193,35 +185,6 @@ impl Repo {
         Ok(parse_tasks(&files::read(&path)?, requirement, &path)?.into_iter().map(|(_, t)| t).collect())
     }
 
-    /// 建任务文件（与需求同名）。已经有了就拒绝，避免覆盖进度。
-    pub fn create_tasks(&self, requirement: &str, tasks: &[NewTask]) -> Result<Vec<Task>> {
-        let req = self.requirement(requirement)?;
-        if self.task_file(requirement)?.is_some() {
-            bail!("需求 {requirement} 已经有任务文件");
-        }
-        let mut text = format!("# {requirement} {} 任务\n\n", req.name);
-        for (i, task) in tasks.iter().enumerate() {
-            let number = i + 1;
-            let title = single_line(&task.title)?;
-            text.push_str(&format!("- [ ] {requirement}-{number} {title}"));
-            if !task.cases.is_empty() {
-                text.push_str(&format!("（{}）", task.cases.join("、")));
-            }
-            if !task.depends.is_empty() {
-                if task.depends.iter().any(|d| *d == 0 || *d > tasks.len() || *d == number) {
-                    bail!("任务 {requirement}-{number} 的依赖序号无效");
-                }
-                let ids: Vec<String> = task.depends.iter().map(|d| format!("{requirement}-{d}")).collect();
-                text.push_str(&format!(" 依赖：{}", ids.join("、")));
-            }
-            text.push('\n');
-        }
-        text.push_str("\n## 进度\n");
-        let file = req.path.file_name().context("需求文件名无效")?;
-        files::write_atomic(&self.root.join("docs/任务").join(file), &text)?;
-        self.tasks(requirement)
-    }
-
     /// 改状态。阻塞要有原因（原来写过可以不传）；改成其他状态时去掉阻塞原因。
     pub fn set_task_state(&self, task_id: &str, state: TaskState, reason: Option<&str>) -> Result<()> {
         let (requirement, _) = task_id.split_once('-').with_context(|| format!("任务编号无效：{task_id}"))?;
@@ -272,56 +235,6 @@ impl Repo {
         Ok(all)
     }
 
-    pub fn next_case_id(&self, feature: &str) -> Result<String> {
-        let prefix = format!("C-{}-", file_name(feature)?);
-        let max = self
-            .cases()?
-            .iter()
-            .filter_map(|c| c.id.strip_prefix(&prefix)?.parse::<u32>().ok())
-            .max()
-            .unwrap_or(0);
-        Ok(format!("{prefix}{:03}", max + 1))
-    }
-
-    /// 新增用例；编号已存在时改原用例（它在哪个文件就改哪个文件）。
-    pub fn save_case(&self, feature: &str, case: &Case) -> Result<()> {
-        if !markdown::is_case_id(&case.id) {
-            bail!("用例编号无效：{}（格式 C-功能-001）", case.id);
-        }
-        let title = single_line(&case.title)?;
-        if markdown::lines(&case.body).iter().any(|(_, l)| l.starts_with("# ") || l.starts_with("## ")) {
-            bail!("用例正文里不能有一级或二级标题");
-        }
-        let kind = match case.kind {
-            CaseKind::Integration => "集成",
-            CaseKind::Unit => "单元",
-        };
-        let verify = match case.verify {
-            Verify::Auto => "自动",
-            Verify::Manual => "人工",
-        };
-        let mut block = format!("## {} {title}\n类型：{kind}　验证：{verify}", case.id);
-        if !case.requirements.is_empty() {
-            block.push_str(&format!("　需求：{}", case.requirements.join("、")));
-        }
-        block.push_str(&format!("\n\n{}\n", case.body.trim()));
-
-        for path in markdown_files(&self.root.join("docs/用例"))? {
-            let text = files::read(&path)?;
-            let found = parse_cases(&text, &path)?.into_iter().find(|(_, c)| c.id == case.id);
-            if let Some((range, _)) = found {
-                let lines: Vec<&str> = text.split_inclusive('\n').collect();
-                let tail = lines[range.end..].concat();
-                let gap = if tail.is_empty() { "" } else { "\n" };
-                return files::write_atomic(&path, &format!("{}{block}{gap}{tail}", lines[..range.start].concat()));
-            }
-        }
-        let name = file_name(feature)?;
-        let path = self.root.join(format!("docs/用例/{name}.md"));
-        let text = files::read_optional(&path)?.unwrap_or_else(|| format!("# {}\n", feature.trim()));
-        files::write_atomic(&path, &format!("{}\n\n{block}", text.trim_end()))
-    }
-
     // ---- bug ----
 
     pub fn bugs(&self) -> Result<Vec<Bug>> {
@@ -342,22 +255,6 @@ impl Repo {
 
     pub fn bug(&self, id: &str) -> Result<Bug> {
         self.bugs()?.into_iter().find(|b| b.id == id).with_context(|| format!("bug 不存在：{id}"))
-    }
-
-    /// bug 必须挂在已有的用例下；没有对应用例时先补用例。
-    pub fn create_bug(&self, name: &str, case: &str, body: &str) -> Result<Bug> {
-        if !self.cases()?.iter().any(|c| c.id == case) {
-            bail!("用例不存在：{case}。先补用例，再开 bug。");
-        }
-        let file = file_name(name)?;
-        let id = format!("B{:03}", self.next_number("docs/bug", "B")?);
-        let text = format!("# {id} {}\n用例：{case}\n状态：未修复\n\n## 现象\n\n{}\n", name.trim(), body.trim());
-        files::write_atomic(&self.root.join(format!("docs/bug/{id}-{file}.md")), &text)?;
-        self.bug(&id)
-    }
-
-    pub fn set_bug_status(&self, id: &str, status: &str) -> Result<()> {
-        self.set_header(&self.bug(id)?.path, "状态", status)
     }
 
     // ---- 公共 ----

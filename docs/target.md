@@ -2641,3 +2641,5 @@ QA 的测试经验可以被全栈工程师检索。
 没删：`store/repo.rs` 的 `create_tasks`、`save_case`、`next_case_id`、`create_bug`、`set_bug_status` 生产代码里没人调用（任务、用例由角色直接写文件），但多个测试拿它们造数据，删掉要先把造数据的方式挪进测试里。
 
 验证：`cargo test --workspace` 全部通过，`cargo check` 无警告，`tsc --noEmit` 通过；没有在运行的应用里点过。
+
+补充（同日）：`store/repo.rs` 的 `create_tasks`、`save_case`、`next_case_id`、`create_bug`、`set_bug_status` 和 `NewTask` 也删了，生产代码里任务、用例、bug 都是角色直接写文件、程序只读和改状态。测试里造数据改成直接写文件，原来测这几个写入函数的断言随之去掉（用例原地更新、编号递增、bug 必须挂在已有用例下）。`design-spec-vibe.md` 里“单个需求可设为自动推进”改掉并追加了变更说明。

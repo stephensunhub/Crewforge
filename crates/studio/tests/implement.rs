@@ -2,7 +2,7 @@
 
 use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
-use crewforge_store::repo::{NewRequirement, NewTask, Repo, TaskState};
+use crewforge_store::repo::{NewRequirement, Repo, TaskState};
 use crewforge_studio::flow::{self, Observer};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
@@ -90,7 +90,7 @@ async fn fixture(level: &str, wired: bool) -> Fixture {
     let repo = Repo::open(dir).unwrap();
     repo.create_requirement(&NewRequirement { name: "退款".into(), level: level.into(), ..Default::default() }).unwrap();
     write(dir, "docs/用例/退款.md", "# 退款\n\n## C-退款-001 可退款\n类型：集成　验证：自动　需求：001\n\n应当允许。\n");
-    repo.create_tasks("001", &[NewTask { title: "实现".into(), cases: vec!["C-退款-001".into()], depends: vec![] }]).unwrap();
+    write(dir, "docs/任务/001-退款.md", "# 001 退款 任务\n\n- [ ] 001-1 实现（C-退款-001）\n\n## 进度\n");
     repo.set_requirement_status("001", flow::READY).unwrap();
     git(dir, &["add", "-A"]);
     git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "批准过的需求"]);

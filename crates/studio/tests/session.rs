@@ -2,7 +2,7 @@
 
 use crewforge_engine::provider::claude::{ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
-use crewforge_store::repo::{NewRequirement, NewTask, Repo};
+use crewforge_store::repo::{NewRequirement, Repo};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::{self, Approver, Mode, Outcome, Request};
 use std::os::unix::fs::PermissionsExt;
@@ -40,7 +40,8 @@ fn fixture() -> Fixture {
     let repo = Repo::open(&project.path).unwrap();
     repo.create_requirement(&NewRequirement { name: "退款".into(), level: "M".into(), goal: "能退款".into(), ..Default::default() })
         .unwrap();
-    repo.create_tasks("001", &[NewTask { title: "实现退款".into(), ..Default::default() }]).unwrap();
+    std::fs::create_dir_all(project.path.join("docs/任务")).unwrap();
+    std::fs::write(project.path.join("docs/任务/001-退款.md"), "# 001 退款 任务\n\n- [ ] 001-1 实现退款\n\n## 进度\n").unwrap();
     git(&project.path, &["add", "-A"]);
     git(&project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "需求 001"]);
     Fixture { tmp, app, project }

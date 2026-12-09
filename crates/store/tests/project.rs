@@ -2,7 +2,7 @@
 //! 用真实的 git 和 python3。
 
 use crewforge_store::app::AppData;
-use crewforge_store::repo::{Case, CaseKind, NewRequirement, NewTask, Repo, TaskState, Verify};
+use crewforge_store::repo::{NewRequirement, Repo, TaskState};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -219,21 +219,13 @@ fn written_documents_pass_link_check_and_broken_links_fail() {
     let f = new_project("");
     let root = &f.project;
     let repo = Repo::open(root).unwrap();
-    let case = Case {
-        id: repo.next_case_id("退款").unwrap(),
-        title: "7 天内可退款".into(),
-        kind: CaseKind::Integration,
-        verify: Verify::Auto,
-        requirements: vec!["001".into()],
-        body: "当订单支付不超过 7 天时，系统应当允许申请退款。".into(),
-    };
-    repo.save_case("退款", &case).unwrap();
+    let case_id = "C-退款-001";
+    write(root, "docs/用例/退款.md", "# 退款\n\n## C-退款-001 7 天内可退款\n类型：集成　验证：自动　需求：001\n\n当订单支付不超过 7 天时，系统应当允许申请退款。\n");
     repo.create_requirement(&NewRequirement { name: "退款".into(), level: "M".into(), ..Default::default() }).unwrap();
-    repo.set_requirement_changes("001", &[], std::slice::from_ref(&case.id)).unwrap();
-    repo.create_tasks("001", &[NewTask { title: "申请退款".into(), cases: vec![case.id.clone()], depends: vec![] }])
-        .unwrap();
+    repo.set_requirement_changes("001", &[], &[case_id.to_string()]).unwrap();
+    write(root, "docs/任务/001-退款.md", "# 001 退款 任务\n\n- [ ] 001-1 申请退款（C-退款-001）\n\n## 进度\n");
     repo.set_task_state("001-1", TaskState::Done, None).unwrap();
-    repo.create_bug("超期仍可退款", &case.id, "第 8 天还能申请。").unwrap();
+    write(root, "docs/bug/B001-超期仍可退款.md", "# B001 超期仍可退款\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n第 8 天还能申请。\n");
     write(root, "docs/业务地图.md", "# 业务地图\n\n## 功能\n\n- 订单\n  - 退款 → [用例](用例/退款.md)\n\n`[示例](不存在.md)`\n");
     ok(root, "scripts/check", &[]);
 
@@ -263,7 +255,7 @@ fn written_documents_pass_link_check_and_broken_links_fail() {
     fails(root, "python3", &links, "没有编号 007 的需求文件");
     std::fs::remove_file(root.join("docs/任务/007-孤儿.md")).unwrap();
 
-    write(root, "docs/用例/重复.md", &format!("# 重复\n\n## {} 又一条\n类型：单元　验证：人工\n", case.id));
+    write(root, "docs/用例/重复.md", &format!("# 重复\n\n## {} 又一条\n类型：单元　验证：人工\n", case_id));
     fails(root, "python3", &links, "重复");
     assert!(repo.cases().is_err());
 }

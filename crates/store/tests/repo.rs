@@ -1,6 +1,6 @@
 //! 需求、任务、用例、bug 的读写，以及手改文件后重新读取。
 
-use crewforge_store::repo::{Case, CaseKind, NewRequirement, NewTask, Repo, TaskState, Verify};
+use crewforge_store::repo::{NewRequirement, Repo, TaskState, Verify};
 use std::path::Path;
 
 fn write(dir: &Path, path: &str, content: &str) {
@@ -113,57 +113,24 @@ fn requirements_and_tasks_round_trip() {
     assert_eq!(again.cases, ["C-退款-001"]);
     assert_eq!(again.goal, "允许退款");
 
-    let tasks = [
-        NewTask { title: "接口".into(), cases: vec!["C-退款-001".into()], depends: vec![] },
-        NewTask { title: "页面".into(), cases: vec![], depends: vec![1] },
-    ];
-    let made = repo.create_tasks("001", &tasks).unwrap();
-    assert_eq!(made[1].depends, ["001-1"]);
-    assert!(repo.create_tasks("001", &tasks).is_err(), "不覆盖已有进度");
     assert!(repo.create_requirement(&NewRequirement { name: "../越界".into(), ..Default::default() }).is_err());
 }
 
 #[test]
-fn cases_are_updated_in_place_and_bugs_hang_on_cases() {
+fn cases_and_bugs_are_read_from_hand_written_files() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    // 手写的文件：文件说明和别的内容要保留
     write(
         root,
         "docs/用例/退款.md",
         "# 退款\n\n退款相关规则。\n\n## C-退款-001 7 天内可退款\n类型：集成　验证：自动　需求：001、003\n\n当订单支付不超过 7 天时，系统应当允许申请退款。\n\n## C-退款-002 到账提醒\n类型：集成 验证：人工验证\n\n步骤：看短信。\n",
     );
+    write(root, "docs/bug/B001-超期仍可退款.md", "# B001 超期仍可退款\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n第 31 天还能申请。\n");
     let repo = Repo::open(root).unwrap();
     let cases = repo.cases().unwrap();
     assert_eq!(cases[0].requirements, ["001", "003"]);
     assert_eq!(cases[1].verify, Verify::Manual);
 
-    let mut changed = cases[0].clone();
-    changed.title = "30 天内可退款".into();
-    changed.body = "当订单支付不超过 30 天时，系统应当允许申请退款。".into();
-    // 即使传了别的功能名，也改原来的那一条
-    repo.save_case("订单", &changed).unwrap();
-    assert!(!root.join("docs/用例/订单.md").exists());
-    let after = repo.cases().unwrap();
-    assert_eq!(after, [changed, cases[1].clone()]);
-    assert!(read(root, "docs/用例/退款.md").starts_with("# 退款\n\n退款相关规则。\n\n## C-退款-001 30 天内可退款\n"));
-
-    assert_eq!(repo.next_case_id("退款").unwrap(), "C-退款-003");
-    let unit = Case {
-        id: "C-退款-003".into(),
-        title: "金额取整".into(),
-        kind: CaseKind::Unit,
-        verify: Verify::Auto,
-        requirements: vec![],
-        body: "金额保留两位。".into(),
-    };
-    repo.save_case("退款", &unit).unwrap();
-    assert_eq!(repo.cases().unwrap()[2], unit);
-
-    assert!(repo.create_bug("没有用例", "C-退款-099", "").is_err());
-    let bug = repo.create_bug("超期仍可退款", "C-退款-001", "第 31 天还能申请。").unwrap();
-    assert_eq!((bug.id.as_str(), bug.case.as_str(), bug.status.as_str()), ("B001", "C-退款-001", "未修复"));
-    repo.set_bug_status("B001", "已修复").unwrap();
-    assert_eq!(repo.bug("B001").unwrap().status, "已修复");
-    assert!(read(root, "docs/bug/B001-超期仍可退款.md").contains("第 31 天还能申请。"));
+    let bug = repo.bug("B001").unwrap();
+    assert_eq!((bug.case.as_str(), bug.status.as_str()), ("C-退款-001", "未修复"));
 }
