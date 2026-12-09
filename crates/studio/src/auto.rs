@@ -77,13 +77,14 @@ pub enum Next {
 
 /// 下一步做什么：看编号最小的未完成需求。
 pub fn next(app: &AppData, project: &Project) -> Result<Next> {
-    let Some(found) = flow::list(app.root(), project)?.into_iter().find(|r| r.status != flow::DONE) else {
+    let Some(found) = flow::list(app.root(), project)?.into_iter().find(|r| !flow::finished(&r.status)) else {
         return Ok(Next::Idle);
     };
     let wait = |reason: String| Ok(Next::Wait { requirement: found.id.clone(), reason });
     match found.status.as_str() {
         flow::APPROVAL => return wait("等你批准设计和用例".into()),
         flow::MERGE_REVIEW => return wait("等你看改动".into()),
+        flow::CONFIRM_SPLIT => return wait("等你确认要不要拆需求".into()),
         _ => {}
     }
     let view = flow::view(app, project, &found.id)?;

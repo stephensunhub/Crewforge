@@ -1,5 +1,8 @@
 //! spec 流程（设计第 5.1 节的 1～4 步）：架构师写设计 → 开发复核 → 测试写用例 → 人批准 → 架构师拆任务。
 //!
+//! 一个需求只有一个设计（`docs/设计/` 下与需求同名）；`docs/技术设计/` 是按主题维护的现行设计，做完需求才并进去。
+//! 架构师认为需求里有几件能各自上线的事时不写设计，列出建议的需求等人确认。
+//!
 //! 进度写在需求文件的“状态”里，只由系统改。各步在需求分支上进行；批准时设计和用例合进主分支，
 //! 拆完任务后任务清单也合进主分支。系统自动接着往下走，只在“待批准”停下。
 
@@ -9,8 +12,8 @@ use anyhow::{Context, Result, bail};
 use crewforge_engine::provider::claude::AgentEvent;
 use crewforge_engine::workspace::WorkspaceManager;
 use crewforge_store::app::{AppData, Project};
-use crewforge_store::repo::{NewRequirement, Repo, Requirement, Task, TaskState};
-use serde::Serialize;
+use crewforge_store::repo::{NewRequirement, Repo, Requirement, Task, TaskState, Verify};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +26,23 @@ pub const READY: &str = "待实施";
 pub const BUILDING: &str = "实施中";
 pub const MERGE_REVIEW: &str = "待审";
 pub const DONE: &str = "完成";
+/// 架构师建议拆成几个需求，等人确认
+pub const CONFIRM_SPLIT: &str = "待确认拆分";
+/// 已经拆成其他需求，这个不再继续
+pub const DIVIDED: &str = "已拆分";
+
+const SPLIT_PREFIX: &str = "需要拆需求：";
+
+/// 这个状态的需求不会再往下走。
+pub fn finished(status: &str) -> bool {
+    status == DONE || status == DIVIDED
+}
+
+/// 需求的设计：与需求文件同名。
+pub(crate) fn design_path(requirement: &Requirement) -> Result<String> {
+    let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
+    Ok(format!("docs/设计/{file}"))
+}
 
 /// 宿主（界面）看进度用。
 pub trait Observer: Sync {
@@ -63,13 +83,35 @@ pub struct TaskItem {
     pub blocked: String,
 }
 
+/// 这个需求的一条用例。
+#[derive(Debug, Clone, Serialize)]
+pub struct CaseItem {
+    pub id: String,
+    pub title: String,
+    /// 自动 | 人工
+    pub verify: String,
+    /// 所在文件
+    pub path: String,
+    pub body: String,
+}
+
+/// 架构师建议拆出的一个需求。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub name: String,
+    pub goal: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
     pub summary: Summary,
     pub requirement: Doc,
     pub designs: Vec<Doc>,
     pub cases: Vec<Doc>,
+    pub case_items: Vec<CaseItem>,
     pub tasks: Vec<TaskItem>,
+    /// 建议拆成的需求；只在待确认拆分时有
+    pub proposals: Vec<Proposal>,
     /// 开发对设计的复核意见
     pub review: String,
     /// 最近一次停下的原因；之后又开始执行就清掉
@@ -114,21 +156,36 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         let content = std::fs::read_to_string(path).with_context(|| format!("无法读取 {relative}"))?;
         Ok(Doc { path: relative, content })
     };
-    // 需求文件头记着它改动的设计和用例；还没记下时（流程中途）全部列出
-    let in_dir = |name: &str, listed: &[String]| -> Result<Vec<Doc>> {
-        let Ok(entries) = std::fs::read_dir(dir.join(name)) else { return Ok(Vec::new()) };
-        let mut paths: Vec<PathBuf> = entries.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
-        paths.sort();
-        let mut docs = Vec::new();
-        for path in paths {
-            let doc = doc(&path)?;
-            let file = path.file_name().and_then(|f| f.to_str()).unwrap_or("");
-            if listed.is_empty() || listed.iter().any(|l| l.contains(file) || doc.content.contains(l.as_str())) {
-                docs.push(doc);
-            }
-        }
-        Ok(docs)
+    // 只列这个需求自己的：设计是同名文件，旧需求用文件头记下的；用例看用例的“需求”和文件头
+    let own = design_path(&requirement)?;
+    let designs = if dir.join(&own).is_file() {
+        vec![doc(&dir.join(&own))?]
+    } else {
+        markdown_in(&dir, "docs/技术设计")
+            .into_iter()
+            .filter(|p| p.file_name().and_then(|f| f.to_str()).is_some_and(|f| requirement.designs.iter().any(|l| l.ends_with(&format!("/{f})")))))
+            .map(|p| doc(&p))
+            .collect::<Result<_>>()?
     };
+    // 用例格式写坏时别让整页打不开，原因显示在页面上
+    let (all_cases, broken) = match repo.cases() {
+        Ok(all) => (all, None),
+        Err(e) => (Vec::new(), Some(format!("{e:#}"))),
+    };
+    let mine: Vec<_> = all_cases.into_iter().filter(|c| c.requirements.iter().any(|r| r == id) || requirement.cases.contains(&c.id)).collect();
+    let case_files = markdown_in(&dir, "docs/用例").into_iter().map(|p| doc(&p)).collect::<Result<Vec<_>>>()?;
+    let heading = |content: &str, case: &str| content.lines().any(|l| l.strip_prefix("## ").is_some_and(|h| h.split_whitespace().next() == Some(case)));
+    let case_items: Vec<CaseItem> = mine
+        .into_iter()
+        .map(|c| CaseItem {
+            path: case_files.iter().find(|d| heading(&d.content, &c.id)).map(|d| d.path.clone()).unwrap_or_default(),
+            verify: if c.verify == Verify::Manual { "人工" } else { "自动" }.into(),
+            id: c.id,
+            title: c.title,
+            body: c.body,
+        })
+        .collect();
+    let cases = case_files.into_iter().filter(|d| case_items.iter().any(|c| c.path == d.path)).collect();
     let review = app
         .events()?
         .events
@@ -137,12 +194,15 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         .find(|e| e.kind == "review" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
         .and_then(|e| e.data["text"].as_str().map(str::to_string))
         .unwrap_or_default();
-    let error = stopped_because(app, project, id)?.unwrap_or_default();
+    let error = stopped_because(app, project, id)?.or(broken).unwrap_or_default();
+    let proposals = if requirement.status == CONFIRM_SPLIT { proposed(app, project, id)? } else { Vec::new() };
     Ok(View {
         summary: summary(&requirement),
         requirement: doc(&requirement.path)?,
-        designs: in_dir("docs/技术设计", &requirement.designs)?,
-        cases: in_dir("docs/用例", &requirement.cases)?,
+        designs,
+        cases,
+        case_items,
+        proposals,
         tasks: {
             let events = app.events()?.events;
             repo.tasks(id)?
@@ -169,6 +229,78 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
             .filter_map(|e| e.data["text"].as_str().map(str::to_string))
             .collect(),
     })
+}
+
+fn markdown_in(root: &Path, dir: &str) -> Vec<PathBuf> {
+    // 目录还没建时就是没有文档
+    let Ok(entries) = std::fs::read_dir(root.join(dir)) else { return Vec::new() };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| Some(e.ok()?.path())).filter(|p| p.extension().is_some_and(|x| x == "md")).collect();
+    paths.sort();
+    paths
+}
+
+fn proposed(app: &AppData, project: &Project, id: &str) -> Result<Vec<Proposal>> {
+    let found = app
+        .events()?
+        .events
+        .into_iter()
+        .rev()
+        .find(|e| e.kind == "split_suggested" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+    match found {
+        Some(event) => serde_json::from_value(event.data["items"].clone()).context("拆分建议的记录读不出来"),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// 回复里“- 名称：目标”的各行。名称要能进文件名。
+fn parse_proposals(reply: &str) -> Vec<Proposal> {
+    reply
+        .lines()
+        .filter_map(|line| {
+            let (name, goal) = line.trim().strip_prefix("- ")?.split_once(['：', ':'])?;
+            let name: String = name.chars().filter(|c| !"/\\`:()[]#*".contains(*c)).collect();
+            let name = name.trim().trim_start_matches('.').to_string();
+            let goal = goal.trim().to_string();
+            (!name.is_empty() && !goal.is_empty()).then_some(Proposal { name, goal })
+        })
+        .collect()
+}
+
+/// 按建议拆：建出各个需求，原需求标为已拆分。返回新建的需求。
+pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str) -> Result<Vec<Summary>> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    // 连点两次时第二次要看到已经拆过
+    let _guard = LOCK.lock().await;
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
+    let requirement = Repo::open(&worktree)?.requirement(id)?;
+    if requirement.status != CONFIRM_SPLIT {
+        bail!("现在的状态是“{}”，没有要确认的拆分", requirement.status);
+    }
+    let proposals = proposed(app, project, id)?;
+    if proposals.is_empty() {
+        bail!("找不到拆分建议，请选“按一个需求写”");
+    }
+    let mut made = Vec::new();
+    for p in &proposals {
+        made.push(create_requirement(project, &p.name, &requirement.level, &p.goal).await?);
+    }
+    // 需求分支不合并，主分支和分支上各记一次状态
+    set_status(&project.path, id, DIVIDED).await?;
+    set_status(&worktree, id, DIVIDED).await?;
+    let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
+    app.append_event("requirement_divided", Some(&project.id), json!({"requirement": id, "into": ids}))?;
+    Ok(made)
+}
+
+/// 不拆：回到设计，让架构师按一个需求写。
+pub async fn decline_split(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
+    let status = Repo::open(&worktree)?.requirement(id)?.status;
+    if status != CONFIRM_SPLIT {
+        bail!("现在的状态是“{status}”，没有要确认的拆分");
+    }
+    app.append_event("split_declined", Some(&project.id), json!({"requirement": id}))?;
+    set_status(&worktree, id, DESIGN).await
 }
 
 /// 最近一次停下的原因；之后又开始执行过就没有。
@@ -235,7 +367,8 @@ pub async fn revise<A: Approver>(
         if ![DESIGN, REVIEW, CASES, APPROVAL].contains(&status.as_str()) {
             bail!("现在的状态是“{status}”，批准之后不能在这里修改设计和用例");
         }
-        let instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档，并说明改了什么。不要改状态。");
+        let design = design_path(&Repo::open(&worktree)?.requirement(id)?)?;
+        let instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档，并说明改了什么。这个需求的设计是 {design}。不要改状态。");
         let out = step(app, project, id, role, &instruction, "revise", approver, observer).await?;
         ensure_committed(&out, role)?;
         if status == APPROVAL {
@@ -289,21 +422,37 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         let requirement = repo.requirement(id)?;
         match requirement.status.as_str() {
             DESIGN => {
-                let instruction = "整理这个需求：把需求文件里的“目标”“不做”“停止条件”补充清楚，写或修改 docs/技术设计/ 下的设计（按主题分文件），需要时更新技术地图和业务地图。不要写用例和代码，不要拆任务，不要改状态。需求里没说清、你替提出人定下的地方要列出来。";
-                let out = step(app, project, id, Role::Architect, instruction, "design", approver, observer).await?;
+                let design = design_path(&requirement)?;
+                let mut instruction = format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。");
+                let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+                if declined {
+                    instruction.push_str("\n\n提出人已经决定按一个需求写，不要再建议拆分。");
+                } else {
+                    instruction.push_str(&format!("\n\n动笔前先判断：这个需求里如果有两件可以各自单独上线的事，就什么文件都不要改，回复第一行写“{SPLIT_PREFIX}”，之后每个建议的需求单独一行，写成“- 名称：业务目标”。只是涉及多个模块不算。"));
+                }
+                let out = step(app, project, id, Role::Architect, &instruction, "design", approver, observer).await?;
                 ensure_committed(&out, Role::Architect)?;
-                ensure_branch_has(project, &branch, "docs/技术设计/", "架构师没有写技术设计", &out).await?;
-                set_status(&worktree, id, REVIEW).await?;
+                if !declined && out.result.text.trim_start().starts_with(SPLIT_PREFIX) {
+                    let items = parse_proposals(&out.result.text);
+                    if items.len() < 2 {
+                        bail!("架构师建议拆需求，但没有按“- 名称：目标”列出至少两个。它的回复：{}", out.result.text);
+                    }
+                    app.append_event("split_suggested", Some(&project.id), json!({"requirement": id, "items": items, "text": out.result.text}))?;
+                    set_status(&worktree, id, CONFIRM_SPLIT).await?;
+                } else {
+                    ensure_one_design(project, &branch, &design, &out).await?;
+                    set_status(&worktree, id, REVIEW).await?;
+                }
             }
             REVIEW => {
-                let instruction = "复核这个需求的技术设计：能不能实现、有没有矛盾或遗漏。只看不改。逐条列出问题并说明严重程度；没有问题就直接说没有。";
-                let out = step(app, project, id, Role::Developer, instruction, "review", approver, observer).await?;
+                let instruction = format!("复核这个需求的设计 {}：能不能实现、和现行设计有没有矛盾、有没有遗漏。只看不改。逐条列出问题并说明严重程度；没有问题就直接说没有。", design_path(&requirement)?);
+                let out = step(app, project, id, Role::Developer, &instruction, "review", approver, observer).await?;
                 ensure_committed(&out, Role::Developer)?;
                 app.append_event("review", Some(&project.id), json!({"requirement": id, "text": out.result.text}))?;
                 set_status(&worktree, id, CASES).await?;
             }
             CASES => {
-                let instruction = format!("按需求和技术设计，在 docs/用例/ 下写或修改集成用例（业务规则），每条的“需求”写 {id}。只写用例文档，这一步不写测试代码。写不出用例的地方说明原因。");
+                let instruction = format!("按需求和它的设计，在 docs/用例/ 下写或修改集成用例（业务规则），每条的“需求”写 {id}。只写用例文档，这一步不写测试代码。写不出用例的地方说明原因。");
                 let out = step(app, project, id, Role::Tester, &instruction, "cases", approver, observer).await?;
                 ensure_committed(&out, Role::Tester)?;
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
@@ -390,14 +539,30 @@ async fn ensure_branch_has(project: &Project, branch: &str, prefix: &str, proble
     Ok(())
 }
 
+/// 设计阶段交的东西：这个需求自己的设计，没有第二份，也没动现行设计。
+async fn ensure_one_design(project: &Project, branch: &str, design: &str, out: &Outcome) -> Result<()> {
+    let base = git(&project.path, &["branch", "--show-current"]).await?;
+    let changed = git(&project.path, &["diff", "--name-only", &format!("{base}...{branch}")]).await?;
+    if !changed.lines().any(|p| p == design) {
+        bail!("架构师没有写设计 {design}。它的回复：{}", out.result.text);
+    }
+    if let Some(other) = changed.lines().find(|p| p.starts_with("docs/设计/") && *p != design) {
+        bail!("一个需求只有一个设计 {design}，多出了 {other}，请合并进去");
+    }
+    if let Some(current) = changed.lines().find(|p| p.starts_with("docs/技术设计/")) {
+        bail!("设计阶段不改现行设计，请撤销对 {current} 的改动，内容写进 {design}");
+    }
+    Ok(())
+}
+
 /// 把这个需求改动了哪些设计、哪些用例写进需求文件头（由系统按分支实际改动记）。
 async fn record_changes(project: &Project, worktree: &Path, id: &str) -> Result<()> {
     let base = git(&project.path, &["branch", "--show-current"]).await?;
     let changed = git(worktree, &["diff", "--name-only", "--diff-filter=d", &format!("{base}...HEAD")]).await?;
     let designs: Vec<String> = changed
         .lines()
-        .filter_map(|p| p.strip_prefix("docs/技术设计/"))
-        .map(|file| format!("[{}](../技术设计/{file})", file.trim_end_matches(".md")))
+        .filter_map(|p| p.strip_prefix("docs/设计/"))
+        .map(|file| format!("[{}](../设计/{file})", file.trim_end_matches(".md")))
         .collect();
     let repo = Repo::open(worktree)?;
     let before = Repo::open(&project.path)?.cases()?;

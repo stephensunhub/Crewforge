@@ -369,12 +369,13 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
         // 项目目录被移走等情况不该让整个界面打不开，打开该项目时会看到具体错误
         let Ok(list) = flow::list(app.root(), p) else { continue };
         for r in list {
-            if running.contains(&(p.id.clone(), r.id.clone())) || r.status == flow::READY || r.status == flow::DONE {
+            if running.contains(&(p.id.clone(), r.id.clone())) || r.status == flow::READY || flow::finished(&r.status) {
                 continue;
             }
             let kind = match r.status.as_str() {
                 flow::APPROVAL => "approval",
                 flow::MERGE_REVIEW => "review",
+                flow::CONFIRM_SPLIT => "split",
                 _ => "stopped",
             };
             out.push(Attention { project_id: p.id.clone(), requirement: r.id, name: r.name, kind });
@@ -470,6 +471,24 @@ pub async fn studio_create_requirement(
 
 #[tauri::command]
 pub async fn studio_advance(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
+}
+
+/// 按建议拆需求，接着做第一个新需求。
+#[tauri::command]
+pub async fn studio_confirm_split(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<Summary> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    let first = flow::confirm_split(&mut app, &target, &requirement).await.map_err(text)?.swap_remove(0);
+    start(handle, studio.inner().clone(), project_id, first.id.clone(), Action::Advance)?;
+    Ok(first)
+}
+
+#[tauri::command]
+pub async fn studio_decline_split(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    flow::decline_split(&mut app, &target, &requirement).await.map_err(text)?;
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 

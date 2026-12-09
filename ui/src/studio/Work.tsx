@@ -6,65 +6,87 @@ import { Transcript } from "./Transcript";
 import type { ChatDetail, Detail, Doc, Entry, Live, MapNode } from "./types";
 
 export const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
-export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成" };
+export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成", 待确认拆分: "确认拆分", 已拆分: "已拆分" };
+/** 不会再往下走的状态 */
+export const finished = (status: string) => status === "完成" || status === "已拆分";
 
-type Tab = "需求" | "设计" | "复核意见" | "用例" | "任务" | "改动";
-const TABS: Tab[] = ["需求", "设计", "复核意见", "用例", "任务", "改动"];
+type Tab = "需求" | "复核意见" | "改动";
+const TABS: Tab[] = ["需求", "复核意见", "改动"];
 
 export function Diff({ text }: { text: string }) {
   return <pre className="diff">{text.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>;
 }
 
 function Progress({ status }: { status: string }) {
-  const step = STEPS.indexOf(status === "待审" ? "实施中" : status);
+  const step = STEPS.indexOf(status === "待审" ? "实施中" : status === "待确认拆分" ? "设计" : status);
+  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分") ? status : s];
   return (
     <ol className="progress" aria-label="进度">
       {STEPS.map((s, i) => (
         <li key={s} className={i < step || status === "完成" ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
-          <i aria-hidden="true" />{STEP_LABEL[status === "待审" && s === "实施中" ? "待审" : s]}
+          <i aria-hidden="true" />{label(s, i)}
         </li>
       ))}
     </ol>
   );
 }
 
-export function RequirementView({ detail }: { detail: Detail }) {
+/** 左边树里选中的是需求的哪一项，给人看的名字。 */
+export function itemName(view: Detail["view"], item: string): string {
+  if (item === "design") return "设计";
+  const id = item.slice(item.indexOf(":") + 1);
+  if (item.startsWith("task:")) return `任务 ${id}`;
+  if (item.startsWith("case:")) return `用例 ${id} ${view.case_items.find((c) => c.id === id)?.title ?? ""}`.trim();
+  return "";
+}
+
+/** item："req" 需求本身；"design"；"task:编号"；"case:编号"。 */
+export function RequirementView({ detail, item, onPick }: { detail: Detail; item: string; onPick: (item: string) => void }) {
   const { view, maps } = detail;
-  const status = view.summary.status;
   const [tab, setTab] = useState<Tab>("需求");
   const [mode, setMode] = useState<"text" | "map">("text");
+  const id = item.slice(item.indexOf(":") + 1);
 
-  const lists: Partial<Record<Tab, [Doc[], string]>> = {
-    需求: [[view.requirement], ""],
-    设计: [view.designs, "还没有技术设计。"],
-    用例: [view.cases, "还没有用例。"],
-  };
-  const list = lists[tab];
-  const tabMap = (docs: Doc[]): MapNode => (docs.length === 1 && maps[docs[0].path]
-    ? maps[docs[0].path]
-    : { label: tab, detail: "", note: "", children: docs.map((d) => maps[d.path]).filter(Boolean) });
+  // 能切成导图的只有整篇文档
+  const docs: Doc[] | null = item === "design" ? view.designs : item === "req" && tab === "需求" ? [view.requirement] : null;
+  const docMap = (list: Doc[]): MapNode => (list.length === 1 && maps[list[0].path]
+    ? maps[list[0].path]
+    : { label: "设计", detail: "", note: "", children: list.map((d) => maps[d.path]).filter(Boolean) });
+  const links = (kind: "task" | "case", ids: string[], has: (id: string) => boolean) => ids.map((x) => (
+    has(x) ? <button key={x} className="link" onClick={() => onPick(`${kind}:${x}`)}>{x}</button> : <span key={x}>{x}</span>
+  ));
 
   let body: ReactNode;
-  if (list) {
-    const [docs, empty] = list;
-    body = docs.length === 0 ? <div className="hint">{empty}</div>
-      : mode === "map" ? <MindMap key={tab} root={tabMap(docs)} />
+  if (docs) {
+    body = docs.length === 0 ? <div className="hint">架构师还没写设计。</div>
+      : mode === "map" ? <MindMap key={item} root={docMap(docs)} />
       : docs.map((d) => (
         <section key={d.path} className="studio-doc">
           <div className="hint">{d.path}</div>
           <Md text={d.content} />
         </section>
       ));
+  } else if (item.startsWith("task:")) {
+    const task = view.tasks.find((t) => t.id === id);
+    body = !task ? <div className="hint">这个任务已经不在了。</div> : (
+      <div className="studio-item">
+        <h3><span className="badge">{task.phase || task.state}</span> {task.id} {task.title}</h3>
+        {task.blocked && <div className="note bad">{task.blocked}</div>}
+        {task.cases.length > 0 && <div className="studio-refs"><span className="hint">要通过的用例</span>{links("case", task.cases, (x) => view.case_items.some((c) => c.id === x))}</div>}
+        {task.depends.length > 0 && <div className="studio-refs"><span className="hint">依赖</span>{links("task", task.depends, (x) => view.tasks.some((t) => t.id === x))}</div>}
+      </div>
+    );
+  } else if (item.startsWith("case:")) {
+    const found = view.case_items.find((c) => c.id === id);
+    body = !found ? <div className="hint">这条用例已经不在了。</div> : (
+      <div className="studio-item">
+        <h3><span className="badge">{found.verify}验证</span> {found.id} {found.title}</h3>
+        <div className="hint">{found.path}</div>
+        <Md text={found.body} />
+      </div>
+    );
   } else if (tab === "复核意见") {
     body = view.review ? <Md text={view.review} /> : <div className="hint">开发还没复核。</div>;
-  } else if (tab === "任务") {
-    body = view.tasks.length === 0 ? <div className="hint">批准之后由架构师拆任务。</div> : view.tasks.map((t) => (
-      <div key={t.id} className="studio-task">
-        <span className="badge">{t.phase || t.state}</span> <b>{t.id}</b> {t.title}
-        {t.blocked && <div className="note bad">{t.blocked}</div>}
-        <div className="hint">{t.cases.length > 0 && `用例 ${t.cases.join("、")}`}{t.depends.length > 0 && ` · 依赖 ${t.depends.join("、")}`}</div>
-      </div>
-    ));
   } else {
     body = view.diff ? <>
       {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
@@ -75,14 +97,19 @@ export function RequirementView({ detail }: { detail: Detail }) {
   return (
     <>
       <div className="center-head">
-        <div className="center-title"><b>{view.summary.id} {view.summary.name}</b><span className="hint">{view.summary.level} · 分支 {view.branch}</span></div>
-        {list && <ViewToggle mode={mode} onChange={setMode} />}
+        <div className="center-title">
+          <b>{item === "req" ? `${view.summary.id} ${view.summary.name}` : itemName(view, item)}</b>
+          <span className="hint">{item === "req" ? `${view.summary.level} · 分支 ${view.branch}` : `需求 ${view.summary.id} ${view.summary.name}`}</span>
+        </div>
+        {docs && <ViewToggle mode={mode} onChange={setMode} />}
       </div>
-      <Progress status={status} />
-      <div className="tabbar">
-        {TABS.map((t) => <button key={t} className={`tab ${t === tab ? "on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
-      </div>
-      <div className={`center-body ${list && mode === "map" ? "fill" : ""}`}>{body}</div>
+      {item === "req" && view.summary.status !== "已拆分" && <Progress status={view.summary.status} />}
+      {item === "req" && (
+        <div className="tabbar">
+          {TABS.map((t) => <button key={t} className={`tab ${t === tab ? "on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
+        </div>
+      )}
+      <div className={`center-body ${docs && mode === "map" ? "fill" : ""}`}>{body}</div>
     </>
   );
 }
@@ -163,8 +190,10 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
 
 const section = (content: string, title: string) => content.split(/^## /m).find((s) => s.startsWith(title))?.slice(title.length).trim() ?? "";
 
-export function SpecChat({ detail, entries, live, onStop, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onApprove, onRevise, onImplement, onAccept, onUnblock, onConfirmSplit, onDeclineSplit }: {
   detail: Detail;
+  /** 中间正在看的设计、任务或用例；提意见时带上 */
+  subject: string;
   entries: Entry[];
   live: Live;
   onStop: () => void;
@@ -174,6 +203,8 @@ export function SpecChat({ detail, entries, live, onStop, onAdvance, onApprove, 
   onImplement: () => void;
   onAccept: () => void;
   onUnblock: (role: string, comment: string) => Promise<void> | void;
+  onConfirmSplit: () => void;
+  onDeclineSplit: () => void;
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
@@ -182,11 +213,16 @@ export function SpecChat({ detail, entries, live, onStop, onAdvance, onApprove, 
   const [role, setRole] = useState("架构师");
   const [handler, setHandler] = useState("开发");
   const [comment, setComment] = useState("");
+  // 看着用例时默认找测试，看着设计时找架构师
+  const about = subject.startsWith("用例") ? "测试" : subject === "设计" ? "架构师" : "";
+  useEffect(() => { if (about) setRole(about); }, [about]);
   const writing = !running && (blocked !== undefined || (step >= 0 && step <= STEPS.indexOf("待批准")));
   const goal = section(view.requirement.content, "目标");
 
   const act = (label: string, run: () => void) => <button className="btn primary" onClick={run}>{label}</button>;
-  const [say, button]: [string, ReactNode] = status === "待批准" ? ["设计和用例好了。批准后合进主分支，然后拆任务。", act("批准设计和用例", onApprove)]
+  const [say, button]: [string, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求：", <>{act("按建议拆", onConfirmSplit)}<button className="btn" onClick={onDeclineSplit}>按一个需求写</button></>]
+    : status === "已拆分" ? ["已经拆成其他需求，这个到此为止。", null]
+    : status === "待批准" ? ["设计和用例好了，在左边点开看。批准后合进主分支，然后拆任务。", act("批准设计和用例", onApprove)]
     : status === "待实施" ? ["任务清单就绪。按依赖顺序逐个做：写测试 → 实现 → 检查通过后合并。", act("开始实施", onImplement)]
     : status === "待审" ? ["改了检查配置，或需求是高风险。看过中间的“改动”页再合并。", act("看过了，合并并继续", onAccept)]
     : status === "实施中" ? (blocked ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null] : ["从当前任务接着做。", act("继续实施", onImplement)])
@@ -195,7 +231,8 @@ export function SpecChat({ detail, entries, live, onStop, onAdvance, onApprove, 
 
   const send = async () => {
     if (!comment.trim() || !writing) return;
-    await (blocked ? onUnblock(handler, comment) : onRevise(role, comment));
+    const text = subject ? `针对${subject}：\n${comment}` : comment;
+    await (blocked ? onUnblock(handler, text) : onRevise(role, text));
     setComment("");
   };
 
@@ -216,12 +253,14 @@ export function SpecChat({ detail, entries, live, onStop, onAdvance, onApprove, 
         {running ? <Running onStop={onStop} /> : (
           <div className="chat-card">
             <div>{say}</div>
+            {view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}
             {button && <div className="studio-actions">{button}</div>}
           </div>
         )}
       </Stream>
+      {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
       <Composer value={comment} onChange={setComment} onSubmit={send}
-        placeholder={blocked ? "写下你的决定和意见" : writing ? "写下要改什么：设计找架构师，用例找测试" : running ? "执行中，结束后可以继续说" : "批准之后这里不能再改设计和用例"}>
+        placeholder={blocked ? "写下你的决定和意见" : writing ? "写下要改什么：设计找架构师，用例找测试" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "已拆分" ? "这个需求已经拆分" : "批准之后这里不能再改设计和用例"}>
         <label className="hint">给
           <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
             {(blocked ? ["开发", "测试"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}

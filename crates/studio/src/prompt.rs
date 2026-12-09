@@ -41,11 +41,13 @@ fn section(text: &str, name: &str) -> Option<String> {
 pub fn first_message(workdir: &Path, requirement_file: Option<&Path>, task_line: Option<&str>, instruction: &str) -> String {
     let mut parts = Vec::new();
     let relative = requirement_file.map(|f| f.strip_prefix(workdir).unwrap_or(f).to_string_lossy().into_owned()).unwrap_or_default();
+    let design = requirement_file.and_then(Path::file_name).map(|f| format!("docs/设计/{}", f.to_string_lossy())).unwrap_or_default();
     for (title, path) in [
         ("项目目标与边界", "docs/范围.md"),
         ("公司工程规范", "rules/公司规范.md"),
         ("项目入口", "AGENTS.md"),
         ("本次需求", relative.as_str()),
+        ("本次需求的设计", design.as_str()),
     ] {
         if let Ok(content) = std::fs::read_to_string(workdir.join(path)) {
             parts.push(format!("# {title}（{path}）\n\n{}", content.trim()));

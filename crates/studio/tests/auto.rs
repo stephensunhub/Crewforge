@@ -40,7 +40,7 @@ struct Fixture {
     project: Project,
 }
 
-const ARCHITECT: &str = "mkdir -p docs/技术设计; echo '# 退款' > docs/技术设计/退款.md";
+const ARCHITECT: &str = "mkdir -p docs/设计; echo '# 退款' > docs/设计/001-需求0.md";
 const TESTER: &str = "mkdir -p docs/用例; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动　需求：001\\n\\n应当允许。\\n' > docs/用例/退款.md";
 
 async fn fixture(requirements: usize) -> Fixture {
@@ -124,7 +124,7 @@ async fn failures_and_busy_requirements_stop_it() {
     f.fake("true");
     f.switch(true, 0);
     let stop = f.run(&Seen::default()).await;
-    assert!(stop.reason.contains("没有写技术设计"), "{}", stop.reason);
+    assert!(stop.reason.contains("没有写设计"), "{}", stop.reason);
     assert_eq!(stop.calls, 1);
 
     let mut f = fixture(1).await;

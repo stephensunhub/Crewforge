@@ -71,6 +71,8 @@ pub fn run() {
             studio::studio_create_requirement,
             studio::studio_advance,
             studio::studio_approve,
+            studio::studio_confirm_split,
+            studio::studio_decline_split,
             studio::studio_revise,
             studio::studio_respond_approval,
             studio::usage_overview,

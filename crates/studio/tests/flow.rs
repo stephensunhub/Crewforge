@@ -41,7 +41,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-const ARCHITECT: &str = "mkdir -p docs/技术设计; echo '# 退款' > docs/技术设计/退款.md";
+const ARCHITECT: &str = "mkdir -p docs/设计; echo '# 退款' > docs/设计/001-退款.md";
 const TESTER: &str = "mkdir -p docs/用例; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动　需求：001\\n\\n应当允许。\\n' > docs/用例/退款.md";
 const SPLIT: &str = "mkdir -p docs/任务; printf '# 001 退款 任务\\n\\n- [ ] 001-1 实现（C-退款-001）\\n\\n## 进度\\n' > docs/任务/001-退款.md";
 
@@ -95,12 +95,12 @@ async fn one_sentence_to_an_approved_task_list() {
     assert_eq!(view.summary.status, "待批准", "只在批准处停下：{}", view.error);
     assert_eq!(*seen.0.lock().unwrap(), ["架构师", "开发", "测试"]);
     assert_eq!(view.review, "复核：没有问题");
-    assert_eq!(view.designs[0].path, "docs/技术设计/退款.md");
+    assert_eq!(view.designs[0].path, "docs/设计/001-退款.md");
     assert_eq!(view.cases[0].path, "docs/用例/退款.md");
-    assert!(view.requirement.content.contains("改动设计：[退款](../技术设计/退款.md)"), "{}", view.requirement.content);
+    assert!(view.requirement.content.contains("改动设计：[001-退款](../设计/001-退款.md)"), "{}", view.requirement.content);
     assert!(view.requirement.content.contains("改动用例：C-退款-001"));
     assert_eq!(flow::list(f.app.root(), &f.project).unwrap()[0].status, "待批准");
-    assert!(!f.main_has("docs/技术设计/退款.md"), "批准前不进主分支");
+    assert!(!f.main_has("docs/设计/001-退款.md"), "批准前不进主分支");
 
     flow::approve(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let view = f.view();
@@ -108,7 +108,7 @@ async fn one_sentence_to_an_approved_task_list() {
     assert_eq!(view.tasks.len(), 1);
     assert_eq!(view.tasks[0].cases, ["C-退款-001"]);
     assert!(view.requirement.content.contains("\n批准：20"));
-    for path in ["docs/技术设计/退款.md", "docs/用例/退款.md", "docs/任务/001-退款.md"] {
+    for path in ["docs/设计/001-退款.md", "docs/用例/退款.md", "docs/任务/001-退款.md"] {
         assert!(f.main_has(path), "主分支缺少 {path}");
     }
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
@@ -128,7 +128,7 @@ async fn failures_stop_the_flow_and_can_be_continued() {
     assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
     let view = f.view();
     assert_eq!(view.summary.status, "设计");
-    assert!(view.error.contains("没有写技术设计"), "{}", view.error);
+    assert!(view.error.contains("没有写设计"), "{}", view.error);
     assert!(!f.messages().contains("上一次停下的原因"));
 
     // 复核的开发动了文件：不提交，停在复核
@@ -164,7 +164,7 @@ async fn only_problems_with_the_work_are_told_to_the_next_run() {
     f.fake(ARCHITECT, "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let messages = f.messages();
-    assert!(messages.contains("没有写技术设计") && !messages.contains("返回结果前退出"), "{messages}");
+    assert!(messages.contains("没有写设计") && !messages.contains("返回结果前退出"), "{messages}");
     assert_eq!(messages.matches("上一次停下的原因").count(), 1, "后面的步骤不再带：{messages}");
 }
 
@@ -177,19 +177,19 @@ async fn revise_before_approval_and_refuse_to_approve_when_checks_fail() {
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
 
     // 改出一个坏链接：批准时被项目自己的检查拦住
-    f.fake("echo '见 [没有](不存在.md)' >> docs/技术设计/退款.md", "true", TESTER, SPLIT);
+    f.fake("echo '见 [没有](不存在.md)' >> docs/设计/001-退款.md", "true", TESTER, SPLIT);
     flow::revise(&mut f.app, &f.project, "001", Role::Architect, "加个链接", &Deny, &seen).await.unwrap();
     let error = flow::approve(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap_err().to_string();
     assert!(error.contains("链接指向不存在的文件"), "{error}");
     assert_eq!(f.view().summary.status, "待批准");
-    assert!(!f.main_has("docs/技术设计/退款.md"));
+    assert!(!f.main_has("docs/设计/001-退款.md"));
 
-    f.fake("echo '# 退款' > docs/技术设计/退款.md", "true", TESTER, "true");
+    f.fake("echo '# 退款' > docs/设计/001-退款.md", "true", TESTER, "true");
     flow::revise(&mut f.app, &f.project, "001", Role::Architect, "去掉链接", &Deny, &seen).await.unwrap();
     // 批准通过，但拆任务时架构师没写出清单
     assert!(flow::approve(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
     assert_eq!(f.view().summary.status, "拆任务");
-    assert!(f.main_has("docs/技术设计/退款.md"), "批准的设计已经进主分支");
+    assert!(f.main_has("docs/设计/001-退款.md"), "批准的设计已经进主分支");
     assert!(flow::revise(&mut f.app, &f.project, "001", Role::Tester, "太晚了", &Deny, &seen).await.is_err());
 
     f.fake(ARCHITECT, "true", TESTER, SPLIT);
@@ -215,11 +215,11 @@ async fn project_files_are_listed_and_read_only_inside_the_workspace() {
     let main = files::list(&root, &f.project, "").await.unwrap();
     assert!(main.files.contains(&"AGENTS.md".to_string()) && main.files.contains(&"data.bin".to_string()));
     assert!(!main.files.iter().any(|p| p.starts_with("ignored/") || p.starts_with(".git/")), "{:?}", main.files);
-    assert!(!main.files.contains(&"docs/技术设计/退款.md".to_string()), "还没批准的设计不在主目录");
+    assert!(!main.files.contains(&"docs/设计/001-退款.md".to_string()), "还没批准的设计不在主目录");
 
     let branch = files::list(&root, &f.project, "001").await.unwrap();
-    assert!(branch.changed.contains(&"docs/技术设计/退款.md".to_string()), "{:?}", branch.changed);
-    assert!(files::read(&root, &f.project, "001", "docs/技术设计/退款.md").unwrap().text.contains("退款"));
+    assert!(branch.changed.contains(&"docs/设计/001-退款.md".to_string()), "{:?}", branch.changed);
+    assert!(files::read(&root, &f.project, "001", "docs/设计/001-退款.md").unwrap().text.contains("退款"));
     assert_eq!(files::read(&root, &f.project, "", "data.bin").unwrap().note, "不是文本文件");
 
     for bad in ["../secret", "outside/secret", ".git/config", "没有.md"] {
@@ -227,4 +227,80 @@ async fn project_files_are_listed_and_read_only_inside_the_workspace() {
     }
     assert!(files::list(&root, &f.project, "../x").await.is_err());
     assert!(files::list(&root, &f.project, "009").await.is_err());
+}
+
+/// 架构师回复“需要拆需求”后直接结束。
+const SUGGEST: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"需要拆需求：两件事能分开上线\n- 退款：7 天内可退\n- 开(发)票：可以开票","usage":{}}'; exit 0"#;
+
+#[tokio::test]
+async fn two_things_in_one_requirement_are_split_after_confirmation() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款和开票", "L", "退款，还要开票").await.unwrap();
+    assert!(flow::confirm_split(&mut f.app, &f.project, "001").await.is_err(), "没建议过不能拆");
+
+    f.fake(SUGGEST, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待确认拆分", "{}", view.error);
+    assert_eq!(view.proposals.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["退款", "开发票"], "名称里不能进文件名的字符去掉");
+    assert!(view.designs.is_empty());
+
+    let made = flow::confirm_split(&mut f.app, &f.project, "001").await.unwrap();
+    assert_eq!(made.iter().map(|s| (s.id.as_str(), s.level.as_str(), s.status.as_str())).collect::<Vec<_>>(), [("002", "L", "设计"), ("003", "L", "设计")]);
+    let list = flow::list(f.app.root(), &f.project).unwrap();
+    assert_eq!(list[0].status, "已拆分");
+    assert!(flow::confirm_split(&mut f.app, &f.project, "001").await.is_err(), "不能拆两次");
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap().len(), 3);
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn declining_the_split_writes_one_design() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款和开票").await.unwrap();
+    f.fake(SUGGEST, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+
+    flow::decline_split(&mut f.app, &f.project, "001").await.unwrap();
+    assert_eq!(f.view().summary.status, "设计");
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待批准", "{}", f.view().error);
+    assert!(f.messages().contains("按一个需求写"));
+}
+
+#[tokio::test]
+async fn a_requirement_has_exactly_one_design_and_lists_only_its_own_documents() {
+    let mut f = fixture();
+    // 主分支上已经有别的现行设计和别的需求的用例
+    for (path, text) in [
+        ("docs/技术设计/订单.md", "# 订单\n"),
+        ("docs/用例/订单.md", "# 订单\n\n## C-订单-001 可下单\n类型：集成　验证：人工　需求：009\n\n应当允许。\n"),
+    ] {
+        let full = f.project.path.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, text).unwrap();
+    }
+    git(&f.project.path, &["add", "-A"]);
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "已有内容", "--no-verify"]);
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    assert!(f.view().designs.is_empty() && f.view().case_items.is_empty(), "刚建的需求名下什么都没有");
+
+    f.fake("mkdir -p docs/设计; echo '# 退款' > docs/设计/001-退款.md; echo '# 另一份' > docs/设计/001-另一份.md", "true", TESTER, SPLIT);
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert!(f.view().error.contains("只有一个设计"), "{}", f.view().error);
+    f.fake("rm docs/设计/001-另一份.md; echo '改了' >> docs/技术设计/订单.md", "true", TESTER, SPLIT);
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert!(f.view().error.contains("不改现行设计"), "{}", f.view().error);
+
+    f.fake("printf '# 订单\\n' > docs/技术设计/订单.md", "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待批准", "{}", view.error);
+    assert_eq!(view.designs.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["docs/设计/001-退款.md"]);
+    assert_eq!(view.case_items.iter().map(|c| (c.id.as_str(), c.verify.as_str(), c.path.as_str())).collect::<Vec<_>>(), [("C-退款-001", "自动", "docs/用例/退款.md")]);
+    assert_eq!(view.cases.len(), 1);
 }

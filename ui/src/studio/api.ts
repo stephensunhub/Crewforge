@@ -14,6 +14,8 @@ export const api = {
   createRequirement: (projectId: string, name: string, level: string, goal: string) =>
     invoke<Summary>("studio_create_requirement", { projectId, name, level, goal }),
   advance: (projectId: string, requirement: string) => invoke<void>("studio_advance", { projectId, requirement }),
+  confirmSplit: (projectId: string, requirement: string) => invoke<Summary>("studio_confirm_split", { projectId, requirement }),
+  declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),
   approve: (projectId: string, requirement: string) => invoke<void>("studio_approve", { projectId, requirement }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),
