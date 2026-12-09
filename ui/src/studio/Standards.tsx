@@ -37,21 +37,30 @@ function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: {
                 <ul className="check-problems">{upgrade.problems.map((p) => <li key={p}>{p}</li>)}</ul>
               </div>
             )}
-            <div className="studio-actions">
-              <button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /></button>
-              <button className="btn" onClick={onDiscard} title="放弃升级" aria-label="放弃升级"><StateIcon name="undo" /></button>
-            </div>
             <Diff text={upgrade.diff} />
           </section>
         ) : upgrade?.outdated ? (
           <section className="chat-card">
             <b>框架副本有新版 {upgrade.builtin}（项目里是 {upgrade.version || "未知"}）</b>
             <div className="hint">升级会在单独的分支上换好新版：换掉 agent-playbook/ 下的文件、改接入记录里的版本、在入口文档里补新约定、让 scripts/check 带上链接检查（旧的项目本地检查脚本会换成框架里的）。改动列给你看，同意后才合并；不经过模型。</div>
-            <div className="studio-actions"><button className="btn primary" onClick={onPrepare} title={`准备升级到 ${upgrade.builtin}`} aria-label={`准备升级到 ${upgrade.builtin}`}><StateIcon name="upload" /></button></div>
           </section>
         ) : null}
         <div className="hint">检查用例、任务、设计、地图和总体设计之间的引用和格式，只读，不会改任何文件。Crewforge 依赖这些格式才能正确显示；有问题时先改对，再继续做需求。结果是读取这一刻主目录里的文件。</div>
       </div>
+      {upgrade && upgrade.files.length > 0 ? (
+        <div className="next-bar">
+          <div>升级到 {upgrade.builtin} 的改动在上面，看过没问题就写进项目。</div>
+          <div className="studio-actions">
+            <button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /> 写进项目</button>
+            <button className="btn" onClick={onDiscard} title="放弃升级" aria-label="放弃升级"><StateIcon name="undo" /> 放弃升级</button>
+          </div>
+        </div>
+      ) : upgrade?.outdated ? (
+        <div className="next-bar">
+          <div>框架副本有新版 {upgrade.builtin}，可以升级。</div>
+          <div className="studio-actions"><button className="btn primary" onClick={onPrepare} title={`准备升级到 ${upgrade.builtin}`} aria-label={`准备升级到 ${upgrade.builtin}`}><StateIcon name="upload" /> 准备升级到 {upgrade.builtin}</button></div>
+        </div>
+      ) : null}
     </>
   );
 }

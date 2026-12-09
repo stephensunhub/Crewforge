@@ -26,21 +26,24 @@ export function OverallPage({ file, section, scaffold, onScaffold, draft, onAcce
         {draft && (
           <div className="note warn">
             <b><StateIcon name="pencil" label="草稿" />：</b>这是架构师写的，还没写进项目，主分支上现在没有总体设计。看过没问题就写进项目；要改的话在右边的架构会话里说。
-            <div className="studio-actions"><button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /></button></div>
           </div>
         )}
         <Md text={picked ? picked.detail : file.content} />
         <div className="hint">项目级的，需求不能改；要改架构，在右边的架构会话里和架构师说。架构图后续由系统按“总体架构”里的组成表生成。</div>
-        {!draft && <section className="chat-card">
-          <b>下一步：搭项目骨架</b>
-          {scaffold
-            ? <div className="hint">已经有骨架需求 {scaffold.id}（{scaffold.status}），在左边“需求”里继续。</div>
-            : <>
-                <div className="hint">按总体设计建一个需求：由架构师写设计、拆任务并亲自搭工程、配置、脚本和测试门禁（不经开发和测试）；每步点继续，做完后看过改动才合并。</div>
-                <div className="studio-actions"><button className="btn primary" onClick={onScaffold} title="按总体设计创建骨架需求" aria-label="按总体设计创建骨架需求"><StateIcon name="layers" /></button></div>
-              </>}
-        </section>}
+        {!draft && scaffold && <div className="hint">下一步：搭项目骨架——已经有骨架需求 {scaffold.id}（{scaffold.status}），在左边“需求”里继续。</div>}
       </div>
+      {draft && (
+        <div className="next-bar">
+          <div>架构师写的总体设计还是草稿，看过没问题就写进项目。</div>
+          <div className="studio-actions"><button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /> 写进项目</button></div>
+        </div>
+      )}
+      {!draft && !scaffold && (
+        <div className="next-bar">
+          <div><b>下一步：搭项目骨架</b><div className="hint">按总体设计建一个需求：由架构师写设计、拆任务并亲自搭工程、配置、脚本和测试门禁（不经开发和测试）；每步点继续，做完后看过改动才合并。</div></div>
+          <div className="studio-actions"><button className="btn primary" onClick={onScaffold} title="按总体设计创建骨架需求" aria-label="按总体设计创建骨架需求"><StateIcon name="layers" /> 创建骨架需求</button></div>
+        </div>
+      )}
     </>
   );
 }
