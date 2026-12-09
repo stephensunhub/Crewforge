@@ -5,6 +5,11 @@ import type { Entry, Live } from "./types";
 
 const ROLE: Record<string, string> = { architect: "架构师", tester: "测试", developer: "开发" };
 export const PURPOSE: Record<string, string> = { design: "写设计", review: "复核设计", cases: "写用例", split: "拆任务", revise: "按意见修改", discuss: "讨论", arch: "架构会话", compact: "压缩会话", setup: "搭测试框架", test: "写测试", implement: "实现", maps: "更新地图", vibe: "小改动", manual: "手动执行" };
+const PURPOSE_ICON: Record<string, string> = { design: "pencil", review: "search", cases: "spec", split: "branch", revise: "refresh", discuss: "chat", arch: "arch", compact: "compress", setup: "gear", test: "flask", implement: "code", maps: "map", vibe: "bolt", manual: "hand" };
+/** 执行用途：一个图标，文字在悬停提示里；没见过的用途退回文字。 */
+export function PurposeIcon({ purpose }: { purpose: string }) {
+  return PURPOSE_ICON[purpose] ? <StateIcon name={PURPOSE_ICON[purpose]} label={PURPOSE[purpose]} /> : <>{purpose}</>;
+}
 
 type Result = { content: string; is_error: boolean };
 const text = (value: unknown) => (typeof value === "string" ? value : value == null ? "" : JSON.stringify(value, null, 2));
@@ -97,7 +102,7 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
             }
             return (
               <details key={i} className="run-start">
-                <summary><span className={`who ${e.role}`}>{ROLE_ICON[e.role] ? <StateIcon name={ROLE_ICON[e.role]} label={ROLE[e.role]} /> : ROLE[e.role] ?? e.role}</span>{PURPOSE[purpose] ?? purpose}<span className="hint">{new Date(e.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}{text(e.data.model) && ` · ${text(e.data.model)}`}</span></summary>
+                <summary><span className={`who ${e.role}`}>{ROLE_ICON[e.role] ? <StateIcon name={ROLE_ICON[e.role]} label={ROLE[e.role]} /> : ROLE[e.role] ?? e.role}</span><PurposeIcon purpose={purpose} /><span className="hint">{new Date(e.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}{text(e.data.model) && ` · ${text(e.data.model)}`}</span></summary>
                 <div className="hint" style={{ whiteSpace: "pre-wrap" }}>{instruction}</div>
               </details>
             );

@@ -363,7 +363,6 @@ label.tog input { width: auto; }
 .page.narrow { max-width: 760px; width: 100%; margin: 0 auto; }
 .page-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
 .page-head h2 { margin: 0 0 2px; font-size: 18px; }
-.path-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .setting { display: grid; gap: 4px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .group-title { margin: 0 0 10px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
 .split { flex: 1; min-height: 0; display: flex; }
@@ -431,3 +430,4 @@ button.u-cell:hover { background: var(--panel-2); }
 .mitem-group { padding: 10px 10px 2px; color: var(--muted); font-size: 11px; letter-spacing: .06em; }
 .step-no { font-variant-numeric: tabular-nums; margin-right: 2px; }
 .u-seg .u-n { margin-left: 3px; font-variant-numeric: tabular-nums; }
+.icon + .icon { margin-left: 4px; }
