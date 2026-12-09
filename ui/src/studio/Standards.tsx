@@ -1,5 +1,5 @@
 // 规范页：本项目的约定、通用协议、门禁状态。只读。
-import { StateIcon, Md } from "../common";
+import { StateIcon, Md, Th } from "../common";
 import { Diff } from "./Work";
 import type { Standards, UpgradeView } from "./types";
 
@@ -82,7 +82,7 @@ export function StandardsPage({ standards, path, upgrade, onPrepare, onAccept, o
       <div className="center-body">
         {standards.problem ? <div className="note warn">{standards.problem}</div> : (
           <table className="md-table">
-            <thead><tr><th>门禁</th><th>状态</th><th>说明</th></tr></thead>
+            <thead><tr><Th icon="shield" label="门禁" /><Th icon="check-circle" label="状态" /><Th icon="doc" label="说明" /></tr></thead>
             <tbody>
               {standards.gates.map((g) => (
                 <tr key={g.name}>
@@ -96,7 +96,7 @@ export function StandardsPage({ standards, path, upgrade, onPrepare, onAccept, o
         )}
         {standards.skips.length > 0 && (
           <table className="md-table">
-            <thead><tr><th>登记的跳过</th><th>原因</th><th>负责人</th><th>到期</th></tr></thead>
+            <thead><tr><Th icon="next" label="登记的跳过" /><Th icon="chat" label="原因" /><Th icon="person" label="负责人" /><Th icon="calendar" label="到期" /></tr></thead>
             <tbody>
               {standards.skips.map((s) => <tr key={s.path}><td>{s.path}</td><td>{s.reason}</td><td>{s.owner}</td><td>{s.until}</td></tr>)}
             </tbody>

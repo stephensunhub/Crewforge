@@ -60,6 +60,11 @@ const ICONS: Record<string, ReactNode> = {
   "level-m": <path d="M5 12V9M8 12V6" />,
   "level-l": <path d="M4 12V9M8 12V6M12 12V3" />,
   lock: <path d="M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2" />,
+  coin: <><circle cx="8" cy="8" r="6" /><path d="M9.8 6.2C9.3 5.5 8.7 5.2 8 5.2c-1 0-1.80.6-1.8 1.4 0 .900.8 1.2 1.8 1.40s1.80.5 1.8 1.4c0 .800-.800 1.4-1.8 1.4-.800 0-1.5-.4-1.9-1M8 4v1.2M8 10.8V12" /></>,
+  eye: <><path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" /><circle cx="8" cy="8" r="1.8" /></>,
+  percent: <><path d="M12 4L4 12" /><circle cx="5" cy="5" r="1.3" /><circle cx="11" cy="11" r="1.3" /></>,
+  flag: <path d="M4 14V2.5M4 3h8l-1.5 2.5L12 8H4" />,
+  avg: <path d="M3 6c1-1 2-1 3 0s2 1 3 0 2-1 3 0M3 10c1-1 2-1 3 0s2 1 3 0 2-1 3 0" />,
   layers: <path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" />,
   folder: <path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />,
   download: <path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10" />,
@@ -85,6 +90,11 @@ export function StateIcon({ name, label, spin }: { name: keyof typeof ICONS | st
 
 /** 角色（中文名或英文键）对应的图标。 */
 export const ROLE_ICON: Record<string, string> = { 架构师: "arch", architect: "arch", 测试: "flask", tester: "flask", 开发: "code", developer: "code", 你: "person" };
+
+/** 表头：一个图标，文字放悬停提示。 */
+export function Th({ icon, label }: { icon: string; label: string }) {
+  return <th title={label} aria-label={label}><StateIcon name={icon} /></th>;
+}
 
 export function Modal({ title, onClose, children, width = 520 }: { title: string; onClose: () => void; children: ReactNode; width?: number }) {
   return (

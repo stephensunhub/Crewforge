@@ -61,13 +61,13 @@ export function SessionPage({ session, onJump }: { session: AgentSession | undef
       <div className="center-body">
         <table className="md-table">
           <tbody>
-            <tr><td>会话号</td><td><code>{session.id}</code></td></tr>
-            <tr><td>引擎</td><td>{session.engine}{session.model && ` · ${session.model}`}{session.read_only && <> · <StateIcon name="lock" label="只读" /></>}</td></tr>
-            {session.kind === "准备" && <tr><td>说明</td><td>这是已经取消的旧“项目准备”功能留下的会话，不对应任何需求。现在选型和总体架构都在“总体设计”里的架构会话中做。</td></tr>}
-            {session.requirement && <tr><td>关联的需求</td><td>{session.requirement} {session.requirement_name}（{session.requirement_status || "状态未知"}）</td></tr>}
-            <tr><td>执行了</td><td>{session.runs.length} 轮{money(session.cost_usd) && ` · 费用约 ${money(session.cost_usd)}`}</td></tr>
-            <tr><td>改过的文件</td><td>{session.changed.length === 0 ? "没有改过文件" : session.changed.join("、")}</td></tr>
-            <tr><td>在终端里接着说</td><td><code>claude --resume {session.id}</code>（要先进到这个会话的工作区；需求里的“接管”按钮会自动做）</td></tr>
+            <tr><td title="会话号"><StateIcon name="tag" label="会话号" /></td><td><code>{session.id}</code></td></tr>
+            <tr><td title="引擎"><StateIcon name="gear" label="引擎" /></td><td>{session.engine}{session.model && ` · ${session.model}`}{session.read_only && <> · <StateIcon name="lock" label="只读" /></>}</td></tr>
+            {session.kind === "准备" && <tr><td title="说明"><StateIcon name="doc" label="说明" /></td><td>这是已经取消的旧“项目准备”功能留下的会话，不对应任何需求。现在选型和总体架构都在“总体设计”里的架构会话中做。</td></tr>}
+            {session.requirement && <tr><td title="关联的需求"><StateIcon name="spec" label="关联的需求" /></td><td>{session.requirement} {session.requirement_name}（{session.requirement_status || "状态未知"}）</td></tr>}
+            <tr><td title="执行了"><StateIcon name="refresh" label="执行了" /></td><td>{session.runs.length} 轮{money(session.cost_usd) && ` · 费用约 ${money(session.cost_usd)}`}</td></tr>
+            <tr><td title="改过的文件"><StateIcon name="pencil" label="改过的文件" /></td><td>{session.changed.length === 0 ? "没有改过文件" : session.changed.join("、")}</td></tr>
+            <tr><td title="在终端里接着说"><StateIcon name="terminal" label="在终端里接着说" /></td><td><code>claude --resume {session.id}</code>（要先进到这个会话的工作区；需求里的“接管”按钮会自动做）</td></tr>
           </tbody>
         </table>
         <h3 className="ses-h">每一轮</h3>

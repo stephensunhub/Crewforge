@@ -1,5 +1,5 @@
 // 模型页：执行引擎和可选模型，以及三个角色各用什么。数据在应用数据目录的 settings.toml 和 roles.toml。
-import { StateIcon } from "./common";
+import { StateIcon, Th } from "./common";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./studio/api";
 import type { Engine, Model, ModelsPage } from "./studio/types";
@@ -72,7 +72,7 @@ function Roles({ page, act }: { page: ModelsPage; act: Act }) {
     <>
       <div className="page-head"><div><h2>角色与模型</h2><div className="hint">改动对下一次执行生效。换引擎后，原来的会话不再续接。</div></div></div>
       <table className="cost-table">
-        <thead><tr><th>角色</th><th>引擎</th><th>模型</th></tr></thead>
+        <thead><tr><Th icon="person" label="角色" /><Th icon="gear" label="引擎" /><Th icon="cube" label="模型" /></tr></thead>
         <tbody>{page.roles.map((r) => {
           const options = page.models.filter((m) => m.provider === r.engine && (m.enabled || m.model_id === r.model));
           return (
@@ -134,7 +134,7 @@ function EnginePanel({ engine, models, busy, act }: { engine: Engine; models: Mo
           {copilot && <button className="btn" disabled={busy === "discover"} title="读取 Copilot CLI 自己列出的模型" onClick={() => void act("discover", () => api.discoverCopilotModels(), "已读取 Copilot 的模型清单")}aria-label="读取模型清单"><StateIcon name="refresh" /></button>}
         </div>
         <table className="cost-table">
-          <thead><tr><th>模型</th><th>说明</th><th>启用</th><th></th></tr></thead>
+          <thead><tr><Th icon="cube" label="模型" /><Th icon="doc" label="说明" /><Th icon="check" label="启用" /><th></th></tr></thead>
           <tbody>{models.map((m) => (
             <tr key={m.model_id}>
               <td><b>{m.label && m.label !== m.model_id ? m.label : m.model_id}</b>{m.label && m.label !== m.model_id && <div className="hint"><code>{m.model_id}</code></div>}</td>
