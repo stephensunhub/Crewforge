@@ -108,13 +108,23 @@ async fn design_in_its_own_workspace_waits_for_approval_and_then_merges() {
     assert_eq!(view.messages.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["人", "架构师", "系统"]);
     assert!(view.messages[2].text.contains("这一轮改了") && view.messages[2].text.contains("总体设计.md"), "{:?}", view.messages[2]);
     assert!(!f.main_has("docs/技术设计/总体设计.md"), "批准之前主分支没有");
+    // 但“总体设计”标签能看到草稿：内容和小节都有
+    let draft = view.draft.as_ref().expect("等批准的改动里有总体设计");
+    assert!(draft.content.contains("Python") && draft.map.children.iter().any(|c| c.label == "技术栈"), "{draft:?}");
     // 独立的工作区和分支，不和需求的混在一起
     let manager = crewforge_engine::workspace::WorkspaceManager::new(f.app.root());
     assert_ne!(manager.worktree_path(&f.project.path, ARCH), manager.worktree_path(&f.project.path, "001"));
     assert_eq!(git(&manager.worktree_path(&f.project.path, ARCH), &["branch", "--show-current"]), "arch");
 
+    // 再问一句、这一轮没有新改动：要说之前的改动还在等批准，不能说“没有变化”
+    f.fake("true", "还在这里");
+    f.send("做到哪了？").await.unwrap();
+    let note = f.view().await.messages.last().unwrap().text.clone();
+    assert!(note.contains("没有新的改动") && note.contains("总体设计.md") && note.contains("还没写进项目") && !note.contains("没有变化"), "{note}");
+    assert!(f.view().await.draft.is_some());
+
     arch::accept(&mut f.app, &f.project, &Quiet).await.unwrap();
-    assert!(f.main_has("docs/技术设计/总体设计.md") && f.view().await.files.is_empty());
+    assert!(f.main_has("docs/技术设计/总体设计.md") && f.view().await.files.is_empty() && f.view().await.draft.is_none());
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
     // 文档页把它单独成组
     let docs = crewforge_studio::docs::view(&f.app, &f.project).await.unwrap();

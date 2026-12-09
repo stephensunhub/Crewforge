@@ -37,6 +37,8 @@ pub struct View {
     pub error: String,
     /// 已经有会话了（压缩只对已有的会话有意义）
     pub has_session: bool,
+    /// 等你批准的改动里有总体设计时，它的内容：主分支上还没有的时候，“总体设计”标签显示这份草稿
+    pub draft: Option<crate::docs::DocFile>,
 }
 
 fn say(app: &mut AppData, project: &Project, from: &str, text: &str) -> Result<()> {
@@ -78,7 +80,18 @@ pub async fn view(app: &AppData, project: &Project) -> Result<View> {
         let base = git(&project.path, &["branch", "--show-current"]).await?;
         git(&worktree, &["diff", &format!("{base}...HEAD")]).await?.chars().take(DIFF_LIMIT).collect()
     };
-    Ok(View { messages, files, diff, error: flow::stopped_because(app, project, ARCH)?.unwrap_or_default(), has_session: has_session(app, project)? })
+    let draft = if files.iter().any(|f| f == OVERALL) {
+        let worktree = crewforge_engine::workspace::WorkspaceManager::new(app.root()).worktree_path(&project.path, ARCH);
+        std::fs::read_to_string(worktree.join(OVERALL)).ok().map(|content| crate::docs::DocFile {
+            path: OVERALL.into(),
+            group: "总体设计草稿".into(),
+            map: crate::docs::doc_map(OVERALL, &content),
+            content,
+        })
+    } else {
+        None
+    };
+    Ok(View { messages, files, diff, error: flow::stopped_because(app, project, ARCH)?.unwrap_or_default(), has_session: has_session(app, project)?, draft })
 }
 
 /// 架构师改过的文档里不合格的格式；没写的不算问题。
@@ -116,7 +129,11 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, message: &str, 
         }
         say(app, project, "架构师", &out.result.text)?;
         // 每一轮结束都明说改了什么：只看架构师的回复，看不出它有没有动文件
-        let summary = if out.changed.is_empty() {
+        let waiting = unmerged(app, project).await?;
+        let summary = if out.changed.is_empty() && !waiting.is_empty() {
+            // 这一轮没动，但之前改的还没写进项目：不能说“没有变化”，免得以为什么都没做
+            format!("这一轮没有新的改动。之前改的 {} 还没写进项目，等你看过后点“看过了，写进项目”。", waiting.join("、"))
+        } else if out.changed.is_empty() {
             "这一轮没有改动任何文件（架构师只是回复或提问），项目里的文档没有变化。".to_string()
         } else {
             format!("这一轮改了：{}。这些改动还没写进项目，在下面看对比，同意后点“看过了，写进项目”。", out.changed.join("、"))

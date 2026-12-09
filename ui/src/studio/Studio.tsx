@@ -265,7 +265,11 @@ export default function Studio() {
   const onRequirement = docPicked === null && !filePicked && stdPicked === null && !shown.startsWith(OVR);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
-  const ovrFile = docs?.files.find((f) => f.path === OVERALL_PATH);
+  const ovrReal = docs?.files.find((f) => f.path === OVERALL_PATH);
+  /** 项目里还没有总体设计时，显示架构师写的、等你批准的草稿 */
+  const ovrDraft = !ovrReal ? archDetail?.view.draft ?? undefined : undefined;
+  const ovrFile = ovrReal ?? ovrDraft;
+  const acceptArch = () => act(() => api.archAccept(project!.id));
   /** 右边的对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
   const archChat = tab === "总体设计";
   const scaffold = requirements.find((r) => r.level === "架构");
@@ -397,7 +401,7 @@ export default function Studio() {
                 );
                 return !docs ? <div className="hint nav-empty">加载中…</div>
                   : !file ? <div className="hint nav-empty">还没有总体设计</div>
-                  : <>{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
+                  : <>{ovrDraft && <div className="hint nav-empty">草稿，等你批准</div>}{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
               })() : tab === "需求" ? <>
                 {requirements.length === 0 && <div className="hint nav-empty">还没有需求</div>}
                 {requirements.map((r) => (
@@ -463,8 +467,8 @@ export default function Studio() {
                 {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
                   : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
               </div>
-            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} />
-            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} />
+            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
+            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
@@ -513,7 +517,7 @@ export default function Studio() {
               <ArchChat
                 key={project.id}
                 detail={archDetail}
-                hasOverall={!!ovrFile}
+                hasOverall={!!ovrReal}
                 entries={entries}
                 live={lives[`${project.id}/${ARCH}`] ?? QUIET}
                 onStop={() => act(() => api.stop(project.id, ARCH))}
