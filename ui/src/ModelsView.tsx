@@ -48,7 +48,7 @@ export function ModelsView({ onError }: { onError: (m: string) => void }) {
           {page.engines.map((e) => (
             <button key={e.provider} className={`mitem ${selected === e.provider ? "on" : ""}`} onClick={() => pick(e.provider)}>
               <div className="mitem-title">{e.label}</div>
-              <div className="hint">{!e.enabled ? "已停用" : e.installed ? "已就绪" : "未检测到"}</div>
+              <div className="hint">{!e.enabled ? <StateIcon name="stop" label="已停用" /> : e.installed ? <StateIcon name="check-circle" label="已就绪" /> : <StateIcon name="alert" label="未检测到" />}</div>
             </button>
           ))}
         </div>
