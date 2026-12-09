@@ -84,6 +84,9 @@ export default function Studio() {
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
   const [inbox, setInbox] = useState(false);
+  /** 没打开项目时的当前公司；打开项目后以项目所属公司为准 */
+  const [companyId, setCompanyId] = useState(() => remembered("studio.company", ""));
+  const [companyMenu, setCompanyMenu] = useState(false);
   const [leftOpen, setLeftOpen] = useState(() => remembered("crewforge.side", "1") !== "0");
   const [rightOpen, setRightOpen] = useState(() => remembered("crewforge.panel", "1") !== "0");
 
@@ -167,6 +170,12 @@ export default function Studio() {
   useEffect(() => { remember("crewforge.panel", rightOpen ? "1" : "0"); }, [rightOpen]);
   useEffect(() => { remember("crewforge.tab", tab); }, [tab]);
   useEffect(() => { remember("crewforge.mode", mode); }, [mode]);
+  // 记下每家公司最后打开的项目
+  const owner = overview.projects.find((p) => p.id === projectId)?.company_id;
+  useEffect(() => {
+    if (!owner) return;
+    setCompanyId(owner); remember("studio.company", owner); remember(`studio.project.${owner}`, projectId);
+  }, [owner, projectId]);
 
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
@@ -190,6 +199,15 @@ export default function Studio() {
     setPage(""); setError("");
     remember("studio.project", id);
     forget(); setRequirement(""); setShown("req"); setProjectId(id);
+  };
+  /** 切公司：回到这家公司上次打开的项目，没有就开第一个。 */
+  const openCompany = (id: string) => {
+    setCompanyMenu(false); setPage("");
+    setCompanyId(id); remember("studio.company", id);
+    if (company?.id === id && project) return;
+    const own = overview.projects.filter((p) => p.company_id === id);
+    const last = remembered(`studio.project.${id}`, "");
+    openProject(own.find((p) => p.id === last)?.id ?? own[0]?.id ?? "");
   };
   const show = (next: string) => { setPage(""); setError(""); if (next !== shown) { setContent(null); setShown(next); } };
   const openRequirement = (id: string) => {
@@ -216,7 +234,8 @@ export default function Studio() {
   };
 
   const project = overview.projects.find((p) => p.id === projectId);
-  const company = overview.companies.find((c) => c.id === project?.company_id);
+  const company = overview.companies.find((c) => c.id === (project?.company_id ?? companyId)) ?? overview.companies[0];
+  const ownProjects = overview.projects.filter((p) => p.company_id === company?.id);
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
@@ -291,7 +310,18 @@ export default function Studio() {
             </button>
           ))}
           <i className="spacer" />
-          <button onClick={() => setDialog({ kind: "company" })} title="创建公司"><Icon name="company" /><span>公司</span></button>
+          <button className={companyMenu ? "on" : ""} onClick={() => setCompanyMenu((v) => !v)} title={company ? `当前公司：${company.name}` : "公司"} aria-haspopup="menu" aria-expanded={companyMenu}><Icon name="company" /><span>公司</span></button>
+          {companyMenu && <>
+            <div className="menu-shade" onClick={() => setCompanyMenu(false)} />
+            <div className="company-menu" role="menu" aria-label="公司">
+              {overview.companies.map((c) => (
+                <button key={c.id} role="menuitemradio" aria-checked={c.id === company?.id} onClick={() => openCompany(c.id)} title={c.description || c.name}>
+                  <span className="scope-name">{c.name}</span>{c.id === company?.id && <span aria-hidden="true">✓</span>}
+                </button>
+              ))}
+              <button role="menuitem" className="new" onClick={() => { setCompanyMenu(false); setDialog({ kind: "company" }); }}>＋ 新公司</button>
+            </div>
+          </>}
           {PAGES.map((x) => (
             <button key={x.page} className={page === x.page ? "on" : ""} onClick={() => setPage(x.page)}><Icon name={x.icon} /><span>{x.label}</span></button>
           ))}
@@ -300,22 +330,16 @@ export default function Studio() {
           <aside className="nav">
             <div className="nav-project">
               <select value={project ? projectId : ""} onChange={(e) => openProject(e.target.value)} aria-label="当前项目">
-                {!project && <option value="">选一个项目</option>}
-                {overview.companies.map((c) => (
-                  <optgroup key={c.id} label={c.name}>
-                    {overview.projects.filter((p) => p.company_id === c.id).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </optgroup>
-                ))}
+                {!project && <option value="">{ownProjects.length > 0 ? "选一个项目" : "还没有项目"}</option>}
+                {ownProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
-              {overview.companies.map((c) => (
-                (!company || company.id === c.id) && (
-                  <div className="nav-company" key={c.id}>
-                    <span className="scope-name" title={c.name}>{c.name}</span>
-                    <button className="link" onClick={() => setDialog({ kind: "standards", company: c })}>规范</button>
-                    <button className="link" onClick={() => setDialog({ kind: "project", company: c })}>＋项目</button>
-                  </div>
-                )
-              ))}
+              {company && (
+                <div className="nav-company">
+                  <span className="scope-name" title={company.name}>{company.name}</span>
+                  <button className="link" onClick={() => setDialog({ kind: "standards", company })}>规范</button>
+                  <button className="link" onClick={() => setDialog({ kind: "project", company })}>＋项目</button>
+                </div>
+              )}
             </div>
             <div className="nav-head">
               <span>{tab}</span>
@@ -375,8 +399,10 @@ export default function Studio() {
             : !project ? (
               <div className="placeholder">
                 <img src="/logo.png" alt="" />
-                <h2>{overview.companies.length === 0 ? "先创建一家公司" : "选一个项目"}</h2>
+                <h2>{!company ? "先创建一家公司" : ownProjects.length === 0 ? `${company.name} 还没有项目` : "选一个项目"}</h2>
                 <div className="hint">项目内容放在它自己仓库的 Markdown 里。</div>
+                {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
+                  : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
               </div>
             ) : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
@@ -461,6 +487,7 @@ export default function Studio() {
           dialog={dialog}
           onClose={() => setDialog(null)}
           onProject={(id) => { setDialog(null); openProject(id); }}
+          onCompany={(id) => { setDialog(null); setCompanyId(id); remember("studio.company", id); openProject(""); void reload(); }}
           onDone={() => { setDialog(null); void reload(); }}
         />
       )}
@@ -553,10 +580,11 @@ function Prepare({ detail, onSend, onConfirm }: { detail: PreparationDetail; onS
   );
 }
 
-function Dialogs({ dialog, onClose, onProject, onDone }: {
+function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
   dialog: Dialog;
   onClose: () => void;
   onProject: (id: string) => void;
+  onCompany: (id: string) => void;
   onDone: () => void;
 }) {
   const [name, setName] = useState("");
@@ -573,7 +601,7 @@ function Dialogs({ dialog, onClose, onProject, onDone }: {
   const submit = async () => {
     setBusy(true); setError("");
     try {
-      if (dialog.kind === "company") { await api.createCompany(name, text); onDone(); }
+      if (dialog.kind === "company") { onCompany((await api.createCompany(name, text)).id); }
       else if (dialog.kind === "standards") { await api.setStandards(dialog.company.id, text); onDone(); }
       else if (dialog.kind === "project") {
         const path = `${parent.replace(/\/$/, "")}/${folder.trim()}`;
@@ -585,7 +613,7 @@ function Dialogs({ dialog, onClose, onProject, onDone }: {
     }
   };
 
-  const title = { company: "创建公司", project: "新项目", standards: "公司工程规范" }[dialog.kind];
+  const title = { company: "新公司", project: "新项目", standards: "公司工程规范" }[dialog.kind];
   const ready = dialog.kind === "standards" || (name.trim() !== "" && (dialog.kind !== "project" || (parent !== "" && folder.trim() !== "")));
 
   return (
