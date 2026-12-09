@@ -165,6 +165,7 @@ enum Action {
     ArchSend(String),
     ArchAccept,
     ArchCompact,
+    RunCases,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -223,6 +224,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchSend(message) => arch::send(&mut app, &target, &message, &host, &host).await,
             Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
+            Action::RunCases => implement::run_cases(&mut app, &target, &id, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         if let Err(e) = result {
@@ -490,6 +492,12 @@ pub async fn studio_decline_prereq(handle: AppHandle, studio: State<'_, Studio>,
     let target = project(&app, &project_id)?;
     flow::decline_prereq(&mut app, &target, &requirement).await.map_err(text)?;
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
+}
+
+/// 运行测试，按用例编号记下每条用例的结果（不改文件、不改状态）。
+#[tauri::command]
+pub async fn studio_run_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::RunCases)
 }
 
 #[tauri::command]

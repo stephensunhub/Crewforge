@@ -426,7 +426,7 @@ export default function Studio() {
                       <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
-                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} />
+                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={() => act(() => api.runCases(project.id, detail.view.summary.id))} />
                     )}
                   </div>
                 ))}
@@ -624,7 +624,7 @@ function TaskState({ task }: { task: Detail["view"]["tasks"][number] }) {
 }
 
 /** 当前需求下面的三样：一个设计、若干任务、若干用例。 */
-function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picked: string; onPick: (part: string) => void }) {
+function RequirementTree({ view, picked, onPick, running, onRunCases }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: () => void }) {
   const leaf = (part: string, label: string, state: ReactNode, tone = "") => (
     <button key={part} className={`nav-item ${picked === part ? "on" : ""}`} onClick={() => onPick(part)} title={label}>
       <span className="scope-name">{label}</span><span className={`nav-state ${tone}`}>{state}</span>
@@ -637,7 +637,19 @@ function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picke
     <div className="nav-tree">
       {view.designs.length === 0 ? <div className="nav-none">设计<span className="nav-state"><StateIcon name="circle" label="还没写" /></span></div> : leaf("design", "设计", "")}
       {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, <TaskState task={t} />, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
-      {group("用例", view.case_items.length, view.summary.level === "架构" ? "骨架需求不写用例" : "还没写", view.case_items.map((c) => leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={c.verify === "人工" ? "hand" : "bolt"} label={`${c.verify}验证`} />)))}
+      {group("用例", view.case_items.length, view.summary.level === "架构" ? "骨架需求不写用例" : "还没写", <>
+        {view.case_items.some((c) => c.verify === "自动") && (
+          <button className="nav-item" disabled={running} onClick={onRunCases} title={view.case_run_at ? `运行测试，看每条用例的结果。上次：${new Date(view.case_run_at).toLocaleString("zh-CN")}` : "运行测试，看每条用例的结果。还没运行过"}>
+            <span className="scope-name">运行测试</span><span className="nav-state"><StateIcon name="play" label="运行测试" /></span>
+          </button>
+        )}
+        {view.case_items.map((c) => {
+          const icon = c.result === "通过" ? "check-circle" : c.result === "失败" ? "x" : c.verify === "人工" ? "hand" : "bolt";
+          const tone = c.result === "通过" ? "done" : c.result === "失败" ? "bad" : c.result === "没有结果" ? "attention" : "";
+          const hint = c.result === "没有结果" ? "跑过了，但输出里找不到这条用例的通过或失败（测试没带编号，或测试框架没逐条列出）" : c.result ? `上次运行：${c.result}` : c.verify === "人工" ? "人工验证" : "自动验证，还没运行过";
+          return leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={icon} label={`${c.verify}验证 · ${hint}`} />, tone);
+        })}
+      </>)}
     </div>
   );
 }

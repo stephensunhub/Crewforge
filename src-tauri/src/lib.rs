@@ -83,6 +83,7 @@ pub fn run() {
             studio::studio_confirm_split,
             studio::studio_decline_split,
             studio::studio_confirm_prereq,
+            studio::studio_run_cases,
             studio::studio_decline_prereq,
             studio::studio_revise,
             studio::studio_respond_approval,

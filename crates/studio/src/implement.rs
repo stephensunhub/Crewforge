@@ -9,7 +9,7 @@ use crate::role::{self, Role};
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
 use crewforge_store::app::{AppData, Project};
-use crewforge_store::repo::{Repo, Requirement, Task, TaskState, Verify};
+use crewforge_store::repo::{CaseKind, Repo, Requirement, Task, TaskState, Verify};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -147,6 +147,63 @@ fn tests_commit(app: &AppData, project: &Project, id: &str) -> Option<String> {
 pub(crate) fn auto_cases(work: &Work<'_>, id: &str) -> Result<Vec<String>> {
     let requirement = work.requirement()?;
     Ok(work.repo()?.cases()?.into_iter().filter(|c| c.verify == Verify::Auto && (c.requirements.iter().any(|r| r == id) || requirement.cases.contains(&c.id))).map(|c| c.id).collect())
+}
+
+/// 运行项目的测试命令（单元测试门禁，有集成用例时再加 scripts/e2e），按测试名里的用例编号记下每条用例的结果。
+/// 不改任何文件、不改状态；测试失败不算出错，失败就是结果。
+pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer: &dyn Observer) -> Result<()> {
+    let dir = flow::current_dir(app.root(), project, id);
+    let repo = Repo::open(&dir)?;
+    let requirement = repo.requirement(id)?;
+    let mine: Vec<_> = repo.cases()?.into_iter().filter(|c| c.verify == Verify::Auto && (c.requirements.iter().any(|r| r == id) || requirement.cases.contains(&c.id))).collect();
+    if mine.is_empty() {
+        bail!("这个需求还没有要自动验证的用例");
+    }
+    let mut commands = Vec::new();
+    if let Some(gate) = gate(&dir)? {
+        if !gate.build.is_empty() {
+            let (ok, output) = shell_full(&dir, &gate.build).await?;
+            if !ok {
+                bail!("编译没通过，没法运行测试。输出末尾：\n{}", tail(&output));
+            }
+        }
+        commands.push(gate.command);
+    }
+    // 集成用例要靠 scripts/e2e 跑；e2e 门禁还没接入检查时也照样跑它，只为看结果
+    if mine.iter().any(|c| c.kind == CaseKind::Integration) && dir.join("scripts/e2e").is_file() {
+        commands.push("scripts/e2e".into());
+    }
+    if commands.is_empty() {
+        bail!("项目还没有接入测试命令（quality-gates.json 的 unit 门禁）");
+    }
+    let mut output = String::new();
+    for command in &commands {
+        output.push_str(&shell_full(&dir, command).await?.1);
+        output.push('\n');
+    }
+    let ids: Vec<String> = mine.into_iter().map(|c| c.id).collect();
+    let results = crate::results::parse(&output, &ids);
+    app.append_event("case_results", Some(&project.id), json!({"requirement": id, "results": results, "commands": commands}))?;
+    observer.changed();
+    Ok(())
+}
+
+fn tail(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    lines[lines.len().saturating_sub(30)..].join("\n")
+}
+
+/// 返回 (是否成功, 完整输出)。
+async fn shell_full(dir: &Path, command: &str) -> Result<(bool, String)> {
+    let out = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .current_dir(dir)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .output()
+        .await
+        .with_context(|| format!("无法运行 {command}"))?;
+    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)))
 }
 
 /// 每次只做当前这一步：实现（全部或一个任务）→ 停在测试；测试 → 停在待审。

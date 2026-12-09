@@ -628,3 +628,32 @@ async fn a_task_list_missing_a_case_goes_back_to_the_architect_on_continue() {
     assert_eq!(f.view().summary.status, "待实施", "{}", f.view().error);
     assert!(f.messages().contains("没有覆盖用例 C-退款-001"), "要告诉架构师漏了哪条");
 }
+
+#[tokio::test]
+async fn running_the_tests_records_each_case_result_by_its_number() {
+    use crewforge_studio::implement;
+    let mut f = fixture();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    assert!(implement::run_cases(&mut f.app, &f.project, "001", &Roles::default()).await.is_err(), "没有用例不能运行");
+
+    let cases = "# 退款\n\n## C-退款-001 可退款\n类型：单元　验证：自动　需求：001\n\n应当允许。\n\n## C-退款-002 超期不退\n类型：单元　验证：自动　需求：001\n\n应当拒绝。\n\n## C-退款-003 没写测试\n类型：单元　验证：自动　需求：001\n\n应当提示。\n\n## C-退款-004 人工看\n类型：单元　验证：人工　需求：001\n\n界面好看。\n";
+    std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
+    std::fs::write(f.project.path.join("docs/用例/退款.md"), cases).unwrap();
+    assert!(implement::run_cases(&mut f.app, &f.project, "001", &Roles::default()).await.is_err(), "没接入测试命令不能运行");
+
+    let gates = r#"{"gates":{"unit":{"status":"已接入","command":"printf 'test C_退款_001_可退款 ... ok\ntest C_退款_002_超期 ... FAILED\n'; exit 1"}}}"#;
+    std::fs::write(f.project.path.join("quality-gates.json"), gates).unwrap();
+    assert_eq!(f.view().case_run_at, 0);
+    assert!(f.view().case_items.iter().all(|c| c.result.is_empty()), "没运行过没有结果");
+
+    // 测试失败不算出错，失败就是结果
+    implement::run_cases(&mut f.app, &f.project, "001", &Roles::default()).await.unwrap();
+    let view = f.view();
+    assert!(view.case_run_at > 0);
+    let result = |id: &str| view.case_items.iter().find(|c| c.id == id).unwrap().result.clone();
+    assert_eq!(result("C-退款-001"), "通过");
+    assert_eq!(result("C-退款-002"), "失败");
+    assert_eq!(result("C-退款-003"), "没有结果", "输出里没有的不能算通过");
+    assert_eq!(result("C-退款-004"), "", "人工用例不运行，不显示结果");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]).lines().filter(|l| !l.contains("docs/用例") && !l.contains("quality-gates")).count(), 0, "不改任何文件");
+}
