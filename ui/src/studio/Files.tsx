@@ -88,8 +88,8 @@ export function FileTree({ listing, picked, onOpen, onSearch }: { listing: Listi
           placeholder={by === "name" ? "按文件名筛选" : "搜文件内容，回车"}
           onKeyDown={(e) => { if (e.key === "Enter") void run(); if (e.key === "Escape") setQuery(""); }} />
         <div className="seg" role="group" aria-label="搜索范围">
-          <button className={by === "name" ? "on" : ""} aria-pressed={by === "name"} onClick={() => { setBy("name"); setFound(null); setProblem(""); }}>名称</button>
-          <button className={by === "text" ? "on" : ""} aria-pressed={by === "text"} onClick={() => setBy("text")}>内容</button>
+          <button className={by === "name" ? "on" : ""} aria-pressed={by === "name"} onClick={() => { setBy("name"); setFound(null); setProblem(""); }} title="按名称搜索" aria-label="按名称搜索"><StateIcon name="doc" /></button>
+          <button className={by === "text" ? "on" : ""} aria-pressed={by === "text"} onClick={() => setBy("text")} title="按内容搜索" aria-label="按内容搜索"><StateIcon name="list" /></button>
         </div>
       </div>
       {by === "text" && needle !== "" ? (
