@@ -115,6 +115,8 @@ pub struct CaseItem {
     /// 所在文件
     pub path: String,
     pub body: String,
+    /// 上次运行测试的结果：通过 | 失败 | 没有结果；还没运行过是空
+    pub result: String,
 }
 
 /// 架构师建议拆出的一个需求。
@@ -131,6 +133,8 @@ pub struct View {
     pub designs: Vec<Doc>,
     pub cases: Vec<Doc>,
     pub case_items: Vec<CaseItem>,
+    /// 上次运行测试的时间（Unix 毫秒），没运行过是 0
+    pub case_run_at: i64,
     pub tasks: Vec<TaskItem>,
     /// 建议拆成的需求（待确认拆分）或建议补的前置需求（待确认前置）；其他状态是空
     pub proposals: Vec<Proposal>,
@@ -216,9 +220,12 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
     let mine: Vec<_> = all_cases.into_iter().filter(|c| c.requirements.iter().any(|r| r == id) || requirement.cases.contains(&c.id)).collect();
     let case_files = markdown_in(&dir, "docs/用例").into_iter().map(|p| doc(&p)).collect::<Result<Vec<_>>>()?;
     let heading = |content: &str, case: &str| content.lines().any(|l| l.strip_prefix("## ").is_some_and(|h| h.split_whitespace().next() == Some(case)));
+    let last_run = app.events()?.events.into_iter().rev().find(|e| e.kind == "case_results" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+    let case_run_at = last_run.as_ref().map(|e| e.at).unwrap_or(0);
     let case_items: Vec<CaseItem> = mine
         .into_iter()
         .map(|c| CaseItem {
+            result: last_run.as_ref().and_then(|e| e.data["results"][c.id.as_str()].as_str()).unwrap_or_default().into(),
             path: case_files.iter().find(|d| heading(&d.content, &c.id)).map(|d| d.path.clone()).unwrap_or_default(),
             verify: if c.verify == Verify::Manual { "人工" } else { "自动" }.into(),
             id: c.id,
@@ -249,6 +256,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         designs,
         cases,
         case_items,
+        case_run_at,
         proposals,
         waiting_on,
         arch_reason,
@@ -709,18 +717,25 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 commit_file(&worktree, &requirement.path, &format!("需求 {id}：通过设计、用例和测试")).await?;
                 app.append_event("requirement_approved", Some(&project.id), json!({"requirement": id}))?;
             }
-            if repo.tasks(id)?.is_empty() {
+            let uncovered = |repo: &Repo| -> Result<Option<String>> {
+                let covered: Vec<String> = repo.tasks(id)?.into_iter().flat_map(|t| t.cases).collect();
+                Ok(requirement.cases.iter().find(|c| !covered.contains(c)).cloned())
+            };
+            // 没有清单，或清单漏了用例（上次停在这里）：都交给架构师写或改，不能让“继续”原地打转
+            if repo.tasks(id)?.is_empty() || uncovered(&repo)?.is_some() {
                 let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
-                let instruction = format!("设计、用例和测试已经通过。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过（没有用例的需求，括号不写），没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个用例至少被一个任务覆盖。不要改设计、用例和测试。");
+                let instruction = match uncovered(&repo)? {
+                    Some(missing) if !repo.tasks(id)?.is_empty() => format!("设计、用例和测试已经通过，docs/任务/{file} 里的任务清单没有覆盖用例 {missing}。改这份清单（格式不变），把需求拆成任务，让每个用例至少被一个任务覆盖，括号里写上它。不要改设计、用例和测试。"),
+                    _ => format!("设计、用例和测试已经通过。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过（没有用例的需求，括号不写），没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个用例至少被一个任务覆盖。不要改设计、用例和测试。"),
+                };
                 let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
                 ensure_committed(&out, Role::Architect)?;
                 if repo.tasks(id)?.is_empty() {
                     bail!("架构师没有写出可识别的任务清单。它的回复：{}", out.result.text);
                 }
             }
-            let covered: Vec<String> = repo.tasks(id)?.into_iter().flat_map(|t| t.cases).collect();
-            if let Some(missing) = requirement.cases.iter().find(|c| !covered.contains(c)) {
-                bail!("任务清单没有覆盖用例 {missing}，请让架构师改任务清单后继续");
+            if let Some(missing) = uncovered(&repo)? {
+                bail!("架构师改过任务清单，仍然没有覆盖用例 {missing}");
             }
             set_status(&worktree, id, READY).await?;
         }

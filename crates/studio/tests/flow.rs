@@ -607,3 +607,24 @@ async fn a_hand_written_dependency_also_blocks_until_it_is_done() {
     assert_eq!(flow::view(&f.app, &f.project, "002").unwrap().waiting_on, ["001"]);
     assert_eq!(f.messages(), "", "没调用角色");
 }
+
+#[tokio::test]
+async fn a_task_list_missing_a_case_goes_back_to_the_architect_on_continue() {
+    // 架构师第一次写的清单漏了用例：停下；点“继续”时架构师改清单，不是原地报同一个错
+    let mut f = fixture();
+    let seen = Roles::default();
+    let bad = "mkdir -p docs/任务; printf '# 001 退款 任务\\n\\n- [ ] 001-1 实现\\n\\n## 进度\\n' > docs/任务/001-退款.md";
+    f.fake(ARCHITECT, "true", TESTER, bad);
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    for _ in 0..3 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert!(f.view().error.contains("没有覆盖用例 C-退款-001"), "{}", f.view().error);
+    assert_eq!(f.view().summary.status, "拆任务");
+
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待实施", "{}", f.view().error);
+    assert!(f.messages().contains("没有覆盖用例 C-退款-001"), "要告诉架构师漏了哪条");
+}
