@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// 内置副本的版本，要和 templates/agent-playbook/CHANGELOG.md 最新一节一致。
-pub const PLAYBOOK_VERSION: &str = "0.13";
+pub const PLAYBOOK_VERSION: &str = "0.14";
 
 /// 内置的框架副本：(项目里的路径, 内容)。升级老项目时用。
 pub fn playbook_files() -> &'static [(&'static str, &'static str)] {
