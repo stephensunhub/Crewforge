@@ -13,6 +13,7 @@ export const finished = (status: string) => status === "完成" || status === "�
 
 type Tab = "需求" | "复核意见" | "改动";
 const TABS: Tab[] = ["需求", "复核意见", "改动"];
+const TAB_ICON: Record<Tab, string> = { 需求: "doc", 复核意见: "search", 改动: "diff" };
 
 export function Diff({ text }: { text: string }) {
   return <pre className="diff">{text.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>;
@@ -124,7 +125,7 @@ export function RequirementView({ detail, item, onPick, onImplementTask }: { det
       {item === "req" && view.summary.status !== "已拆分" && <Progress status={view.summary.status} level={view.summary.level} />}
       {item === "req" && (
         <div className="tabbar">
-          {TABS.map((t) => <button key={t} className={`tab ${t === tab ? "on" : ""}`} onClick={() => setTab(t)}>{t}</button>)}
+          {TABS.map((t) => <button key={t} className={`tab ${t === tab ? "on" : ""}`} onClick={() => setTab(t)} title={t} aria-label={t}><StateIcon name={TAB_ICON[t]} /></button>)}
         </div>
       )}
       <div className={`center-body ${docs && mode === "map" ? "fill" : ""}`}>{body}</div>

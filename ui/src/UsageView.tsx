@@ -301,6 +301,7 @@ function StatsTable({ groups, nameLabel }: { groups: CostGroup[]; nameLabel: str
 // ---------- 页面 ----------
 type Tab = "logs" | "model" | "employee" | "project" | "purpose";
 const TABS: [Tab, string][] = [["logs", "请求明细"], ["model", "模型"], ["employee", "角色"], ["project", "项目"], ["purpose", "用途"]];
+const TAB_ICON: Record<Tab, string> = { logs: "list", model: "cube", employee: "person", project: "folder", purpose: "tag" };
 const PURPOSES: [string, string][] = [["design", "设计"], ["review", "复核"], ["cases", "用例"], ["split", "拆任务"], ["revise", "按意见修改"], ["discuss", "项目准备"], ["arch", "架构会话"], ["compact", "压缩会话"], ["setup", "搭测试框架"], ["test", "写测试"], ["implement", "实现"], ["maps", "更新地图"], ["vibe", "对话"]];
 
 export function UsageView({ onError }: { onError: (m: string) => void }) {
@@ -383,8 +384,8 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
 
       <div className="u-bar">
         <div className="u-seg" role="group" aria-label="执行引擎">
-          <button className={provider == null ? "on" : ""} onClick={() => setProvider(null)}>全部引擎</button>
-          {ov.providers.map((g) => <button key={g.key} className={provider === g.key ? "on" : ""} onClick={() => setProvider(g.key)}>{g.label} <span className="hint">{g.totals.turns}</span></button>)}
+          <button className={provider == null ? "on" : ""} onClick={() => setProvider(null)} title="全部引擎" aria-label="全部引擎"><StateIcon name="layers" /></button>
+          {ov.providers.map((g) => <button key={g.key} className={provider === g.key ? "on" : ""} onClick={() => setProvider(g.key)} title={g.label} aria-label={g.label}><StateIcon name={g.key === "copilot" ? "bot" : "asterisk"} /> <span className="hint">{g.totals.turns}</span></button>)}
         </div>
         <FilterSelect label="角色" value={employee} groups={ov.employees} onChange={setEmployee} />
         <FilterSelect label="模型" value={model} groups={ov.models} onChange={setModel} />
@@ -419,8 +420,8 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
       <section className="panel-box" style={{ padding: 0 }}>
         <div className="u-tabs" role="tablist">
           {TABS.map(([k, l]) => (
-            <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
-              {l}{counts[k] != null && <span className="u-count">{fmtInt(counts[k]!)}</span>}
+            <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)} title={l} aria-label={l}>
+              <StateIcon name={TAB_ICON[k]} />{counts[k] != null && <span className="u-count">{fmtInt(counts[k]!)}</span>}
             </button>
           ))}
         </div>
