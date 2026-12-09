@@ -121,13 +121,22 @@ pub enum Mode {
     Stubs,
     /// 对话里的小改动：一个开发会话同时改实现、测试、用例和文档
     Vibe,
+    /// 架构会话：架构师只改项目级的架构文档（总体设计、技术地图、现行设计）
+    Arch,
 }
 
 impl Mode {
     fn access(self, role: Role, path: &str) -> Access {
         let usual = role.access(path);
         let cases_or_bugs = path.starts_with("docs/用例/") || path.starts_with("docs/bug/");
+        // 总体设计只有架构会话能改：需求流程和对话都不行
+        if path == crewforge_store::maps::OVERALL && self != Mode::Arch {
+            return Access::Forbidden;
+        }
         match self {
+            Mode::Arch => {
+                if path.starts_with("docs/技术设计/") || path == "docs/技术地图.md" { Access::Allowed } else { Access::Forbidden }
+            }
             Mode::ReadOnly => Access::Forbidden,
             Mode::Vibe if usual == Access::Forbidden => Access::Allowed,
             Mode::Setup if usual == Access::Forbidden && !cases_or_bugs => Access::Allowed,
@@ -137,9 +146,12 @@ impl Mode {
     }
 }
 
+/// 架构会话的执行对象：项目级，有自己的工作区和分支，不属于任何需求；一个项目只有一个会话，一直续用。
+pub const ARCH: &str = "arch";
+
 pub struct Request<'a> {
     pub project: &'a Project,
-    /// 需求编号（001）、任务编号（001-2），或对话编号（v1）
+    /// 需求编号（001）、任务编号（001-2）、对话编号（v1），或 [`ARCH`]
     pub target: &'a str,
     pub role: Role,
     pub instruction: &'a str,
@@ -172,8 +184,8 @@ pub async fn run<A: Approver>(
     let Request { project, target, role, instruction, mode, purpose } = *request;
     let read_only = mode == Mode::ReadOnly;
     let requirement = target.split('-').next().unwrap_or(target);
-    // 对话（v1）不对应需求文件
-    let chat = is_chat(target);
+    // 对话（v1）和架构会话不对应需求文件
+    let chat = is_chat(target) || target == ARCH;
     if !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
@@ -216,7 +228,11 @@ pub async fn run<A: Approver>(
     } else {
         prompt::first_message(&worktree, found.as_ref().map(|r| r.path.as_path()), task_line.as_deref(), instruction)
     };
-    let duty = if mode == Mode::Vibe { prompt::VIBE_DUTY } else { role.duty() };
+    let duty = match mode {
+        Mode::Vibe => prompt::VIBE_DUTY,
+        Mode::Arch => prompt::ARCH_DUTY,
+        _ => role.duty(),
+    };
     let system = prompt::system(role, duty, &worktree);
     let record = json!({
         "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
@@ -446,6 +462,7 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
     let manager = WorkspaceManager::new(data_root);
     let worktree = manager.worktree_path(repo, requirement);
     let branch = match requirement {
+        ARCH => ARCH.to_string(),
         chat if is_chat(chat) => format!("vibe/{}", &chat[1..]),
         number => format!("req/{number}"),
     };

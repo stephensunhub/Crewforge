@@ -9,7 +9,8 @@ use crewforge_store::app::{AppData, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::{auto, docs, files, implement, standards, transcript, vibe};
+use crewforge_studio::session::ARCH;
+use crewforge_studio::{arch, auto, docs, files, implement, standards, transcript, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -152,6 +153,9 @@ enum Action {
     Unblock(Role, String),
     Chat(String),
     ChatAccept,
+    ArchSend(String),
+    ArchAccept,
+    ArchCompact,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -209,6 +213,9 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Unblock(role, comment) => implement::unblock(&mut app, &target, &id, role, &comment, &host, &host).await,
             Action::Chat(message) => vibe::send(&mut app, &target, &message, &host, &host).await,
             Action::ChatAccept => vibe::accept(&mut app, &target, &host).await,
+            Action::ArchSend(message) => arch::send(&mut app, &target, &message, &host, &host).await,
+            Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
+            Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         let succeeded = result.is_ok();
@@ -843,6 +850,53 @@ fn chat_idle(studio: &Studio, project_id: &str) -> Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct ArchDetail {
+    view: arch::View,
+    running: bool,
+    activity: Vec<String>,
+}
+
+/// 架构会话：只有一个，从“总体设计”标签进入。
+#[tauri::command]
+pub async fn studio_arch(studio: State<'_, Studio>, project_id: String) -> Result<ArchDetail> {
+    let app = data()?;
+    let view = arch::view(&app, &project(&app, &project_id)?).await.map_err(text)?;
+    let key = (project_id, ARCH.to_string());
+    let shared = studio.0.lock().unwrap();
+    Ok(ArchDetail { view, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default() })
+}
+
+#[tauri::command]
+pub async fn studio_arch_send(handle: AppHandle, studio: State<'_, Studio>, project_id: String, message: String) -> Result<()> {
+    if message.trim().is_empty() {
+        return Err("请写下要说的话".into());
+    }
+    start(handle, studio.inner().clone(), project_id, ARCH.to_string(), Action::ArchSend(message))
+}
+
+#[tauri::command]
+pub async fn studio_arch_accept(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, ARCH.to_string(), Action::ArchAccept)
+}
+
+/// 压缩架构会话的上下文，会话继续沿用。
+#[tauri::command]
+pub async fn studio_arch_compact(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, ARCH.to_string(), Action::ArchCompact)
+}
+
+/// 放弃还没合并的改动。
+#[tauri::command]
+pub async fn studio_arch_discard(studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    if studio.0.lock().unwrap().running.contains(&(project_id.clone(), ARCH.to_string())) {
+        return Err("正在执行中，等它结束或先停止".into());
+    }
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    arch::discard(&mut app, &target).await.map_err(text)
+}
+
 #[tauri::command]
 pub async fn studio_chat_close(studio: State<'_, Studio>, project_id: String) -> Result<()> {
     chat_idle(studio.inner(), &project_id)?;
@@ -934,8 +988,8 @@ pub async fn studio_reveal(project_id: String, workspace: String, path: String) 
 #[tauri::command]
 pub async fn studio_transcript(project_id: String, thread: String) -> Result<Vec<transcript::Entry>> {
     let app = data()?;
-    // 编号只能是需求号或对话号，避免拼出别的路径
-    let valid = !thread.is_empty() && thread.strip_prefix('v').unwrap_or(&thread).chars().all(|c| c.is_ascii_digit());
+    // 编号只能是需求号、对话号或 arch，避免拼出别的路径
+    let valid = thread == ARCH || !thread.is_empty() && thread.strip_prefix('v').unwrap_or(&thread).chars().all(|c| c.is_ascii_digit());
     if !valid {
         return Err(format!("编号不对：{thread}"));
     }

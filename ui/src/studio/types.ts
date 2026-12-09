@@ -40,9 +40,7 @@ export interface ChatView {
 export interface ChatDetail { view: ChatView; running: boolean; activity: string[] }
 export interface MapNode { label: string; detail: string; note: string; children: MapNode[] }
 export interface DocFile { path: string; group: string; content: string; map: MapNode }
-/** 主分支上还没有总体设计时，未完成需求的设计里写着的草稿 */
-export interface Draft { requirement: string; name: string; file: DocFile }
-export interface Docs { project: MapNode; files: DocFile[]; draft: Draft | null }
+export interface Docs { project: MapNode; files: DocFile[] }
 export interface Standards {
   version: string;
   docs: { path: string; group: string; content: string }[];
@@ -99,3 +97,5 @@ export interface CallRec {
   duration_ms: number | null; ttft_ms: number | null; is_error: boolean; subtype: string;
 }
 export interface UsagePageData { total: number; rows: CallRec[] }
+export interface ArchView { messages: { from: string; text: string }[]; files: string[]; diff: string; error: string; has_session: boolean }
+export interface ArchDetail { view: ArchView; running: boolean; activity: string[] }

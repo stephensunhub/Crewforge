@@ -300,7 +300,7 @@ function StatsTable({ groups, nameLabel }: { groups: CostGroup[]; nameLabel: str
 // ---------- 页面 ----------
 type Tab = "logs" | "model" | "employee" | "project" | "purpose";
 const TABS: [Tab, string][] = [["logs", "请求明细"], ["model", "模型"], ["employee", "角色"], ["project", "项目"], ["purpose", "用途"]];
-const PURPOSES: [string, string][] = [["design", "设计"], ["review", "复核"], ["cases", "用例"], ["split", "拆任务"], ["revise", "按意见修改"], ["discuss", "项目准备"], ["setup", "搭测试框架"], ["test", "写测试"], ["implement", "实现"], ["maps", "更新地图"], ["vibe", "对话"]];
+const PURPOSES: [string, string][] = [["design", "设计"], ["review", "复核"], ["cases", "用例"], ["split", "拆任务"], ["revise", "按意见修改"], ["discuss", "项目准备"], ["arch", "架构会话"], ["compact", "压缩会话"], ["setup", "搭测试框架"], ["test", "写测试"], ["implement", "实现"], ["maps", "更新地图"], ["vibe", "对话"]];
 
 export function UsageView({ onError }: { onError: (m: string) => void }) {
   const [preset, setPreset] = useRemembered<Preset>("usage.preset", "7d");

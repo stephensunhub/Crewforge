@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
-import type { ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
+import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
 export const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
 export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成", 待确认拆分: "确认拆分", 已拆分: "已拆分" };
@@ -158,10 +158,10 @@ function Composer({ value, onChange, placeholder, onSubmit, children, disabled =
 /** 需求名放进文件名，去掉不能用的字符。 */
 const nameFrom = (goal: string) => goal.split("\n")[0].replace(/[\\/:*?"<>|#\s]+/g, "").slice(0, 16);
 
-export function NewRequirement({ onCreate, draft }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void; /** 预填的内容（项目初始化等） */ draft: { name: string; level: string; goal: string } }) {
-  const [goal, setGoal] = useState(draft.goal);
-  const [name, setName] = useState(draft.name);
-  const [level, setLevel] = useState(draft.level);
+export function NewRequirement({ onCreate }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void }) {
+  const [goal, setGoal] = useState("");
+  const [name, setName] = useState("");
+  const [level, setLevel] = useState("M");
   const [busy, setBusy] = useState(false);
   const finalName = name.trim() || nameFrom(goal);
   const submit = async () => {
@@ -303,6 +303,55 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   );
 }
 
+/** 架构会话：项目级的基础设施和总体架构只在这里讨论和修改；一个会话一直续用，大了就压缩。 */
+export function ArchChat({ detail, entries, live, onStop, onSend, onAccept, onDiscard, onCompact }: {
+  detail: ArchDetail;
+  entries: Entry[];
+  live: Live;
+  onStop: () => void;
+  onSend: (message: string) => Promise<void> | void;
+  onAccept: () => void;
+  onDiscard: () => void;
+  onCompact: () => void;
+}) {
+  const { view, running } = detail;
+  const [message, setMessage] = useState("");
+  const send = async () => {
+    if (running || !message.trim()) return;
+    await onSend(message);
+    setMessage("");
+  };
+  return (
+    <>
+      <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.files.length}`}>
+        <div className="chat-intro hint">
+          和架构师讨论项目的语言、版本、框架、基础设施和总体架构，也在这里改。只有这一个会话，之前聊过的选型和原因它都记得；会话太大会自动压缩，也可以手动压缩。它只改总体设计、技术地图和现行设计，改动列给你看，同意后才写进项目。会消耗模型额度。
+        </div>
+        {entries.length === 0
+          ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}><Md text={m.text} compact /></Bubble>)
+          : <Transcript entries={entries} live={live} running={running} />}
+        {running && <Running onStop={onStop} />}
+        {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
+        {!running && view.files.length > 0 && (
+          <div className="chat-card">
+            <div>架构师改了这些文件，还没写进项目：{view.files.join("、")}</div>
+            <div className="studio-actions">
+              <button className="btn primary" onClick={onAccept}>看过了，写进项目</button>
+              <button className="btn" onClick={() => { if (window.confirm("放弃这次的改动？讨论和会话保留。")) onDiscard(); }}>放弃改动</button>
+            </div>
+          </div>
+        )}
+        {!running && view.diff && <Diff text={view.diff} />}
+      </Stream>
+      <Composer value={message} onChange={setMessage} onSubmit={send} placeholder="说说想做什么，或要改什么架构">
+        <button className="link" disabled={running || !view.has_session} title="压缩这个会话的上下文，会话继续沿用" onClick={onCompact}>压缩上下文</button>
+        <span className="spacer" />
+        <button className="btn primary" disabled={running || !message.trim()} onClick={send}>发给架构师</button>
+      </Composer>
+    </>
+  );
+}
+
 export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onClose, onConvert }: {
   detail: ChatDetail;
   entries: Entry[];
@@ -330,7 +379,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
       <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.status}`}>
         {locked && (
           <div className="note warn">
-            这个项目还没有单元测试命令，现在不能用对话改。先建“项目初始化”需求，实施时系统会让开发搭好测试框架，之后就能在这里直接说。
+            这个项目还没有单元测试命令，现在不能用对话改。先建一个需求（比如搭项目骨架），实施时系统会搭好测试框架，之后就能在这里直接说。
           </div>
         )}
         <div className="chat-intro hint">
@@ -361,7 +410,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
         )}
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
-      <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先建项目初始化需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
+      <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先建一个需求搭好" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
         {view.id && <button className="link" disabled={running} onClick={onClose}>{view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}</button>}
         <span className="spacer" />
         <button className="btn primary" disabled={locked || running || escalated || !message.trim()} onClick={send}>发给开发</button>

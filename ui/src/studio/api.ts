@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { ResumeTarget, Delta, Entry, FileContent, Found, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal } from "./types";
+import type { ArchDetail, ResumeTarget, Delta, Entry, FileContent, Found, Listing, AutoDetail, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -31,6 +31,11 @@ export const api = {
   reveal: (projectId: string, workspace: string, path: string) => invoke<void>("studio_reveal", { projectId, workspace, path }),
   docs: (projectId: string) => invoke<Docs>("studio_docs", { projectId }),
   projectStandards: (projectId: string) => invoke<Standards>("studio_project_standards", { projectId }),
+  arch: (projectId: string) => invoke<ArchDetail>("studio_arch", { projectId }),
+  archSend: (projectId: string, message: string) => invoke<void>("studio_arch_send", { projectId, message }),
+  archAccept: (projectId: string) => invoke<void>("studio_arch_accept", { projectId }),
+  archCompact: (projectId: string) => invoke<void>("studio_arch_compact", { projectId }),
+  archDiscard: (projectId: string) => invoke<void>("studio_arch_discard", { projectId }),
   chat: (projectId: string) => invoke<ChatDetail>("studio_chat", { projectId }),
   chatSend: (projectId: string, message: string) => invoke<void>("studio_chat_send", { projectId, message }),
   chatAccept: (projectId: string) => invoke<void>("studio_chat_accept", { projectId }),

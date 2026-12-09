@@ -12,11 +12,13 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
-import { NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
-import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary } from "./types";
+import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
+import type { Approval, AutoDetail, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
+/** 架构会话在后端的键 */
+const ARCH = "arch";
 /** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）；"ovr:小节"（空是总体设计全文）。 */
 const DOC = "doc:";
 const FILE = "file:";
@@ -29,7 +31,6 @@ type Dialog =
   | { kind: "company" }
   | { kind: "project"; company: Company }
   | { kind: "standards"; company: Company };
-type Draft = { key: number; name: string; level: string; goal: string };
 type Page = "" | "models" | "usage" | "settings";
 
 /** 线性图标，跟随文字颜色。 */
@@ -61,7 +62,6 @@ const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string 
   { page: "settings", icon: "settings", label: "设置" },
 ];
 const QUIET: Live = { text: "", thinking: "" };
-const INITIAL = { name: "项目初始化", level: "L", goal: "确定这个项目的语言、版本、框架、数据库等基础设施和总体架构（每项选型写清原因，需要我拍板的列出来），并搭好一个能构建、能测试的最小骨架。" };
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 记不住就算了 */ } };
 const remembered = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
 
@@ -78,6 +78,7 @@ export default function Studio() {
   const [requirements, setRequirements] = useState<Summary[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [chat, setChat] = useState<ChatDetail | null>(null);
+  const [archDetail, setArchDetail] = useState<ArchDetail | null>(null);
   const [docs, setDocs] = useState<Docs | null>(null);
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
@@ -126,12 +127,13 @@ export default function Studio() {
       const tree = docsOf.current !== at.projectId || !busy || at.shown.startsWith(DOC) ? await api.docs(at.projectId) : null;
       const now = list.some((r) => r.id === at.requirement) ? at.requirement : list[list.length - 1]?.id ?? "";
       const found = now ? await api.requirement(at.projectId, now) : null;
-      const talk = at.mode === "vibe" ? await api.chat(at.projectId) : null;
+      const talk = at.tab !== "总体设计" && at.mode === "vibe" ? await api.chat(at.projectId) : null;
+      const architect = at.tab === "总体设计" ? await api.arch(at.projectId) : null;
       // 工作区可能已经不在了（换了项目、需求还没建工作区），退回主目录
       const files = at.tab === "目录" ? await api.files(at.projectId, at.workspace).catch(() => null) : null;
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
-      const thread = at.mode === "vibe" ? talk?.view.id ?? "" : now;
+      const thread = at.tab === "总体设计" ? ARCH : at.mode === "vibe" ? talk?.view.id ?? "" : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
       const sessions = thread ? await api.resumable(at.projectId, thread) : [];
       if (stale()) return;
@@ -139,7 +141,7 @@ export default function Studio() {
       if (rules) setStandards(rules);
       setRequirements(list); setAutoState(pushing);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
-      setRequirement(now); setDetail(found); setChat(talk); setContent(file);
+      setRequirement(now); setDetail(found); setChat(talk); setArchDetail(architect); setContent(file);
       if (at.tab === "目录") { if (files) setListing(files); else if (at.workspace) setWorkspace(""); }
     } catch (e) {
       fail(e);
@@ -191,7 +193,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setContent(null); setAutoState(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setContent(null); setArchDetail(null); setAutoState(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -232,11 +234,7 @@ export default function Studio() {
     if (project !== projectId) openProject(project);
     if (item === CHAT) openChat(); else { openRequirement(item); setRightOpen(true); }
   };
-  /** 新需求输入框里预填的内容；key 变了就重新填 */
-  const [draft, setDraft] = useState<Draft>({ key: 0, name: "", level: "M", goal: "" });
-  const newRequirement = () => { setDraft((d) => ({ key: d.key + 1, name: "", level: "M", goal: "" })); setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
-  /** 总体设计要经过“项目初始化”这个需求定下来：语言、版本、框架、基础设施、总体架构和最小骨架 */
-  const startInitial = () => { setDraft((d) => ({ key: d.key + 1, ...INITIAL })); setPage(""); setTab("需求"); setShown("req"); setMode("spec"); setComposing(true); setRightOpen(true); };
+  const newRequirement = () => { setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
     setPage("");
     if (next === "需求" && shown.startsWith(OVR)) setShown("req");
@@ -263,12 +261,9 @@ export default function Studio() {
   const onRequirement = docPicked === null && !filePicked && stdPicked === null && !shown.startsWith(OVR);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
-  const initial = requirements.find((r) => r.name === INITIAL.name);
-  /** 总体设计：主分支上的；还没有时用未完成需求设计里的草稿 */
-  const ovrReal = docs?.files.find((f) => f.path === OVERALL_PATH);
-  const ovrDraft = ovrReal ? undefined : docs?.draft ?? undefined;
-  const ovrFile = ovrReal ?? ovrDraft?.file;
-  const draftOf = ovrDraft ? { requirement: ovrDraft.requirement, name: ovrDraft.name } : undefined;
+  const ovrFile = docs?.files.find((f) => f.path === OVERALL_PATH);
+  /** 右边的对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
+  const archChat = tab === "总体设计";
   const approvals = overview.approvals.length > 0 && (
     <div className="approvals">
       {overview.approvals.map((a) => (
@@ -386,7 +381,7 @@ export default function Studio() {
                 );
                 return !docs ? <div className="hint nav-empty">加载中…</div>
                   : !file ? <div className="hint nav-empty">还没有总体设计</div>
-                  : <>{draftOf && <div className="hint nav-empty">草稿，来自需求 {draftOf.requirement}</div>}{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
+                  : <>{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
               })() : tab === "需求" ? <>
                 {requirements.length === 0 && <div className="hint nav-empty">还没有需求</div>}
                 {requirements.map((r) => (
@@ -451,8 +446,8 @@ export default function Studio() {
                 {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
                   : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
               </div>
-            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} draftOf={draftOf} section="" existing={initial} onCreate={startInitial} />
-            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} draftOf={draftOf} section={ovrPicked} existing={initial} onCreate={startInitial} />
+            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" />
+            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
@@ -481,6 +476,9 @@ export default function Studio() {
         {chatShown && (
           <aside className="chat">
             <div className="chat-head">
+              {archChat ? (
+                <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? "执行中" : "基础设施和总体架构"}</span></div>
+              ) : <>
               <div className="seg wide-seg" role="tablist" aria-label="对话方式">
                 <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")}>Spec</button>
                 <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")}>Vibe{running(CHAT) ? " · 执行中" : ""}</button>
@@ -491,9 +489,23 @@ export default function Studio() {
                   : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement}>＋新需求</button></>}
                 {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)}>返回 {detail.view.summary.id}</button>}
               </div>
+              </>}
             </div>
             {approvals}
-            {mode === "vibe" ? (chat ? (
+            {archChat ? (archDetail ? (
+              <ArchChat
+                key={project.id}
+                detail={archDetail}
+                entries={entries}
+                live={lives[`${project.id}/${ARCH}`] ?? QUIET}
+                onStop={() => act(() => api.stop(project.id, ARCH))}
+                onSend={(message) => act(() => api.archSend(project.id, message))}
+                onAccept={() => act(() => api.archAccept(project.id))}
+                onDiscard={() => act(() => api.archDiscard(project.id))}
+                onCompact={() => act(() => api.archCompact(project.id))}
+              />
+            ) : <div className="stream hint">加载中…</div>)
+              : mode === "vibe" ? (chat ? (
               <VibeChat
                 key={`${project.id}/${chat.view.id}`}
                 detail={chat}
@@ -507,7 +519,7 @@ export default function Studio() {
               />
             ) : <div className="stream hint">加载中…</div>)
               : composing || (!detail && requirements.length === 0) ? (
-                <NewRequirement key={`${project.id}/${draft.key}`} draft={draft} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
+                <NewRequirement key={project.id} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
               ) : detail ? (
                 <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}

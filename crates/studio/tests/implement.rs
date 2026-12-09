@@ -239,26 +239,6 @@ async fn missing_test_setup_is_done_first_and_reviewed() {
     assert!(f.main_has("tests/test_smoke.py") && f.main_has("src/a.py"));
 }
 
-const OVERALL_DOC: &str = "# 总体设计\n\n## 目标与约束\n\n命令行小工具。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n";
-
-#[tokio::test]
-async fn finishing_an_initial_requirement_creates_a_valid_overall_design() {
-    let mut f = fixture("M", true).await;
-    f.fake(WRITE_TEST, IMPLEMENT, "完成");
-    write(f.tmp.path(), "overall.md", OVERALL_DOC);
-    // 第一次写的总体设计缺小节，系统退回；改对后并入主分支
-    write(f.tmp.path(), "maps.sh", &format!("{MAPS}mkdir -p docs/技术设计\nif [ -e \"$T/again\" ]; then cp \"$T/overall.md\" docs/技术设计/总体设计.md; else touch \"$T/again\"; echo '# 总体设计' > docs/技术设计/总体设计.md; fi\n"));
-    assert!(!f.main_has("docs/技术设计/总体设计.md"));
-    f.run().await.unwrap();
-    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
-    assert_eq!(f.runs("architect"), 2, "格式不对被退回一次");
-    assert!(f.main_has("docs/技术设计/总体设计.md"));
-    let merged = std::fs::read_to_string(f.project.path.join("docs/技术设计/总体设计.md")).unwrap();
-    assert!(crewforge_store::maps::overall_problems(&merged).is_empty(), "{merged}");
-    // 文档页把它单独成组
-    let docs = docs::view(&f.app, &f.project).await.unwrap();
-    assert!(docs.files.iter().any(|d| d.path == "docs/技术设计/总体设计.md" && d.group == "总体设计" && d.map.children.iter().any(|c| c.label == "技术栈")));
-}
 
 const MAPS: &str = "mkdir -p docs
 printf '# 技术地图\\n\\n| 模块 | 负责 | 不负责 | 允许依赖 |\\n|---|---|---|---|\\n| src | 退款 | 打款 | — |\\n| gone | 不存在 | — | — |\\n' > docs/技术地图.md

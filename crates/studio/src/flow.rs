@@ -443,9 +443,6 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             DESIGN => {
                 let design = design_path(&requirement)?;
                 let mut instruction = format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。");
-                if !worktree.join(crewforge_store::maps::OVERALL).is_file() {
-                    instruction.push_str(&format!("\n\n项目还没有总体设计（{}）。如果这个需求要定下技术栈、框架或基础设施（例如项目初始化），设计里要把语言、版本、框架、基础设施和总体架构写清楚，选型给出原因，按总体设计的格式写（见系统提示），做完需求时会并成总体设计；需要提出人拍板的列出来。", crewforge_store::maps::OVERALL));
-                }
                 let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
                 if declined {
                     instruction.push_str("\n\n提出人已经决定按一个需求写，不要再建议拆分。");

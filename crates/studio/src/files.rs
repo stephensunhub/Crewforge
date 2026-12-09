@@ -36,8 +36,8 @@ pub fn root_of(data_root: &Path, project: &Project, workspace: &str) -> Result<P
         return Ok(project.path.clone());
     }
     let digits = workspace.strip_prefix('v').unwrap_or(workspace);
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
-        bail!("工作区写需求编号或对话编号：{workspace}");
+    if workspace != crate::session::ARCH && (digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit())) {
+        bail!("工作区写需求编号、对话编号或 arch：{workspace}");
     }
     let path = WorkspaceManager::new(data_root).worktree_path(&project.path, workspace);
     if !path.join(".git").exists() {

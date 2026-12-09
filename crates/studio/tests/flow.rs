@@ -2,7 +2,7 @@
 
 use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
-use crewforge_studio::{docs, files};
+use crewforge_studio::files;
 use crewforge_studio::flow::{self, Observer};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
@@ -353,28 +353,4 @@ async fn the_split_can_be_edited_before_confirming() {
     assert!(goal.contains("只做整单退款") && !goal.contains("能退款"), "{goal}");
     assert_eq!(flow::list(f.app.root(), &f.project).unwrap()[0].status, "已拆分");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
-}
-
-/// 架构师在需求设计里写了“## 总体设计”一节。
-const ARCHITECT_WITH_OVERALL: &str = "mkdir -p docs/设计; printf '# 设计 001\\n\\n## 总体设计（做完需求时并入）\\n\\n### 技术栈\\n\\n| 项目 | 选型 | 版本 | 原因 |\\n|---|---|---|---|\\n| 语言 | Rust | 1.85 | 性能 |\\n\\n### 总体架构\\n\\n单进程。\\n\\n## 这次要怎么改\\n\\n加模块。\\n' > docs/设计/001-退款.md";
-
-#[tokio::test]
-async fn an_overall_design_written_in_a_requirement_design_is_shown_as_a_draft() {
-    let mut f = fixture();
-    let seen = Roles::default();
-    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
-    assert!(docs::view(&f.app, &f.project).await.unwrap().draft.is_none(), "还没有设计");
-
-    f.fake(ARCHITECT_WITH_OVERALL, "true", TESTER, SPLIT);
-    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
-    let draft = docs::view(&f.app, &f.project).await.unwrap().draft.expect("设计里有总体设计一节");
-    assert_eq!((draft.requirement.as_str(), draft.name.as_str()), ("001", "退款"));
-    let labels: Vec<&str> = draft.file.map.children.iter().map(|c| c.label.as_str()).collect();
-    assert_eq!(labels, ["技术栈", "总体架构"]);
-    assert!(draft.file.content.contains("Rust") && !draft.file.content.contains("加模块"), "只取这一节：{}", draft.file.content);
-
-    // 主分支上有了总体设计就不再显示草稿
-    std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
-    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n").unwrap();
-    assert!(docs::view(&f.app, &f.project).await.unwrap().draft.is_none());
 }
