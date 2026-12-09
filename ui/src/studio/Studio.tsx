@@ -1,7 +1,7 @@
 // 左边用图标标签切换需求、文档、目录、规范；中间看内容；右边是 Spec / Vibe 对话窗口。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Field, Md, Modal, formatApprovalInput } from "../common";
+import { Field, Modal, formatApprovalInput } from "../common";
 import { ModelsView } from "../ModelsView";
 import { SettingsView } from "../SettingsView";
 import { useNavHistory } from "../useNav";
@@ -11,18 +11,20 @@ import { DocsPage } from "./Docs";
 import { FileTree, FileView } from "./Files";
 import { StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
-import { NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
+import { NewRequirement, PrepareChat, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName } from "./Work";
 import type { Approval, AutoDetail, ChatDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, PreparationDetail, ResumeTarget, Standards, Summary } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
+/** 项目准备对话在后端的键。 */
+const PREPARE = "prepare";
 /** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）。 */
 const DOC = "doc:";
 const FILE = "file:";
 const STD = "std:";
 
 type Tab = "需求" | "文档" | "目录" | "规范";
-type Mode = "spec" | "vibe";
+type Mode = "spec" | "vibe" | "prepare";
 type Dialog =
   | { kind: "company" }
   | { kind: "project"; company: Company }
@@ -126,9 +128,10 @@ export default function Studio() {
       const files = at.tab === "目录" ? await api.files(at.projectId, at.workspace).catch(() => null) : null;
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
-      const thread = at.mode === "vibe" ? talk?.view.id ?? "" : now;
+      const thread = at.mode === "vibe" ? talk?.view.id ?? "" : at.mode === "prepare" ? PREPARE : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
-      const sessions = thread ? await api.resumable(at.projectId, thread) : [];
+      // 项目准备没有自己的工作区，不能接管
+      const sessions = thread && thread !== PREPARE ? await api.resumable(at.projectId, thread) : [];
       if (stale()) return;
       setEntries(log); setResumable(sessions);
       if (rules) setStandards(rules);
@@ -261,6 +264,8 @@ export default function Studio() {
   );
   const preparing = project && preparation && (!preparation.state.documented || preparation.running);
   const chatShown = rightOpen && project && !page;
+  // 技术地图写好后，停在“准备”上的退回 Spec
+  useEffect(() => { if (mode === "prepare" && preparation && !preparing) setMode("spec"); }, [mode, preparation, preparing]);
   if (terminalOpen) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
   const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
@@ -454,19 +459,28 @@ export default function Studio() {
               <div className="seg wide-seg" role="tablist" aria-label="对话方式">
                 <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")}>Spec</button>
                 <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")}>Vibe{running(CHAT) ? " · 执行中" : ""}</button>
+                {preparing && <button role="tab" aria-selected={mode === "prepare"} className={mode === "prepare" ? "on" : ""} onClick={() => setMode("prepare")}>准备{running(PREPARE) ? " · 执行中" : ""}</button>}
               </div>
               <div className="chat-subject">
-                {mode === "vibe" ? <span className="hint">小改动直接说</span>
+                {mode === "prepare" ? <span className="hint">定技术栈和架构</span>
+                  : mode === "vibe" ? <span className="hint">小改动直接说</span>
                   : composing || !detail ? <span className="hint">新需求</span>
                   : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement}>＋新需求</button></>}
                 {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)}>返回 {detail.view.summary.id}</button>}
               </div>
             </div>
             {approvals}
-            {preparing && (
-              <Prepare key={project.id} detail={preparation} onSend={(message) => act(() => api.discuss(project.id, message))} onConfirm={() => act(() => api.confirm(project.id))} />
-            )}
-            {mode === "vibe" ? (chat ? (
+            {mode === "prepare" && preparation ? (
+              <PrepareChat
+                key={project.id}
+                detail={preparation}
+                entries={entries}
+                live={lives[`${project.id}/${PREPARE}`] ?? QUIET}
+                onStop={() => act(() => api.stop(project.id, PREPARE))}
+                onSend={(message) => act(() => api.discuss(project.id, message))}
+                onConfirm={() => act(() => api.confirm(project.id))}
+              />
+            ) : mode === "vibe" ? (chat ? (
               <VibeChat
                 key={`${project.id}/${chat.view.id}`}
                 detail={chat}
@@ -567,35 +581,6 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
         <button className="btn primary" onClick={() => onDecide(true)}>允许</button>
         <button className="btn danger" onClick={() => onDecide(false)}>拒绝</button>
       </div>
-    </div>
-  );
-}
-
-function Prepare({ detail, onSend, onConfirm }: { detail: PreparationDetail; onSend: (message: string) => Promise<void> | void; onConfirm: () => void }) {
-  const [message, setMessage] = useState("");
-  const [open, setOpen] = useState(detail.state.messages.length > 0);
-  const answered = detail.state.messages.some((m) => m.from === "架构师");
-  return (
-    <div className="studio-prepare">
-      <div className="studio-actions">
-        <b>项目准备</b>
-        <span className="hint">还没有技术地图。可以先和架构师定下技术栈和架构；仓库 docs/ 里已经有设计文档、或想直接提需求时可以跳过。</span>
-        <button className="btn" style={{ marginLeft: "auto" }} onClick={() => setOpen((v) => !v)}>{open ? "收起" : "和架构师讨论"}</button>
-      </div>
-      {open && <>
-        {detail.state.messages.map((m, i) => (
-          <div key={i} className={`studio-message ${m.from === "人" ? "me" : ""}`}>
-            <div className="hint">{m.from === "人" ? "你" : m.from}</div>
-            <div className="md"><Md text={m.text} compact /></div>
-          </div>
-        ))}
-        {detail.running && <span className="status run">架构师正在回复…</span>}
-        <div className="row">
-          <textarea value={message} onChange={(e) => setMessage(e.target.value)} placeholder={answered ? "回答它的问题，或提出修改" : "说说想做什么、有什么技术偏好"} />
-          <button className="btn primary" disabled={detail.running || !message.trim()} onClick={async () => { await onSend(message); setMessage(""); }}>发给架构师</button>
-          <button className="btn" disabled={detail.running || !answered} onClick={onConfirm}>确认，写进文档</button>
-        </div>
-      </>}
     </div>
   );
 }

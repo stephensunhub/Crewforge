@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
-import type { ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
+import type { ChatDetail, Detail, Doc, Entry, Live, MapNode, PreparationDetail, Proposal } from "./types";
 
 export const STEPS = ["设计", "复核", "用例", "待批准", "拆任务", "待实施", "实施中", "完成"];
 export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 复核: "开发复核", 用例: "写用例", 待批准: "你批准", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实施", 待审: "等你看改动", 完成: "完成", 待确认拆分: "确认拆分", 已拆分: "已拆分" };
@@ -298,6 +298,46 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         </label>
         <span className="spacer" />
         <button className="btn" disabled={!writing || !comment.trim()} onClick={send}>{blocked ? "交给它处理" : "让它修改"}</button>
+      </Composer>
+    </>
+  );
+}
+
+/** 项目准备：和架构师讨论技术栈和架构，确认后它写进文档并合进主分支。 */
+export function PrepareChat({ detail, entries, live, onStop, onSend, onConfirm }: {
+  detail: PreparationDetail;
+  entries: Entry[];
+  live: Live;
+  onStop: () => void;
+  onSend: (message: string) => Promise<void> | void;
+  onConfirm: () => void;
+}) {
+  const { running } = detail;
+  const { messages, documented } = detail.state;
+  const [message, setMessage] = useState("");
+  const answered = messages.some((m) => m.from === "架构师");
+  const send = async () => {
+    if (running || !message.trim()) return;
+    await onSend(message);
+    setMessage("");
+  };
+  return (
+    <>
+      <Stream version={`${messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}`}>
+        <div className="chat-intro hint">
+          {documented ? "技术地图已经有了，这里可以继续讨论，确认后架构师会更新文档。" : "还没有技术地图。先和架构师定下技术栈和架构，确认后它写进 docs/ 并合进主分支。"}
+          仓库里已经有设计文档、或想直接提需求时可以跳过。会消耗模型额度。
+        </div>
+        {/* 旧的讨论没有执行记录时，只显示文字 */}
+        {entries.length === 0
+          ? messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}><Md text={m.text} compact /></Bubble>)
+          : <Transcript entries={entries} live={live} running={running} />}
+        {running && <Running onStop={onStop} />}
+      </Stream>
+      <Composer value={message} onChange={setMessage} onSubmit={send} placeholder={answered ? "回答它的问题，或提出修改" : "说说想做什么、有什么技术偏好"}>
+        <button className="btn" disabled={running || !answered} onClick={onConfirm}>确认，写进文档</button>
+        <span className="spacer" />
+        <button className="btn primary" disabled={running || !message.trim()} onClick={send}>发给架构师</button>
       </Composer>
     </>
   );

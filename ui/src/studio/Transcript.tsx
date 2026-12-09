@@ -101,6 +101,7 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
               </details>
             );
           }
+          case "human": return <div key={i} className="studio-message me"><div className="hint">你</div><Md text={text(e.data.text)} compact /></div>;
           case "text": return <div key={i} className="say"><Md text={text(e.data.text)} compact /></div>;
           case "thinking": return <details key={i} className="thinking"><summary>思考</summary><div>{text(e.data.text)}</div></details>;
           case "tool": return <Tool key={i} entry={e} result={results.get(text(e.data.id))} running={running} />;

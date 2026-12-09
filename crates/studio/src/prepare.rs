@@ -40,6 +40,11 @@ fn record(app: &mut AppData, project: &Project, from: &str, text: &str) -> Resul
     app.append_event("discussion", Some(&project.id), json!({"from": from, "text": text}))
 }
 
+/// 人说的话也记进执行记录，界面按时间顺序和架构师的回复排在一起（记录只给人看，流程不依赖）。
+fn said(app: &AppData, project: &Project, text: &str) -> Result<()> {
+    crate::transcript::append(app.root(), &project.id, PREPARE, "human", "", json!({"text": text}))
+}
+
 async fn turn<A: Approver>(app: &mut AppData, project: &Project, instruction: &str, mode: Mode, approver: &A, observer: &dyn Observer) -> Result<Outcome> {
     let request = Request { project, target: PREPARE, role: Role::Architect, instruction, mode, purpose: "discuss" };
     let out = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await?;
@@ -53,6 +58,7 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, instruction: &s
 pub async fn discuss<A: Approver>(app: &mut AppData, project: &Project, message: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let first = state(app, project)?.messages.is_empty();
     record(app, project, "人", message)?;
+    said(app, project, message)?;
     observer.changed();
     let instruction = if first {
         format!("我们先把这个项目的技术栈和架构定下来。现在只讨论，不要改任何文件。给出你建议的方案（技术栈、模块划分、怎么测试），并列出需要我决定的问题，一次问清楚。\n\n我的想法：\n{message}")
@@ -70,6 +76,7 @@ pub async fn confirm<A: Approver>(app: &mut AppData, project: &Project, approver
     if state(app, project)?.messages.is_empty() {
         bail!("还没有讨论过");
     }
+    said(app, project, "确认，写进文档")?;
     let instruction = "我确认按上面讨论的结果执行。把它写进 docs/技术地图.md（模块职责与非职责、依赖方向、设计约束），需要展开的写到 docs/技术设计/。写明用什么语言、单元测试和构建各用什么命令。只写文档。";
     let out = turn(app, project, instruction, Mode::Normal, approver, observer).await?;
     if !out.forbidden.is_empty() {

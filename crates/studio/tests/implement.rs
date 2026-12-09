@@ -251,9 +251,16 @@ async fn discussion_changes_nothing_until_confirmed() {
     let from: Vec<&str> = state.messages.iter().map(|m| m.from.as_str()).collect();
     assert_eq!(from, ["人", "架构师", "人", "架构师"]);
     assert!(!state.documented);
+    // 执行记录里人说的话和架构师的回复按时间排在一起
+    let log = crewforge_studio::transcript::read(f.app.root(), &f.project.id, "prepare", 400).unwrap();
+    let said: Vec<&str> = log.iter().filter(|e| e.kind == "human").filter_map(|e| e.data["text"].as_str()).collect();
+    assert_eq!(said, ["做个命令行小工具", "不要第三方依赖"]);
+    assert!(log.iter().position(|e| e.kind == "human").unwrap() < log.iter().position(|e| e.kind == "run_start").unwrap());
     prepare::confirm(&mut f.app, &f.project, &Deny, &Quiet).await.unwrap();
     assert!(prepare::state(&f.app, &f.project).unwrap().documented);
     assert!(f.main_has("docs/技术地图.md"));
+    let log = crewforge_studio::transcript::read(f.app.root(), &f.project.id, "prepare", 400).unwrap();
+    assert_eq!(log.iter().filter(|e| e.kind == "human").last().and_then(|e| e.data["text"].as_str()), Some("确认，写进文档"));
 }
 
 const MAPS: &str = "mkdir -p docs
