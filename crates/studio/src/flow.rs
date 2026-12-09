@@ -72,6 +72,9 @@ pub struct Summary {
     pub name: String,
     pub level: String,
     pub status: String,
+    /// 任务进度（取消的不算）；只有 `list` 会填，其他地方是 0
+    pub tasks_done: usize,
+    pub tasks_total: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -168,7 +171,9 @@ pub fn list(data_root: &Path, project: &Project) -> Result<Vec<Summary>> {
         .map(|r| {
             // 进行中的状态在需求分支上
             let repo = Repo::open(current_dir(data_root, project, &r.id))?;
-            Ok(summary(&repo.requirement(&r.id).unwrap_or(r)))
+            let r = repo.requirement(&r.id).unwrap_or(r);
+            let tasks: Vec<_> = repo.tasks(&r.id)?.into_iter().filter(|t| t.state != TaskState::Cancelled).collect();
+            Ok(Summary { tasks_done: tasks.iter().filter(|t| t.state == TaskState::Done).count(), tasks_total: tasks.len(), ..summary(&r) })
         })
         .collect()
 }
@@ -781,7 +786,7 @@ fn with_approval(text: &str, date: &str) -> String {
 }
 
 fn summary(r: &Requirement) -> Summary {
-    Summary { id: r.id.clone(), name: r.name.clone(), level: r.level.clone(), status: r.status.clone() }
+    Summary { id: r.id.clone(), name: r.name.clone(), level: r.level.clone(), status: r.status.clone(), tasks_done: 0, tasks_total: 0 }
 }
 
 fn task_item(t: Task, phase: Option<&str>) -> TaskItem {

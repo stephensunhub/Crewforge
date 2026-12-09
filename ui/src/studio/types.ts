@@ -5,7 +5,7 @@ export interface Approval { id: string; project_id: string; requirement: string;
 export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "arch" | "stopped" | "chat" }
 export interface Quota { status: string; five_hour: number | null; seven_day: number | null; at: number }
 export interface Overview { companies: Company[]; projects: Project[]; approvals: Approval[]; running: [string, string][]; attention: Attention[]; quota: Quota | null }
-export interface Summary { id: string; name: string; level: string; status: string }
+export interface Summary { id: string; name: string; level: string; status: string; tasks_done: number; tasks_total: number }
 export interface Doc { path: string; content: string }
 export interface TaskItem { id: string; title: string; state: string; cases: string[]; depends: string[]; phase: string; blocked: string }
 export interface CaseItem { id: string; title: string; verify: string; path: string; body: string }

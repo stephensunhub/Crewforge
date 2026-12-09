@@ -423,7 +423,7 @@ export default function Studio() {
                   <div key={r.id}>
                     <button className={`nav-item ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
                       <span className="scope-name">{r.id} {r.name}</span>
-                      <ReqState status={r.status} level={r.level} running={running(r.id)} />
+                      <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
                       <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} />
@@ -597,8 +597,8 @@ export default function Studio() {
 
 const LEVEL_ICON: Record<string, string> = { M: "level-m", L: "level-l", 高风险: "alert", 架构: "arch" };
 
-/** 需求的状态：一个图标，具体是哪一步放在悬停提示里（详情页上方有进度条）。 */
-function ReqState({ status, level, running }: { status: string; level: string; running: boolean }) {
+/** 需求的状态：行上的数字是任务完成数；第几步放在图标的悬停提示里（详情页上方有进度条）。 */
+function ReqState({ status, level, running, done, total }: { status: string; level: string; running: boolean; done: number; total: number }) {
   const { steps, step } = stepOf(status, level);
   const no = step >= 0 && status !== "完成" ? `${step + 1}/${steps.length}` : "";
   const label = `${running ? "执行中 · " : ""}${no ? `第 ${no} 步 ` : ""}${STEP_LABEL[status] ?? status}`;
@@ -608,7 +608,7 @@ function ReqState({ status, level, running }: { status: string; level: string; r
     : status === "待确认拆分" || status === "待确认架构" ? ["alert", "attention"]
     : status === "实施中" ? ["circle", "attention"]
     : ["play", "attention"];
-  return <span className={`nav-state ${tone}`}><StateIcon name={LEVEL_ICON[level] ?? "dot"} label={`级别：${level}`} /> {no && <span className="step-no">{no} </span>}<StateIcon name={icon} label={label} spin={running} /></span>;
+  return <span className={`nav-state ${tone}`}><StateIcon name={LEVEL_ICON[level] ?? "dot"} label={`级别：${level}`} /> {total > 0 && <span className="step-no" title={`任务 ${done}/${total} 完成`}>{done}/{total} </span>}<StateIcon name={icon} label={label} spin={running} /></span>;
 }
 
 /** 任务的状态：已完成 / 阻塞 / 进行中 / 待开始。 */
