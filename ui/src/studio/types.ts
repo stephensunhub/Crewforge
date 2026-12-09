@@ -99,3 +99,4 @@ export interface CallRec {
 export interface UsagePageData { total: number; rows: CallRec[] }
 export interface ArchView { messages: { from: string; text: string }[]; files: string[]; diff: string; error: string; has_session: boolean }
 export interface ArchDetail { view: ArchView; running: boolean; activity: string[] }
+export interface UpgradeView { version: string; builtin: string; outdated: boolean; files: string[]; diff: string; problems: string[]; notes: string[] }

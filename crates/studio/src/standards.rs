@@ -104,6 +104,14 @@ async fn structure(project: &Project, version: &str) -> Structure {
     found
 }
 
+/// 项目接入记录里写的框架版本；没写为空。
+pub(crate) fn project_version(project: &Project) -> String {
+    std::fs::read_to_string(project.path.join("docs/接入记录.md"))
+        .ok()
+        .and_then(|text| text.lines().find_map(|l| l.strip_prefix("框架版本：").map(|v| v.trim().to_string())))
+        .unwrap_or_default()
+}
+
 pub async fn view(data_root: &Path, project: &Project) -> Result<View> {
     // 经目录页同一套读取：不跟符号链接走出仓库，过大或非文本不读
     let read = |path: &str| files::read(data_root, project, "", path).ok().filter(|c| c.note.is_empty()).map(|c| c.text);

@@ -13,5 +13,6 @@ pub mod role;
 pub mod session;
 pub mod standards;
 pub mod transcript;
+pub mod upgrade;
 pub mod usage;
 pub mod vibe;

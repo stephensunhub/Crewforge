@@ -9,6 +9,21 @@ use std::process::Command;
 /// 内置副本的版本，要和 templates/agent-playbook/CHANGELOG.md 最新一节一致。
 pub const PLAYBOOK_VERSION: &str = "0.13";
 
+/// 内置的框架副本：(项目里的路径, 内容)。升级老项目时用。
+pub fn playbook_files() -> &'static [(&'static str, &'static str)] {
+    PLAYBOOK
+}
+
+/// 老项目升级时补进入口文档“硬约定”的约定：(判断是否已有的标记, 要补的一行)。和新项目模板里的写法一致。
+pub fn entry_bullets() -> Vec<(&'static str, String)> {
+    let entry = include_str!("../templates/project/入口.md");
+    let overall = entry.lines().find(|l| l.starts_with("- 总体设计 docs/技术设计/总体设计.md")).unwrap_or_default().to_string();
+    vec![
+        ("总体设计.md", overall),
+        ("docs/设计/", "- 每个需求只有一份设计，放 docs/设计/ 下与需求同名；docs/技术设计/ 是按主题维护的现行设计，做完需求才并入（总体设计除外）。".to_string()),
+    ]
+}
+
 macro_rules! playbook {
     ($($path:literal),* $(,)?) => {
         &[$((concat!("agent-playbook/", $path), include_str!(concat!("../templates/agent-playbook/", $path)))),*]
@@ -162,6 +177,13 @@ fn link_rules(_: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_bullets_come_from_the_new_project_template() {
+        let bullets = entry_bullets();
+        assert!(bullets[0].1.starts_with("- 总体设计 docs/技术设计/总体设计.md") && bullets[0].1.contains("架构会话"), "{:?}", bullets[0]);
+        assert!(include_str!("../templates/project/入口.md").contains("每个需求只有一份设计，放 docs/设计/ 下与需求同名"), "模板里的写法变了，要同步升级用的那一条");
+    }
 
     #[test]
     fn playbook_version_matches_changelog() {

@@ -1,6 +1,7 @@
 // 规范页：本项目的约定、通用协议、门禁状态。只读。
 import { Md } from "../common";
-import type { Standards } from "./types";
+import { Diff } from "./Work";
+import type { Standards, UpgradeView } from "./types";
 
 const TONE: Record<string, string> = { 已接入: "done", 待定: "attention" };
 
@@ -8,7 +9,7 @@ const TONE: Record<string, string> = { 已接入: "done", 待定: "attention" };
 export const CHECK = "~check";
 
 /** 结构自检：项目自己的 check_links.py 的结果，和框架副本的版本。 */
-function StructurePage({ standards }: { standards: Standards }) {
+function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: { standards: Standards; upgrade: UpgradeView | null; onPrepare: () => void; onAccept: () => void; onDiscard: () => void }) {
   const s = standards.structure;
   return (
     <>
@@ -24,15 +25,38 @@ function StructurePage({ standards }: { standards: Standards }) {
         </table>
         {s.problems.length > 0 && <ul className="check-problems">{s.problems.map((p) => <li key={p}>{p}</li>)}</ul>}
         {s.note && <div className={`note ${s.ran && s.ok ? "ok" : "warn"}`}>{s.note}</div>}
-        <div className="hint">检查用例、任务、设计、地图和总体设计之间的引用和格式，只读，不会改任何文件。Crewforge 依赖这些格式才能正确显示；有问题时先改对，再继续做需求。结果是读取这一刻主目录里的文件。框架副本过期时，新版带有更多检查，升级功能还没有做。</div>
+        {upgrade && upgrade.files.length > 0 ? (
+          <section className="chat-card">
+            <b>升级框架副本到 {upgrade.builtin}：改了 {upgrade.files.length} 个文件，还没写进项目</b>
+            <div className="hint">{upgrade.files.join("、")}</div>
+            {upgrade.notes.map((n) => <div key={n} className="note warn">{n}</div>)}
+            {upgrade.problems.length > 0 && (
+              <div className="note warn">升级后的结构检查发现这些问题（项目里原来就有，不影响合并，合并后自己改）：
+                <ul className="check-problems">{upgrade.problems.map((p) => <li key={p}>{p}</li>)}</ul>
+              </div>
+            )}
+            <div className="studio-actions">
+              <button className="btn primary" onClick={onAccept}>看过了，写进项目</button>
+              <button className="btn" onClick={onDiscard}>放弃升级</button>
+            </div>
+            <Diff text={upgrade.diff} />
+          </section>
+        ) : upgrade?.outdated ? (
+          <section className="chat-card">
+            <b>框架副本有新版 {upgrade.builtin}（项目里是 {upgrade.version || "未知"}）</b>
+            <div className="hint">升级会在单独的分支上换好新版：换掉 agent-playbook/ 下的文件、改接入记录里的版本、在入口文档里补新约定、让 scripts/check 带上链接检查（旧的项目本地检查脚本会换成框架里的）。改动列给你看，同意后才合并；不经过模型。</div>
+            <div className="studio-actions"><button className="btn primary" onClick={onPrepare}>准备升级到 {upgrade.builtin}</button></div>
+          </section>
+        ) : null}
+        <div className="hint">检查用例、任务、设计、地图和总体设计之间的引用和格式，只读，不会改任何文件。Crewforge 依赖这些格式才能正确显示；有问题时先改对，再继续做需求。结果是读取这一刻主目录里的文件。</div>
       </div>
     </>
   );
 }
 
 /** path 为空表示门禁状态。 */
-export function StandardsPage({ standards, path }: { standards: Standards; path: string }) {
-  if (path === CHECK) return <StructurePage standards={standards} />;
+export function StandardsPage({ standards, path, upgrade, onPrepare, onAccept, onDiscard }: { standards: Standards; path: string; upgrade: UpgradeView | null; onPrepare: () => void; onAccept: () => void; onDiscard: () => void }) {
+  if (path === CHECK) return <StructurePage standards={standards} upgrade={upgrade} onPrepare={onPrepare} onAccept={onAccept} onDiscard={onDiscard} />;
   if (path) {
     const doc = standards.docs.find((d) => d.path === path);
     if (!doc) return <div className="center-body"><div className="hint">这个文件不在项目主目录里了。</div></div>;

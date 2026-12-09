@@ -151,6 +151,9 @@ impl Mode {
 /// 架构会话的执行对象：项目级，有自己的工作区和分支，不属于任何需求；一个项目只有一个会话，一直续用。
 pub const ARCH: &str = "arch";
 
+/// 升级框架副本用的工作区和分支：不经过模型，由系统把内置的新版换进去，人看过再合并。
+pub const UPGRADE: &str = "upgrade";
+
 pub struct Request<'a> {
     pub project: &'a Project,
     /// 需求编号（001）、任务编号（001-2）、对话编号（v1），或 [`ARCH`]
@@ -466,6 +469,7 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
     let worktree = manager.worktree_path(repo, requirement);
     let branch = match requirement {
         ARCH => ARCH.to_string(),
+        UPGRADE => UPGRADE.to_string(),
         chat if is_chat(chat) => format!("vibe/{}", &chat[1..]),
         number => format!("req/{number}"),
     };

@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::ARCH;
-use crewforge_studio::{arch, auto, docs, files, implement, standards, transcript, vibe};
+use crewforge_studio::{arch, auto, docs, files, implement, standards, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -935,6 +935,34 @@ pub async fn studio_docs(project_id: String) -> Result<docs::View> {
 pub async fn studio_project_standards(project_id: String) -> Result<standards::View> {
     let app = data()?;
     standards::view(app.root(), &project(&app, &project_id)?).await.map_err(text)
+}
+
+/// 项目里框架副本的升级：看状态、准备（换新版到升级分支）、合并、放弃。不经过模型，很快。
+#[tauri::command]
+pub async fn studio_upgrade(project_id: String) -> Result<upgrade::View> {
+    let app = data()?;
+    upgrade::view(&app, &project(&app, &project_id)?).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_upgrade_prepare(project_id: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    upgrade::prepare(&mut app, &target).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_upgrade_accept(project_id: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    upgrade::accept(&mut app, &target).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_upgrade_discard(project_id: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    upgrade::discard(&mut app, &target).await.map_err(text)
 }
 
 #[derive(Serialize)]
