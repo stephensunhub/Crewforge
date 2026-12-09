@@ -374,7 +374,7 @@ export default function Studio() {
                   <span className="scope-name">{c.name}</span>{c.id === company?.id && <span aria-hidden="true">✓</span>}
                 </button>
               ))}
-              <button role="menuitem" className="new" onClick={() => { setCompanyMenu(false); setDialog({ kind: "company" }); }}>＋ 新公司</button>
+              <button role="menuitem" className="new" onClick={() => { setCompanyMenu(false); setDialog({ kind: "company" }); }} title="新公司" aria-label="新公司"><StateIcon name="plus" /></button>
             </div>
           </>}
           {PAGES.map((x) => (
