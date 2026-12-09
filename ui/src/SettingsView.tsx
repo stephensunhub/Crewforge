@@ -1,4 +1,5 @@
 // 设置页：并发、暂停与额度线、无响应上限、沙箱网络白名单、防睡眠。数据在应用数据目录的 settings.toml。
+import { StateIcon } from "./common";
 import { useCallback, useEffect, useState } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { api } from "./studio/api";
@@ -64,8 +65,8 @@ export function SettingsView({ onError }: { onError: (m: string) => void }) {
           <label className="tog"><input type="checkbox" checked={draft.keep_awake} onChange={(e) => setDraft({ ...draft, keep_awake: e.target.checked })} />有会话在跑时不让 Mac 因空闲而睡眠</label>
         </div>
         <div className="form-btns">
-          {dirty && <button className="btn" onClick={() => setDraft(saved)}>还原</button>}
-          <button className="btn primary" disabled={!dirty} onClick={() => void act(() => api.saveLimits(draft))}>保存</button>
+          {dirty && <button className="btn" onClick={() => setDraft(saved)} title="还原" aria-label="还原"><StateIcon name="undo" /></button>}
+          <button className="btn primary" disabled={!dirty} onClick={() => void act(() => api.saveLimits(draft))} title="保存" aria-label="保存"><StateIcon name="check" /></button>
         </div>
 
         <div className="setting">
@@ -78,13 +79,13 @@ export function SettingsView({ onError }: { onError: (m: string) => void }) {
               <div key={d.domain} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                 <code>{d.domain}</code>
                 {d.warning && <span className="badge" title={d.warning} style={{ color: "var(--warn)", borderColor: "var(--warn)" }}>共享托管，有外传风险</span>}
-                <button className="link" onClick={() => void act(() => api.removeDomain(d.domain))}>移除</button>
+                <button className="link" onClick={() => void act(() => api.removeDomain(d.domain))} title="移除" aria-label="移除"><StateIcon name="trash" /></button>
               </div>
             ))}
           </div>
           <div className="row" style={{ gap: 8, alignItems: "center" }}>
             <input style={{ width: 280 }} placeholder="例如 proxy.golang.org" value={domain} onChange={(e) => setDomain(e.target.value)} />
-            <button className="btn primary" disabled={!domain.trim()} onClick={() => void addDomain()}>添加</button>
+            <button className="btn primary" disabled={!domain.trim()} onClick={() => void addDomain()} title="添加" aria-label="添加"><StateIcon name="plus" /></button>
           </div>
         </div>
         <div className="setting">

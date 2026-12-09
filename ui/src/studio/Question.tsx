@@ -1,4 +1,5 @@
 // 模型用 AskUserQuestion 提问：显示成输入框上方的选项按钮，点选后把答案带回去。
+import { StateIcon } from "../common";
 import { useState } from "react";
 import type { Approval } from "./types";
 
@@ -45,8 +46,8 @@ export function QuestionCard({ approval, project, onAnswer, onSkip }: { approval
         </div>
       ))}
       <div className="btns">
-        <button className="btn primary" disabled={!ready} onClick={() => onAnswer(Object.fromEntries(asks.map((q, i) => [q.question, answerOf(i)])))}>提交回答</button>
-        <button className="btn" onClick={onSkip}>跳过</button>
+        <button className="btn primary" disabled={!ready} onClick={() => onAnswer(Object.fromEntries(asks.map((q, i) => [q.question, answerOf(i)])))} title="提交回答" aria-label="提交回答"><StateIcon name="check" /></button>
+        <button className="btn" onClick={onSkip} title="跳过" aria-label="跳过"><StateIcon name="next" /></button>
       </div>
     </div>
   );

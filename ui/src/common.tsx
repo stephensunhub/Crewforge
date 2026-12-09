@@ -25,6 +25,15 @@ const ICONS: Record<string, ReactNode> = {
   x: <path d="M4 4l8 8M12 4l-8 8" />,
   bolt: <path d="M9 1.8L3.8 9H8l-1 5.2L12.2 7H8z" />,
   hand: <path d="M5.5 8V3.8a1 1 0 0 1 2 0V7m0-3.2a1 1 0 0 1 2 0V7m0-2.2a1 1 0 0 1 2 0V10c0 2.2-1.5 3.8-3.5 3.8-1.6 0-2.6-.7-3.5-2L3 9.2a1 1 0 0 1 1.6-1.1z" />,
+  stop: <rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor" />,
+  plus: <path d="M8 3.5v9M3.5 8h9" />,
+  trash: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" />,
+  refresh: <path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3" />,
+  send: <path d="M2.5 8l11-5-4 10-2.2-4.2z" />,
+  undo: <path d="M5.5 4L3 6.5 5.5 9M3 6.5h6a3.5 3.5 0 0 1 0 7H7" />,
+  prev: <path d="M10 3.5 5.5 8l4.5 4.5" />,
+  next: <path d="M6 3.5 10.5 8 6 12.5" />,
+  collapse: <path d="M4 10l4-4 4 4" />,
   dot: <circle cx="8" cy="8" r="2.5" fill="currentColor" />,
 };
 
@@ -44,7 +53,7 @@ export function Modal({ title, onClose, children, width = 520 }: { title: string
       <div className="modal" style={{ width: `min(${width}px, 92vw)` }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <b>{title}</b>
-          <button className="btn" onClick={onClose}>关闭</button>
+          <button className="btn" onClick={onClose} title="关闭" aria-label="关闭"><StateIcon name="x" /></button>
         </div>
         <div className="modal-body">{children}</div>
       </div>

@@ -148,7 +148,7 @@ function Running({ onStop }: { onStop: () => void }) {
   return (
     <div className="running">
       <span className="status run">执行中…</span>
-      <button className="btn danger" onClick={onStop}>停止</button>
+      <button className="btn danger" onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /></button>
     </div>
   );
 }
@@ -200,7 +200,7 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
       <Composer value={goal} onChange={setGoal} placeholder="例如：支付后 7 天内可以全额退款" onSubmit={submit}>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={nameFrom(goal) || "名称（可不填）"} aria-label="需求名称" />
         <select value={level} onChange={(e) => setLevel(e.target.value)} aria-label="级别"><option>M</option><option>L</option><option>高风险</option></select>
-        <button className="btn primary" disabled={!goal.trim() || busy} onClick={submit}>开始</button>
+        <button className="btn primary" disabled={!goal.trim() || busy} onClick={submit} title="开始" aria-label="开始"><StateIcon name="play" /></button>
       </Composer>
     </>
   );
@@ -221,7 +221,7 @@ function SplitEditor({ proposals, onConfirm, onDecline }: { proposals: Proposal[
           <div key={i} className="studio-split-item">
             <div className="row">
               <input value={p.name} onChange={(e) => change(i, { name: e.target.value })} aria-label={`第 ${i + 1} 个需求的名称`} />
-              {items.length > 2 && <button className="link" onClick={() => setItems((old) => old.filter((_, n) => n !== i))}>去掉</button>}
+              {items.length > 2 && <button className="link" onClick={() => setItems((old) => old.filter((_, n) => n !== i))} title="去掉" aria-label="去掉"><StateIcon name="trash" /></button>}
             </div>
             <textarea value={p.goal} rows={2} onChange={(e) => change(i, { goal: e.target.value })} aria-label={`第 ${i + 1} 个需求的目标`} />
           </div>
@@ -407,7 +407,7 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
       <Composer value={message} onChange={setMessage} onSubmit={send} placeholder="说说想做什么，或要改什么架构">
         <button className="link" disabled={running || !view.has_session} title="压缩这个会话的上下文，会话继续沿用" onClick={onCompact}>压缩上下文</button>
         <span className="spacer" />
-        <button className="btn primary" disabled={running || !message.trim()} onClick={send}>发给架构师</button>
+        <button className="btn primary" disabled={running || !message.trim()} onClick={send} title="发给架构师" aria-label="发给架构师"><StateIcon name="send" /></button>
       </Composer>
     </>
   );
@@ -474,7 +474,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
       <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
         {view.id && <button className="link" disabled={running} onClick={onClose}>{view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}</button>}
         <span className="spacer" />
-        <button className="btn primary" disabled={locked || running || escalated || !message.trim()} onClick={send}>发给开发</button>
+        <button className="btn primary" disabled={locked || running || escalated || !message.trim()} onClick={send} title="发给开发" aria-label="发给开发"><StateIcon name="send" /></button>
       </Composer>
     </>
   );

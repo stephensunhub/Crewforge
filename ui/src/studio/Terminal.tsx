@@ -1,4 +1,5 @@
 // 中间区域下方的终端。收起时保留进程；换工作区要点“在当前工作区重开”。
+import { StateIcon } from "../common";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal as Xterm } from "@xterm/xterm";
@@ -102,7 +103,7 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
           </button>
         ))}
         {(moved || exited || at?.takeover) && <button className="link" onClick={() => void start({ projectId, workspace, label })}>{at?.takeover && !exited ? "结束接管" : "在当前工作区重开"}</button>}
-        <button className="link" onClick={onHide}>收起</button>
+        <button className="link" onClick={onHide} title="收起" aria-label="收起"><StateIcon name="collapse" /></button>
       </div>
       <div className="terminal-body" ref={host} />
     </section>

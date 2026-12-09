@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { StateIcon } from "./common";
 import { api } from "./studio/api";
 import type { CallRec, CostGroup, SeriesPoint, Totals, UsageFilter, UsageOverview, UsagePageData } from "./studio/types";
 
@@ -226,9 +227,9 @@ function LogTable({ filter, refreshKey, onOpen }: { filter: UsageFilter; refresh
         <span className="hint">共 {data?.total ?? 0} 条</span>
         <span style={{ flex: 1 }} />
         <select value={size} onChange={(e) => setSize(Number(e.target.value))} aria-label="每页条数">{[10, 20, 50, 100].map((n) => <option key={n} value={n}>{n} 条/页</option>)}</select>
-        <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
+        <button className="btn" disabled={page === 0} onClick={() => setPage(page - 1)} title="上一页" aria-label="上一页"><StateIcon name="prev" /></button>
         <span className="hint">{page + 1} / {pages}</span>
-        <button className="btn" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)}>下一页</button>
+        <button className="btn" disabled={page + 1 >= pages} onClick={() => setPage(page + 1)} title="下一页" aria-label="下一页"><StateIcon name="next" /></button>
       </div>
     </div>
   );
@@ -241,7 +242,7 @@ function Detail({ r, onClose }: { r: CallRec; onClose: () => void }) {
   return (
     <div className="u-drawer-wrap" onClick={onClose}>
       <aside className="u-drawer" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="请求详情">
-        <div className="page-head"><h3 style={{ margin: 0 }}>请求详情</h3><button className="btn" onClick={onClose}>关闭</button></div>
+        <div className="page-head"><h3 style={{ margin: 0 }}>请求详情</h3><button className="btn" onClick={onClose} title="关闭" aria-label="关闭"><StateIcon name="x" /></button></div>
         <h4 className="group-title">基本信息</h4>
         <table className="cost-table"><tbody>
           {row("时间", hm(r.ts))}{row("引擎", r.provider === "copilot" ? "GitHub Copilot" : "Claude Code")}{row("角色", r.employee)}
@@ -350,7 +351,7 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
           <div className="hint">每次调用结束时记录的真实数据。<b>费用是 CLI 报告的等值估算，不是订阅账单上的实际扣费</b>；没有的数据显示“—”，不按 0 计入。</div></div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span className="hint" title="点“刷新”读取最新记录">更新于 {hm(lastLoaded.current).slice(6)}</span>
-          <button className="btn" onClick={() => setTick((x) => x + 1)}>刷新</button>
+          <button className="btn" onClick={() => setTick((x) => x + 1)} title="刷新" aria-label="刷新"><StateIcon name="refresh" /></button>
           <button className="btn" onClick={() => setSettings((v) => !v)} aria-label="用量设置">⚙</button>
         </div>
       </div>
@@ -394,7 +395,7 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
         <select className={`u-pill ${status ? "active" : ""}`} value={status ?? ""} onChange={(e) => setStatus((e.target.value || null) as "ok" | "error" | null)} aria-label="状态">
           <option value="">状态：全部</option><option value="ok">成功</option><option value="error">出错</option>
         </select>
-        {anyFilter && <button className="link" onClick={clearAll}>清除筛选</button>}
+        {anyFilter && <button className="link" onClick={clearAll} title="清除筛选" aria-label="清除筛选"><StateIcon name="x" /></button>}
       </div>
 
       <section className="panel-box u-overview">

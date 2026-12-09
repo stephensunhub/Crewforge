@@ -356,7 +356,7 @@ export default function Studio() {
           </div>
         )}
       </header>
-      {error && <div className="banner"><span style={{ whiteSpace: "pre-wrap" }}>{error}</span><button onClick={() => setError("")}>关闭</button></div>}
+      {error && <div className="banner"><span style={{ whiteSpace: "pre-wrap" }}>{error}</span><button onClick={() => setError("")} title="关闭" aria-label="关闭"><StateIcon name="x" /></button></div>}
       <div className="shell">
         <nav className="rail" aria-label="视图">
           {TABS.map((t) => (
@@ -496,7 +496,7 @@ export default function Studio() {
                 <div className="placeholder">
                   <h2>还没有需求</h2>
                   <div className="hint">在右边说一句要做什么；小改动用 Vibe。</div>
-                  <button className="btn primary" onClick={newRequirement}>新需求</button>
+                  <button className="btn primary" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button>
                 </div>
               )}
           {/* 终端第一次打开后一直挂着，收起或切到其他页时只隐藏 */}
@@ -525,7 +525,7 @@ export default function Studio() {
               <div className="chat-subject">
                 {mode === "vibe" ? <span className="hint">小改动直接说</span>
                   : composing || !detail ? <span className="hint">新需求</span>
-                  : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement}>＋新需求</button></>}
+                  : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button></>}
                 {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)}>返回 {detail.view.summary.id}</button>}
               </div>
               </>}
@@ -671,8 +671,8 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
       <div className="hint">{project} · {approval.requirement === CHAT ? "对话" : `需求 ${approval.requirement}`} · {approval.reason}</div>
       <pre>{formatApprovalInput(approval.tool, approval.input)}</pre>
       <div className="btns">
-        <button className="btn primary" onClick={() => onDecide(true)}>允许</button>
-        <button className="btn danger" onClick={() => onDecide(false)}>拒绝</button>
+        <button className="btn primary" onClick={() => onDecide(true)} title="允许" aria-label="允许"><StateIcon name="check" /></button>
+        <button className="btn danger" onClick={() => onDecide(false)} title="拒绝" aria-label="拒绝"><StateIcon name="x" /></button>
       </div>
     </div>
   );
@@ -732,8 +732,8 @@ function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
         </>}
         {error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
         <div className="form-btns">
-          <button className="btn" onClick={onClose}>取消</button>
-          <button className="btn primary" disabled={!ready || busy} onClick={submit}>确定</button>
+          <button className="btn" onClick={onClose} title="取消" aria-label="取消"><StateIcon name="x" /></button>
+          <button className="btn primary" disabled={!ready || busy} onClick={submit} title="确定" aria-label="确定"><StateIcon name="check" /></button>
         </div>
       </div>
     </Modal>

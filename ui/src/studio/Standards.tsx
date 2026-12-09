@@ -39,7 +39,7 @@ function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: {
             )}
             <div className="studio-actions">
               <button className="btn primary" onClick={onAccept}>看过了，写进项目</button>
-              <button className="btn" onClick={onDiscard}>放弃升级</button>
+              <button className="btn" onClick={onDiscard} title="放弃升级" aria-label="放弃升级"><StateIcon name="undo" /></button>
             </div>
             <Diff text={upgrade.diff} />
           </section>

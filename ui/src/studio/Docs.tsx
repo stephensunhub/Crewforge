@@ -1,6 +1,6 @@
 // 文档页：同一批 Markdown 的两种看法——文本和导图。导图可展开收起，点节点看原文。
 import { useMemo, useState } from "react";
-import { Md } from "../common";
+import { Md, StateIcon } from "../common";
 import type { Docs, MapNode } from "./types";
 
 const ROW = 34;
@@ -81,7 +81,7 @@ export function MindMap({ root }: { root: MapNode }) {
       </div>
       {detail && (
         <section className="mind-detail">
-          <div className="mind-detail-head"><b>{detail.label}</b><button className="link" onClick={() => setPicked("")}>关闭</button></div>
+          <div className="mind-detail-head"><b>{detail.label}</b><button className="link" onClick={() => setPicked("")} title="关闭" aria-label="关闭"><StateIcon name="x" /></button></div>
           {detail.note && <div className="note warn">{detail.note}</div>}
           {detail.detail ? <Md text={detail.detail} /> : <div className="hint">这个节点没有对应的正文。</div>}
         </section>

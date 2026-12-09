@@ -1,4 +1,5 @@
 // 模型页：执行引擎和可选模型，以及三个角色各用什么。数据在应用数据目录的 settings.toml 和 roles.toml。
+import { StateIcon } from "./common";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./studio/api";
 import type { Engine, Model, ModelsPage } from "./studio/types";
@@ -119,7 +120,7 @@ function EnginePanel({ engine, models, busy, act }: { engine: Engine; models: Mo
             {copilot ? (
               <div style={{ display: "flex", gap: 8 }}>
                 <input style={{ flex: 1 }} value={path} onChange={(e) => setPath(e.target.value)} />
-                <button className="btn" disabled={busy === "path"} onClick={() => void act("path", () => api.setCopilotProgram(path), "已保存路径")}>保存</button>
+                <button className="btn" disabled={busy === "path"} onClick={() => void act("path", () => api.setCopilotProgram(path), "已保存路径")} title="保存" aria-label="保存"><StateIcon name="check" /></button>
                 <button className="btn" disabled={busy === "install"} title="用 npm 装到应用自己的数据目录，不动系统全局" onClick={() => void act("install", () => api.installCopilot(), "已安装")}>{busy === "install" ? "安装中…" : "安装"}</button>
               </div>
             ) : <code>{engine.program}</code>}
@@ -139,13 +140,13 @@ function EnginePanel({ engine, models, busy, act }: { engine: Engine; models: Mo
               <td><b>{m.label && m.label !== m.model_id ? m.label : m.model_id}</b>{m.label && m.label !== m.model_id && <div className="hint"><code>{m.model_id}</code></div>}</td>
               <td className="hint">{m.note}{!m.builtin && "自己添加"}</td>
               <td><input type="checkbox" checked={m.enabled} onChange={(e) => void act(m.model_id, () => api.setModelEnabled(m.provider, m.model_id, e.target.checked))} /></td>
-              <td>{!m.builtin && <button className="link" onClick={() => void act(m.model_id, () => api.removeModel(m.provider, m.model_id))}>删除</button>}</td>
+              <td>{!m.builtin && <button className="link" onClick={() => void act(m.model_id, () => api.removeModel(m.provider, m.model_id))} title="删除" aria-label="删除"><StateIcon name="trash" /></button>}</td>
             </tr>))}</tbody>
         </table>
         <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
           <input style={{ width: 240 }} value={id} placeholder="模型名（传给 --model）" onChange={(e) => setId(e.target.value.trim())} />
           <input style={{ flex: 1 }} value={label} placeholder="显示名（可选）" onChange={(e) => setLabel(e.target.value)} />
-          <button className="btn primary" disabled={!id} onClick={() => void act("add", async () => { await api.addModel(engine.provider, id, label); setId(""); setLabel(""); })}>添加</button>
+          <button className="btn primary" disabled={!id} onClick={() => void act("add", async () => { await api.addModel(engine.provider, id, label); setId(""); setLabel(""); })} title="添加" aria-label="添加"><StateIcon name="plus" /></button>
         </div>
       </section>
     </>
