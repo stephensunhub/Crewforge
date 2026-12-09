@@ -14,6 +14,8 @@ pub struct Requirement {
     pub status: String,
     pub designs: Vec<String>,
     pub cases: Vec<String>,
+    /// `依赖需求：004、005`：这些需求都完成了才能继续；没有这一行就是空
+    pub depends: Vec<String>,
     pub goal: String,
     pub non_goals: String,
     pub stop: String,
@@ -139,6 +141,7 @@ impl Repo {
                     status: markdown::header(&text, "状态").into(),
                     designs: markdown::list(markdown::header(&text, "改动设计")),
                     cases: markdown::list(markdown::header(&text, "改动用例")),
+                    depends: markdown::list(markdown::header(&text, "依赖需求")),
                     goal: markdown::section(&text, "目标"),
                     non_goals: markdown::section(&text, "不做"),
                     stop: markdown::section(&text, "停止条件"),
@@ -169,6 +172,10 @@ impl Repo {
 
     pub fn set_requirement_status(&self, id: &str, status: &str) -> Result<()> {
         self.set_header(&self.requirement(id)?.path, "状态", status)
+    }
+
+    pub fn set_requirement_depends(&self, id: &str, depends: &[String]) -> Result<()> {
+        self.set_header(&self.requirement(id)?.path, "依赖需求", &depends.join("、"))
     }
 
     pub fn set_requirement_changes(&self, id: &str, designs: &[String], cases: &[String]) -> Result<()> {

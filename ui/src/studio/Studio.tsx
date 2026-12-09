@@ -261,8 +261,8 @@ export default function Studio() {
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
-  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", split: "branch", arch: "arch", chat: "alert", stopped: "stop" } as const;
-  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", split: "等你确认拆分", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
+  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
+  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
@@ -573,6 +573,8 @@ export default function Studio() {
                   onUnblock={(role, comment) => act(() => api.unblock(project.id, detail.view.summary.id, role, comment))}
                   onConfirmSplit={(items) => act(async () => { const made = await api.confirmSplit(project.id, detail.view.summary.id, items); openRequirement(made.id); })}
                   onDeclineSplit={() => act(() => api.declineSplit(project.id, detail.view.summary.id))}
+                  onConfirmPrereq={(items) => act(async () => { const made = await api.confirmPrereq(project.id, detail.view.summary.id, items); openRequirement(made.id); })}
+                  onDeclinePrereq={() => act(() => api.declinePrereq(project.id, detail.view.summary.id))}
                   onGoArch={(reason) => goArch(`需求 ${detail.view.summary.id} ${detail.view.summary.name} 需要先改架构：${reason}\n\n请评估，需要的话按这个需求的要求更新总体设计。`)}
                   onResumeArch={() => act(() => api.archResume(project.id, detail.view.summary.id))}
                   onDeclineArch={() => act(() => api.archDecline(project.id, detail.view.summary.id))}
@@ -605,7 +607,8 @@ function ReqState({ status, level, running, done, total }: { status: string; lev
   const [icon, tone] = running ? ["spinner", "attention"]
     : status === "完成" ? ["check-circle", "done"]
     : status === "已拆分" ? ["branch", ""]
-    : status === "待确认拆分" || status === "待确认架构" ? ["alert", "attention"]
+    : status === "待确认拆分" || status === "待确认前置" || status === "待确认架构" ? ["alert", "attention"]
+    : status === "等前置" ? ["circle", "attention"]
     : status === "实施中" ? ["circle", "attention"]
     : ["play", "attention"];
   return <span className={`nav-state ${tone}`}><StateIcon name={LEVEL_ICON[level] ?? "dot"} label={`级别：${level}`} /> {total > 0 && <span className="step-no" title={`任务 ${done}/${total} 完成`}>{done}/{total} </span>}<StateIcon name={icon} label={label} spin={running} /></span>;

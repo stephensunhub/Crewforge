@@ -2,8 +2,9 @@
 
 use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
+use crewforge_store::repo::Repo;
 use crewforge_studio::files;
-use crewforge_studio::flow::{self, Observer};
+use crewforge_studio::flow::{self, Observer, Proposal};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use std::os::unix::fs::PermissionsExt;
@@ -500,4 +501,109 @@ async fn a_scaffold_requirement_is_never_sent_to_the_architecture_session() {
     f.fake("mkdir -p docs/设计; echo '# 设计' > docs/设计/001-项目骨架.md", "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &Roles::default()).await.unwrap();
     assert!(!f.messages().contains("需要改架构"));
+}
+
+/// 架构师回复“缺前置需求”后直接结束。
+const PREREQ: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"缺前置需求：退款要用支付平台\n- 支付平台：能下单和支付\n- 对账(单)：每天对一次账","usage":{}}'; exit 0"#;
+
+fn commit_all(dir: &Path, message: &str) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", message, "--no-verify"]);
+}
+
+#[tokio::test]
+async fn a_missing_prerequisite_is_built_first_and_the_requirement_waits() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", None).await.is_err(), "没建议过不能补");
+
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待确认前置", "{}", view.error);
+    assert_eq!(view.proposals.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["支付平台", "对账单"], "名称里不能进文件名的字符去掉");
+    assert!(view.designs.is_empty(), "缺前置时不写设计");
+    assert!(view.waiting_on.is_empty(), "还没建出前置，没有依赖");
+
+    let made = flow::confirm_prereq(&mut f.app, &f.project, "001", None).await.unwrap();
+    assert_eq!(made.iter().map(|s| (s.id.as_str(), s.level.as_str(), s.status.as_str())).collect::<Vec<_>>(), [("002", "M", "设计"), ("003", "M", "设计")]);
+    let view = f.view();
+    assert_eq!(view.summary.status, "等前置");
+    assert_eq!(view.waiting_on, ["002", "003"]);
+    assert!(view.requirement.content.contains("依赖需求：002、003"), "{}", view.requirement.content);
+    assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", None).await.is_err(), "不能补两次");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+
+    // 前置没完成：点继续不会往下走，也不会调用任何角色
+    let before = f.messages();
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert!(f.view().error.contains("要等前置需求 002、003"), "{}", f.view().error);
+    assert_eq!(f.view().summary.status, "等前置");
+    assert_eq!(f.messages(), before);
+}
+
+#[tokio::test]
+async fn when_the_prerequisites_are_done_the_design_is_checked_against_what_they_delivered() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    flow::confirm_prereq(&mut f.app, &f.project, "001", Some(vec![Proposal { name: "支付平台".into(), goal: "能下单和支付".into() }])).await.unwrap();
+    assert_eq!(f.view().waiting_on, ["002"], "改过后只留一项");
+
+    // 前置在主分支上完成
+    Repo::open(&f.project.path).unwrap().set_requirement_status("002", "完成").unwrap();
+    commit_all(&f.project.path, "合并需求 002：完成");
+    assert!(f.view().waiting_on.is_empty());
+
+    // 点继续：回到设计，还没调用角色
+    let before = f.messages();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "设计", "{}", f.view().error);
+    assert_eq!(f.messages(), before);
+
+    // 再点继续：架构师写设计，提示里要求对照前置的实际交付核对假设
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "用例", "{}", f.view().error);
+    assert!(f.messages().contains("依赖的需求 002 已经完成并合进主分支"), "{}", f.messages());
+}
+
+#[tokio::test]
+async fn declining_the_prerequisite_writes_the_design_and_prerequisites_need_at_least_one() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待确认前置");
+    assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", Some(vec![])).await.is_err(), "一个都不留不行");
+    assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", Some(vec![Proposal { name: " ".into(), goal: "x".into() }])).await.is_err(), "名称为空不行");
+    assert_eq!(f.view().summary.status, "待确认前置");
+
+    flow::decline_prereq(&mut f.app, &f.project, "001").await.unwrap();
+    assert_eq!(f.view().summary.status, "设计");
+    assert!(flow::decline_prereq(&mut f.app, &f.project, "001").await.is_err(), "状态不对不能操作");
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "用例", "{}", f.view().error);
+    assert!(f.messages().contains("不补前置"));
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap().len(), 1, "没有建出前置需求");
+}
+
+#[tokio::test]
+async fn a_hand_written_dependency_also_blocks_until_it_is_done() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "平台", "M", "平台").await.unwrap();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    Repo::open(&f.project.path).unwrap().set_requirement_depends("002", &["001".to_string()]).unwrap();
+    commit_all(&f.project.path, "写依赖");
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    assert!(flow::advance(&mut f.app, &f.project, "002", &Deny, &seen).await.is_err());
+    assert!(flow::view(&f.app, &f.project, "002").unwrap().error.contains("要等前置需求 001"));
+    assert_eq!(flow::view(&f.app, &f.project, "002").unwrap().waiting_on, ["001"]);
+    assert_eq!(f.messages(), "", "没调用角色");
 }

@@ -15,6 +15,8 @@ export const api = {
     invoke<Summary>("studio_create_requirement", { projectId, name, level, goal }),
   advance: (projectId: string, requirement: string) => invoke<void>("studio_advance", { projectId, requirement }),
   confirmSplit: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_split", { projectId, requirement, proposals: proposals ?? null }),
+  confirmPrereq: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_prereq", { projectId, requirement, proposals: proposals ?? null }),
+  declinePrereq: (projectId: string, requirement: string) => invoke<void>("studio_decline_prereq", { projectId, requirement }),
   declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),

@@ -7,7 +7,7 @@ import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposa
 
 /** 每一步停下等你点“继续”：点继续就等于认可了上一步。 */
 export const STEPS = ["设计", "用例", "复核", "拆任务", "待实施", "实施中", "测试", "完成"];
-export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 用例: "写用例+测试", 复核: "开发复核", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实现", 测试: "测试", 待审: "待合并", 完成: "完成", 待批准: "拆任务", 待确认拆分: "确认拆分", 待确认架构: "确认架构", 已拆分: "已拆分" };
+export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 用例: "写用例+测试", 复核: "开发复核", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实现", 测试: "测试", 待审: "待合并", 完成: "完成", 待批准: "拆任务", 待确认拆分: "确认拆分", 待确认前置: "确认前置", 等前置: "等前置", 待确认架构: "确认架构", 已拆分: "已拆分" };
 /** 不会再往下走的状态 */
 export const finished = (status: string) => status === "完成" || status === "已拆分";
 
@@ -22,13 +22,13 @@ export function Diff({ text }: { text: string }) {
 /** 当前在第几步：骨架需求的需求和任务都是架构师的，没有开发复核和测试写用例。 */
 export function stepOf(status: string, level: string) {
   const steps = level === "架构" ? STEPS.filter((s) => s !== "复核" && s !== "用例" && s !== "测试") : STEPS;
-  const step = steps.indexOf(status === "待审" ? (level === "架构" ? "实施中" : "测试") : status === "待确认拆分" || status === "待确认架构" ? "设计" : status === "待批准" ? "拆任务" : status);
+  const step = steps.indexOf(status === "待审" ? (level === "架构" ? "实施中" : "测试") : status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" ? "设计" : status === "待批准" ? "拆任务" : status);
   return { steps, step };
 }
 
 function Progress({ status, level }: { status: string; level: string }) {
   const { steps, step } = stepOf(status, level);
-  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认架构") ? status : s];
+  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构") ? status : s];
   return (
     <ol className="progress" aria-label="进度">
       {steps.map((s, i) => (
@@ -214,11 +214,11 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
 const section = (content: string, title: string) => content.split(/^## /m).find((s) => s.startsWith(title))?.slice(title.length).trim() ?? "";
 
 /** 拆分建议：每一项可以改名称和目标，也可以去掉；至少留两项，只要一个就选“按一个需求写”。 */
-function SplitEditor({ proposals, onConfirm, onDecline }: { proposals: Proposal[]; onConfirm: (items: Proposal[]) => void; onDecline: () => void }) {
+function SplitEditor({ proposals, onConfirm, onDecline, min = 2, confirmLabel = "按这个拆", confirmIcon = "branch", declineLabel = "按一个需求写" }: { proposals: Proposal[]; onConfirm: (items: Proposal[]) => void; onDecline: () => void; /** 至少留几项 */ min?: number; confirmLabel?: string; confirmIcon?: string; declineLabel?: string }) {
   const [items, setItems] = useState(proposals);
   const change = (i: number, part: Partial<Proposal>) => setItems((old) => old.map((p, n) => (n === i ? { ...p, ...part } : p)));
   const complete = items.every((p) => p.name.trim() && p.goal.trim());
-  const ready = items.length >= 2 && complete;
+  const ready = items.length >= min && complete;
   return (
     <>
       <div className="studio-split-edit">
@@ -226,7 +226,7 @@ function SplitEditor({ proposals, onConfirm, onDecline }: { proposals: Proposal[
           <div key={i} className="studio-split-item">
             <div className="row">
               <input value={p.name} onChange={(e) => change(i, { name: e.target.value })} aria-label={`第 ${i + 1} 个需求的名称`} />
-              {items.length > 2 && <button className="link" onClick={() => setItems((old) => old.filter((_, n) => n !== i))} title="去掉" aria-label="去掉"><StateIcon name="trash" /></button>}
+              {items.length > min && <button className="link" onClick={() => setItems((old) => old.filter((_, n) => n !== i))} title="去掉" aria-label="去掉"><StateIcon name="trash" /></button>}
             </div>
             <textarea value={p.goal} rows={2} onChange={(e) => change(i, { goal: e.target.value })} aria-label={`第 ${i + 1} 个需求的目标`} />
           </div>
@@ -234,14 +234,14 @@ function SplitEditor({ proposals, onConfirm, onDecline }: { proposals: Proposal[
       </div>
       {!complete && <div className="hint">名称和目标都要写。</div>}
       <div className="studio-actions">
-        <button className="btn primary" disabled={!ready} onClick={() => onConfirm(items)} title="按这个拆" aria-label="按这个拆"><StateIcon name="branch" /></button>
-        <button className="btn" onClick={onDecline} title="按一个需求写" aria-label="按一个需求写"><StateIcon name="doc" /></button>
+        <button className="btn primary" disabled={!ready} onClick={() => onConfirm(items)} title={confirmLabel} aria-label={confirmLabel}><StateIcon name={confirmIcon} /> {confirmLabel}</button>
+        <button className="btn" onClick={onDecline} title={declineLabel} aria-label={declineLabel}><StateIcon name="doc" /> {declineLabel}</button>
       </div>
     </>
   );
 }
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onGoArch, onResumeArch, onDeclineArch }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -256,6 +256,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onUnblock: (role: string, comment: string) => Promise<void> | void;
   onConfirmSplit: (items: Proposal[]) => void;
   onDeclineSplit: () => void;
+  onConfirmPrereq: (items: Proposal[]) => void;
+  onDeclinePrereq: () => void;
   /** 要先改架构：去架构会话处理（把原因带过去）、架构改好后继续、不改架构 */
   onGoArch: (reason: string) => void;
   onResumeArch: () => void;
@@ -275,6 +277,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const writing = !running && (blocked !== undefined || early);
   // 每个状态点“继续”做什么
   const next = (): (() => void) | null => status === "待审" ? onAccept
+    : status === "等前置" ? (view.waiting_on.length === 0 ? onAdvance : null)
     : ["待实施", "实施中", "测试"].includes(status) ? (blocked ? null : onImplement)
     : early ? onAdvance : null;
   // 对话里的口令：和按钮等价
@@ -292,6 +295,10 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
 
   const act = (label: string, run: () => void) => <button className="btn primary" onClick={run} title={label} aria-label={label}><StateIcon name={label.includes("合并") ? "merge" : label.startsWith("去架构") ? "arch" : "play"} /> {label}</button>;
   const [say, button]: [string, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
+    : status === "待确认前置" ? ["架构师认为这个需求缺前置需求：它用到的能力，别的需求还没有做出来。建议先补下面的需求并做完，这个需求等着。可以改名称和目标、去掉不要的，或者不补，按现有的写：", null]
+    : status === "等前置" ? (view.waiting_on.length > 0
+      ? [`等前置需求 ${view.waiting_on.join("、")} 完成（合并进主分支）后才能继续。在左边“需求”里打开它们去做。`, null]
+      : [`前置需求都完成了。点继续：回到设计，架构师会对照它们实际做出的东西，核对设计里的假设。`, act("继续：核对设计", onAdvance)])
     : status === "待确认架构" ? [`架构师认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}`, <>
         {act("去架构会话处理", () => onGoArch(view.arch_reason))}
         <button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "架构已更新，继续" : "架构会话里还没有合并新的改动"} onClick={onResumeArch} aria-label="架构已更新，继续"><StateIcon name="play" /></button>
@@ -336,7 +343,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         <Transcript entries={entries} live={live} running={running} />
         {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
-        {running ? <Running onStop={onStop} /> : status === "待确认拆分" && view.proposals.length > 0
+        {running ? <Running onStop={onStop} /> : status === "待确认前置" && view.proposals.length > 0
+          ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmPrereq} onDecline={onDeclinePrereq} min={1} confirmLabel="先补这些前置" confirmIcon="layers" declineLabel="不补前置，按现有的写" />
+          : status === "待确认拆分" && view.proposals.length > 0
           ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmSplit} onDecline={onDeclineSplit} />
           : view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}
       </Stream>

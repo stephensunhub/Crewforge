@@ -329,6 +329,15 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
                 // 每一步做完都停下等人点“继续”
                 flow::CASES | flow::REVIEW | flow::SPLIT | flow::READY | flow::BUILDING | flow::TEST => "next",
                 flow::CONFIRM_SPLIT => "split",
+                flow::CONFIRM_PREREQ => "prereq",
+                // 前置都完成了才轮到人点“继续”；还在等的不用人处理
+                flow::WAITING => {
+                    let Ok(requirement) = crewforge_store::repo::Repo::open(flow::current_dir(app.root(), p, &r.id)).and_then(|repo| repo.requirement(&r.id)) else { continue };
+                    if !flow::unmet(&p.path, &requirement).unwrap_or_default().is_empty() {
+                        continue;
+                    }
+                    "next"
+                }
                 flow::CONFIRM_ARCH => "arch",
                 _ => "stopped",
             };
@@ -463,6 +472,24 @@ pub async fn studio_confirm_split(handle: AppHandle, studio: State<'_, Studio>, 
     let first = flow::confirm_split(&mut app, &target, &requirement, proposals).await.map_err(text)?.swap_remove(0);
     start(handle, studio.inner().clone(), project_id, first.id.clone(), Action::Advance)?;
     Ok(first)
+}
+
+/// 按建议补前置需求：建出它们，原需求等着；接着做第一个前置需求。
+#[tauri::command]
+pub async fn studio_confirm_prereq(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, proposals: Option<Vec<flow::Proposal>>) -> Result<Summary> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    let first = flow::confirm_prereq(&mut app, &target, &requirement, proposals).await.map_err(text)?.swap_remove(0);
+    start(handle, studio.inner().clone(), project_id, first.id.clone(), Action::Advance)?;
+    Ok(first)
+}
+
+#[tauri::command]
+pub async fn studio_decline_prereq(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    flow::decline_prereq(&mut app, &target, &requirement).await.map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
 #[tauri::command]

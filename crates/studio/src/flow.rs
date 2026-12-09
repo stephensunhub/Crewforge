@@ -36,6 +36,14 @@ pub const DIVIDED: &str = "已拆分";
 /// 架构师认为这个需求要先改架构（总体设计），等人去架构会话处理
 pub const CONFIRM_ARCH: &str = "待确认架构";
 
+/// 架构师认为缺前置需求（这个需求依赖的能力别的需求还没做出来），等人确认
+pub const CONFIRM_PREREQ: &str = "待确认前置";
+/// 前置需求建好了，等它们都完成才能继续
+pub const WAITING: &str = "等前置";
+
+/// 回复以它开头表示缺前置需求，后面每行“- 名称：目标”。只在设计阶段。
+pub const PREREQ_PREFIX: &str = "缺前置需求：";
+
 /// 回复以它开头表示需要先改架构，后面写原因。设计阶段是架构师说，实施阶段是开发说。
 pub const ARCH_PREFIX: &str = "需要改架构：";
 
@@ -124,8 +132,10 @@ pub struct View {
     pub cases: Vec<Doc>,
     pub case_items: Vec<CaseItem>,
     pub tasks: Vec<TaskItem>,
-    /// 建议拆成的需求；只在待确认拆分时有
+    /// 建议拆成的需求（待确认拆分）或建议补的前置需求（待确认前置）；其他状态是空
     pub proposals: Vec<Proposal>,
+    /// 这个需求依赖的、还没完成的需求编号
+    pub waiting_on: Vec<String>,
     /// 要先改架构的原因；只在待确认架构时有
     pub arch_reason: String,
     /// 提出之后，架构会话里已经有改动合进了主分支
@@ -226,7 +236,12 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         .and_then(|e| e.data["text"].as_str().map(str::to_string))
         .unwrap_or_default();
     let error = stopped_because(app, project, id)?.or(broken).unwrap_or_default();
-    let proposals = if requirement.status == CONFIRM_SPLIT { proposed(app, project, id)? } else { Vec::new() };
+    let proposals = match requirement.status.as_str() {
+        CONFIRM_SPLIT => proposed(app, project, id, "split_suggested")?,
+        CONFIRM_PREREQ => proposed(app, project, id, "prereq_suggested")?,
+        _ => Vec::new(),
+    };
+    let waiting_on = unmet(&project.path, &requirement)?;
     let (arch_reason, arch_updated) = if requirement.status == CONFIRM_ARCH { arch_needed(app, project, id)? } else { (String::new(), false) };
     Ok(View {
         summary: summary(&requirement),
@@ -235,6 +250,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         cases,
         case_items,
         proposals,
+        waiting_on,
         arch_reason,
         arch_updated,
         tasks: {
@@ -282,13 +298,13 @@ fn arch_needed(app: &AppData, project: &Project, id: &str) -> Result<(String, bo
     Ok((asked.data["reason"].as_str().unwrap_or_default().to_string(), updated))
 }
 
-fn proposed(app: &AppData, project: &Project, id: &str) -> Result<Vec<Proposal>> {
+fn proposed(app: &AppData, project: &Project, id: &str, kind: &str) -> Result<Vec<Proposal>> {
     let found = app
         .events()?
         .events
         .into_iter()
         .rev()
-        .find(|e| e.kind == "split_suggested" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+        .find(|e| e.kind == kind && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
     match found {
         Some(event) => serde_json::from_value(event.data["items"].clone()).context("拆分建议的记录读不出来"),
         None => Ok(Vec::new()),
@@ -325,7 +341,7 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
     if requirement.status != CONFIRM_SPLIT {
         bail!("现在的状态是“{}”，没有要确认的拆分", requirement.status);
     }
-    let suggested = proposed(app, project, id)?;
+    let suggested = proposed(app, project, id, "split_suggested")?;
     if suggested.is_empty() {
         bail!("找不到拆分建议，请选“按一个需求写”");
     }
@@ -352,6 +368,72 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
     let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
     app.append_event("requirement_divided", Some(&project.id), json!({"requirement": id, "into": ids, "edited": edited.is_some()}))?;
     Ok(made)
+}
+
+/// 依赖的需求里还没完成的（以主分支上的状态为准；找不到的也算没完成）。
+pub fn unmet(main: &Path, requirement: &Requirement) -> Result<Vec<String>> {
+    if requirement.depends.is_empty() {
+        return Ok(Vec::new());
+    }
+    let all = Repo::open(main)?.requirements()?;
+    Ok(requirement.depends.iter().filter(|d| !all.iter().any(|r| &r.id == *d && r.status == DONE)).cloned().collect())
+}
+
+/// 按建议补前置：建出这些需求，原需求写上“依赖需求”，停在“等前置”。
+/// `edited` 是人改过的清单（可以改名称和目标、去掉几项，至少留一项）；不给就按架构师的原建议。
+pub async fn confirm_prereq(app: &mut AppData, project: &Project, id: &str, edited: Option<Vec<Proposal>>) -> Result<Vec<Summary>> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = LOCK.lock().await;
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
+    let requirement = Repo::open(&worktree)?.requirement(id)?;
+    if requirement.status != CONFIRM_PREREQ {
+        bail!("现在的状态是“{}”，没有要确认的前置需求", requirement.status);
+    }
+    let suggested = proposed(app, project, id, "prereq_suggested")?;
+    if suggested.is_empty() {
+        bail!("找不到前置需求的建议，请选“不补前置，按现有的写”");
+    }
+    let proposals = match &edited {
+        None => suggested,
+        Some(items) => {
+            let mut cleaned = Vec::new();
+            for (n, item) in items.iter().enumerate() {
+                cleaned.push(clean_proposal(&item.name, &item.goal).with_context(|| format!("第 {} 项的名称或目标是空的", n + 1))?);
+            }
+            if cleaned.is_empty() {
+                bail!("至少要留一个前置需求；不补就选“不补前置，按现有的写”");
+            }
+            cleaned
+        }
+    };
+    let mut made = Vec::new();
+    for p in &proposals {
+        made.push(create_requirement(project, &p.name, &requirement.level, &p.goal).await?);
+    }
+    let mut depends = requirement.depends.clone();
+    depends.extend(made.iter().map(|s| s.id.clone()));
+    {
+        // 依赖和状态写在需求分支上，合并时一起进主分支
+        ensure_clean(&worktree).await?;
+        let repo = Repo::open(&worktree)?;
+        repo.set_requirement_depends(id, &depends)?;
+        commit_file(&worktree, &repo.requirement(id)?.path, &format!("需求 {id}：依赖需求 {}", depends.join("、"))).await?;
+    }
+    set_status(&worktree, id, WAITING).await?;
+    let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
+    app.append_event("prereq_created", Some(&project.id), json!({"requirement": id, "prerequisites": ids, "edited": edited.is_some()}))?;
+    Ok(made)
+}
+
+/// 不补前置：回到设计，让架构师按现有的写。
+pub async fn decline_prereq(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
+    let status = Repo::open(&worktree)?.requirement(id)?.status;
+    if status != CONFIRM_PREREQ {
+        bail!("现在的状态是“{status}”，没有要确认的前置需求");
+    }
+    app.append_event("prereq_declined", Some(&project.id), json!({"requirement": id}))?;
+    set_status(&worktree, id, DESIGN).await
 }
 
 /// 要先改架构：人不改，按现有的总体设计写。回到设计。
@@ -498,7 +580,17 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         set_status(&worktree, id, next).await?;
         requirement = repo.requirement(id)?;
     }
+    // 依赖的需求没完成就不往下走（人手写的“依赖需求”也一样）
+    let waiting = unmet(&project.path, &requirement)?;
+    if !waiting.is_empty() {
+        bail!("要等前置需求 {} 完成（合并进主分支）才能继续", waiting.join("、"));
+    }
     match requirement.status.as_str() {
+        WAITING => {
+            // 前置都完成了：回到设计，架构师要对照实际交付核对假设
+            app.append_event("prereq_done", Some(&project.id), json!({"requirement": id, "prerequisites": requirement.depends}))?;
+            set_status(&worktree, id, DESIGN).await?;
+        }
         DESIGN => {
             let design = design_path(&requirement)?;
             let scaffold = requirement.level == ARCH_LEVEL;
@@ -516,6 +608,17 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     instruction.push_str(&format!("\n\n另外，如果这个需求需要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），也是什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改，不能在这里改。"));
                 }
             }
+            if !requirement.depends.is_empty() {
+                instruction.push_str(&format!("\n\n这个需求依赖的需求 {} 已经完成并合进主分支。先对照它们实际交付了什么（看代码和它们的设计 docs/设计/、现行设计 docs/技术设计/），设计里对它们的假设要核对：和实际不一致的，改设计或在“需求里没说清”里列出来，不要照原来的假设写。", requirement.depends.join("、")));
+            }
+            let prereq_declined = app.events()?.events.iter().any(|e| e.kind == "prereq_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+            if !scaffold {
+                if prereq_declined {
+                    instruction.push_str("\n\n提出人已经决定不补前置，按现有的写，不要再提缺前置需求。");
+                } else {
+                    instruction.push_str(&format!("\n\n再判断一件事：这个需求用到的能力（别的功能、平台、接口），如果别的需求还没有做出来，也不在这个需求的范围里，就是缺前置需求（先看 docs/需求/ 和主分支上的代码确认，已经有或已有需求会做的不算缺）。缺的话什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置需求单独一行，写成“- 名称：业务目标”（一个也可以）。"));
+                }
+            }
             if scaffold {
                 // 骨架不拆
             } else if declined {
@@ -529,6 +632,13 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 let reason = out.result.text.trim_start().trim_start_matches(ARCH_PREFIX).trim().to_string();
                 app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason}))?;
                 set_status(&worktree, id, CONFIRM_ARCH).await?;
+            } else if !scaffold && !prereq_declined && out.result.text.trim_start().starts_with(PREREQ_PREFIX) {
+                let items = parse_proposals(&out.result.text);
+                if items.is_empty() {
+                    bail!("架构师说缺前置需求，但没有按“- 名称：目标”列出。它的回复：{}", out.result.text);
+                }
+                app.append_event("prereq_suggested", Some(&project.id), json!({"requirement": id, "items": items, "text": out.result.text}))?;
+                set_status(&worktree, id, CONFIRM_PREREQ).await?;
             } else if !scaffold && !declined && out.result.text.trim_start().starts_with(SPLIT_PREFIX) {
                 let items = parse_proposals(&out.result.text);
                 if items.len() < 2 {
@@ -763,7 +873,7 @@ pub(crate) async fn merge(project: &Project, branch: &str, title: &str) -> Resul
 }
 
 /// 需求分支的工作区；还没开始时是项目目录本身。
-pub(crate) fn current_dir(data_root: &Path, project: &Project, id: &str) -> PathBuf {
+pub fn current_dir(data_root: &Path, project: &Project, id: &str) -> PathBuf {
     let worktree = WorkspaceManager::new(data_root).worktree_path(&project.path, id);
     if worktree.join(".git").exists() { worktree } else { project.path.clone() }
 }
