@@ -2629,3 +2629,15 @@ QA 的测试经验可以被全栈工程师检索。
 - 引擎筛选（全部=层叠，Claude Code=星芒，Copilot=机器人）和标签页（需求/复核意见/改动；用量页的请求明细/模型/角色/项目/用途）也换了，计数仍显示数字。
 - 没做：任务和用例编号链接保留文字；终端的“接管某角色”按钮是图标加角色名。
 - 验证：`tsc --noEmit` 通过；没有在运行的应用里看过实际效果（图标大小、颜色、悬停提示要你看一眼）。
+
+### 20.150 清理无引用的代码
+
+大改版之后做了一遍无引用扫描（按函数名在生产代码里找调用，再对照 Tauri 命令、前端 `invoke`、CSS 类、依赖），删掉：
+
+- **自动推进整条链路**：`studio/src/auto.rs` 和它的测试、`Observer::allow_call`（只给它限制次数用）、`studio_auto`/`studio_set_auto` 两个命令、启动时续做和“批准时发系统通知”、前端左栏底部的开关和相关类型与样式。逐步继续（20.148）之后每步本来就要人点，这个开关已没有意义。`autopilot.toml` 不再读，旧文件留在数据目录里无害。
+- **`engine/workspace.rs` 里旧版遗留的部分**：仓库状态检查、初始化、按员工建 worktree（`prepare_task`）、预检合并和 squash 合并、`diff_range`、重叠文件检测等，生产代码里都没人调用（合并在 `studio/flow.rs`）。只留 `worktree_path`、`checkpoint` 和 `git_output`。原来 `engine/tests/workspace.rs` 测的是被删的部分，改成只测检查点。
+- `keep_awake::is_enabled`、CSS `.path-line`。
+
+没删：`store/repo.rs` 的 `create_tasks`、`save_case`、`next_case_id`、`create_bug`、`set_bug_status` 生产代码里没人调用（任务、用例由角色直接写文件），但多个测试拿它们造数据，删掉要先把造数据的方式挪进测试里。
+
+验证：`cargo test --workspace` 全部通过，`cargo check` 无警告，`tsc --noEmit` 通过；没有在运行的应用里点过。
