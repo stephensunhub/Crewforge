@@ -501,6 +501,7 @@ export default function Studio() {
               <ArchChat
                 key={project.id}
                 detail={archDetail}
+                hasOverall={!!ovrFile}
                 entries={entries}
                 live={lives[`${project.id}/${ARCH}`] ?? QUIET}
                 onStop={() => act(() => api.stop(project.id, ARCH))}

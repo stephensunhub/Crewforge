@@ -306,8 +306,10 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
 }
 
 /** 架构会话：项目级的基础设施和总体架构只在这里讨论和修改；一个会话一直续用，大了就压缩。 */
-export function ArchChat({ detail, entries, live, onStop, onSend, onAccept, onDiscard, onCompact }: {
+export function ArchChat({ detail, hasOverall, entries, live, onStop, onSend, onAccept, onDiscard, onCompact }: {
   detail: ArchDetail;
+  /** 项目里已经有总体设计 */
+  hasOverall: boolean;
   entries: Entry[];
   live: Live;
   onStop: () => void;
@@ -345,6 +347,9 @@ export function ArchChat({ detail, entries, live, onStop, onSend, onAccept, onDi
         )}
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
+      <div className="hint arch-status">
+        总体设计：{hasOverall ? "已写进项目" : "项目里还没有"} · {view.files.length > 0 ? `${view.files.length} 个文件的改动等你看（见上面）` : "没有等你看的改动"}
+      </div>
       <Composer value={message} onChange={setMessage} onSubmit={send} placeholder="说说想做什么，或要改什么架构">
         <button className="link" disabled={running || !view.has_session} title="压缩这个会话的上下文，会话继续沿用" onClick={onCompact}>压缩上下文</button>
         <span className="spacer" />

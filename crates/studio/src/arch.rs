@@ -115,6 +115,13 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, message: &str, 
             bail!("架构师的会话以错误结束（{}）", out.result.subtype);
         }
         say(app, project, "架构师", &out.result.text)?;
+        // 每一轮结束都明说改了什么：只看架构师的回复，看不出它有没有动文件
+        let summary = if out.changed.is_empty() {
+            "这一轮没有改动任何文件（架构师只是回复或提问），项目里的文档没有变化。".to_string()
+        } else {
+            format!("这一轮改了：{}。这些改动还没写进项目，在下面看对比，同意后点“看过了，写进项目”。", out.changed.join("、"))
+        };
+        say(app, project, "系统", &summary)?;
         observer.changed();
         let found = problems(&work.worktree);
         if found.is_empty() {

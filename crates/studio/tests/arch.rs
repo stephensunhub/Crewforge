@@ -105,7 +105,8 @@ async fn design_in_its_own_workspace_waits_for_approval_and_then_merges() {
     let view = f.view().await;
     assert_eq!(view.files, ["docs/技术设计/总体设计.md"]);
     assert!(view.diff.contains("Python") && view.has_session, "{view:?}");
-    assert_eq!(view.messages.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["人", "架构师"]);
+    assert_eq!(view.messages.iter().map(|m| m.from.as_str()).collect::<Vec<_>>(), ["人", "架构师", "系统"]);
+    assert!(view.messages[2].text.contains("这一轮改了") && view.messages[2].text.contains("总体设计.md"), "{:?}", view.messages[2]);
     assert!(!f.main_has("docs/技术设计/总体设计.md"), "批准之前主分支没有");
     // 独立的工作区和分支，不和需求的混在一起
     let manager = crewforge_engine::workspace::WorkspaceManager::new(f.app.root());
@@ -196,4 +197,16 @@ async fn compacting_sends_the_compact_command_to_the_same_session() {
     assert_eq!(f.session_id(), id);
     assert!(f.args().contains(&"--resume".to_string()));
     assert!(f.view().await.messages.iter().any(|m| m.from == "系统" && m.text.contains("已压缩")));
+}
+
+#[tokio::test]
+async fn every_turn_says_plainly_whether_any_file_was_changed() {
+    let mut f = fixture();
+    f.fake("true", "我有几个问题想先问你");
+    f.send("做个小游戏").await.unwrap();
+    let view = f.view().await;
+    let last = view.messages.last().unwrap();
+    assert_eq!(last.from, "系统");
+    assert!(last.text.contains("没有改动任何文件"), "{last:?}");
+    assert!(view.files.is_empty());
 }
