@@ -40,7 +40,9 @@ export interface ChatView {
 export interface ChatDetail { view: ChatView; running: boolean; activity: string[] }
 export interface MapNode { label: string; detail: string; note: string; children: MapNode[] }
 export interface DocFile { path: string; group: string; content: string; map: MapNode }
-export interface Docs { project: MapNode; files: DocFile[] }
+/** 主分支上还没有总体设计时，未完成需求的设计里写着的草稿 */
+export interface Draft { requirement: string; name: string; file: DocFile }
+export interface Docs { project: MapNode; files: DocFile[]; draft: Draft | null }
 export interface Standards {
   version: string;
   docs: { path: string; group: string; content: string }[];

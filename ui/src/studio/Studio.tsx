@@ -264,6 +264,11 @@ export default function Studio() {
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
   const initial = requirements.find((r) => r.name === INITIAL.name);
+  /** 总体设计：主分支上的；还没有时用未完成需求设计里的草稿 */
+  const ovrReal = docs?.files.find((f) => f.path === OVERALL_PATH);
+  const ovrDraft = ovrReal ? undefined : docs?.draft ?? undefined;
+  const ovrFile = ovrReal ?? ovrDraft?.file;
+  const draftOf = ovrDraft ? { requirement: ovrDraft.requirement, name: ovrDraft.name } : undefined;
   const approvals = overview.approvals.length > 0 && (
     <div className="approvals">
       {overview.approvals.map((a) => (
@@ -375,13 +380,13 @@ export default function Studio() {
             )}
             <div className="nav-list">
               {!project ? null : tab === "总体设计" ? (() => {
-                const file = docs?.files.find((f) => f.path === OVERALL_PATH);
+                const file = ovrFile;
                 const item = (key: string, label: string) => (
                   <button key={key} className={`nav-item ${!page && ovrPicked === key ? "on" : ""}`} onClick={() => show(OVR + key)}><span className="scope-name">{label}</span></button>
                 );
                 return !docs ? <div className="hint nav-empty">加载中…</div>
                   : !file ? <div className="hint nav-empty">还没有总体设计</div>
-                  : <>{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
+                  : <>{draftOf && <div className="hint nav-empty">草稿，来自需求 {draftOf.requirement}</div>}{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
               })() : tab === "需求" ? <>
                 {requirements.length === 0 && <div className="hint nav-empty">还没有需求</div>}
                 {requirements.map((r) => (
@@ -442,8 +447,8 @@ export default function Studio() {
                 {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })}>新公司</button>
                   : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })}>新项目</button>}
               </div>
-            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={docs?.files.find((f) => f.path === OVERALL_PATH)} section="" existing={initial} onCreate={startInitial} />
-            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={docs?.files.find((f) => f.path === OVERALL_PATH)} section={ovrPicked} existing={initial} onCreate={startInitial} />
+            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} draftOf={draftOf} section="" existing={initial} onCreate={startInitial} />
+            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} draftOf={draftOf} section={ovrPicked} existing={initial} onCreate={startInitial} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (

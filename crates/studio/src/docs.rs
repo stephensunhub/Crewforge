@@ -29,11 +29,21 @@ pub struct DocFile {
     pub map: Node,
 }
 
+/// 还没并进主分支的总体设计：写在某个未完成需求的设计里，做完需求才写成 `docs/技术设计/总体设计.md`。
+#[derive(Debug, Clone, Serialize)]
+pub struct Draft {
+    pub requirement: String,
+    pub name: String,
+    pub file: DocFile,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
     /// 整个项目的导图
     pub project: Node,
     pub files: Vec<DocFile>,
+    /// 主分支上还没有总体设计时，未完成需求的设计里写着的总体设计草稿
+    pub draft: Option<Draft>,
 }
 
 fn node(label: impl Into<String>, detail: impl Into<String>, children: Vec<Node>) -> Node {
@@ -172,6 +182,32 @@ pub fn doc_map(path: &str, content: &str) -> Node {
     node(title_of(path, content), content, outline(content))
 }
 
+/// 未完成的需求里，设计文档中“## 总体设计”一节（含下面的小节）。取编号最小的一个。
+fn overall_draft(app: &AppData, project: &Project) -> Result<Option<Draft>> {
+    let manager = crewforge_engine::workspace::WorkspaceManager::new(app.root());
+    for r in flow::list(app.root(), project)? {
+        if flow::finished(&r.status) {
+            continue;
+        }
+        let worktree = manager.worktree_path(&project.path, &r.id);
+        if !worktree.join(".git").exists() {
+            continue;
+        }
+        let mut designs = Vec::new();
+        markdown_under(&worktree, "docs/设计", &mut designs);
+        designs.sort();
+        let prefix = format!("docs/设计/{}-", r.id);
+        for path in designs.into_iter().filter(|p| p.starts_with(&prefix)) {
+            let Ok(content) = std::fs::read_to_string(worktree.join(&path)) else { continue };
+            let Some((_, title, text)) = sections(&content).into_iter().find(|(level, title, _)| *level == 2 && title.starts_with("总体设计")) else { continue };
+            let children = outline(&text).into_iter().next().map(|n| n.children).unwrap_or_default();
+            let file = DocFile { path, group: "总体设计草稿".into(), content: text.clone(), map: node(title, text, children) };
+            return Ok(Some(Draft { requirement: r.id.clone(), name: r.name.clone(), file }));
+        }
+    }
+    Ok(None)
+}
+
 pub async fn view(app: &AppData, project: &Project) -> Result<View> {
     let root = &project.path;
     let mut paths = Vec::new();
@@ -227,7 +263,8 @@ pub async fn view(app: &AppData, project: &Project) -> Result<View> {
             DocFile { path: path.clone(), group: group_of(path).1.into(), content: content.clone(), map: node(title_of(path, content), content, children) }
         })
         .collect();
-    Ok(View { project: project_map, files })
+    let draft = if project.path.join(crewforge_store::maps::OVERALL).is_file() { None } else { overall_draft(app, project)? };
+    Ok(View { project: project_map, files, draft })
 }
 
 #[cfg(test)]
