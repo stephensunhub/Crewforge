@@ -11,9 +11,13 @@ const ago = (at: number) => {
 };
 const money = (usd: number) => (usd > 0 ? `$${usd.toFixed(2)}` : "");
 
+/** 这个会话做过哪些事（去重，按出现顺序）。 */
+const purposes = (s: AgentSession) => [...new Set(s.runs.map((r) => PURPOSE[r.purpose] ?? r.purpose))].join("、");
+
 /** 会话的名字：它在做什么。 */
 export function sessionTitle(s: AgentSession): string {
-  if (s.kind === "架构") return "架构会话";
+  if (s.kind === "架构") return "架构会话（项目唯一）";
+  if (s.kind === "准备") return "旧的“项目准备”（已取消）";
   if (s.kind === "对话") return `对话 ${s.target}`;
   const name = s.requirement_name ? ` ${s.requirement_name}` : "";
   return s.kind === "任务" ? `任务 ${s.target}${name}` : `需求 ${s.requirement}${name}`;
@@ -27,6 +31,7 @@ export function SessionList({ sessions, picked, onPick }: { sessions: AgentSessi
       <span className={`ses-dot ${s.active ? "live" : ""}`} aria-label={s.active ? "活跃" : "空闲"} />
       <span className="ses-main">
         <span className="scope-name"><b className={`who ${s.role}`}>{s.role_name}</b> {sessionTitle(s)}</span>
+        <span className="hint">{purposes(s)}</span>
         <span className="hint">{s.active ? "执行中" : ago(s.last_at)}{s.changed.length > 0 ? ` · 改了 ${s.changed.length} 个文件` : s.read_only ? " · 只读" : ""}{money(s.cost_usd) && ` · ${money(s.cost_usd)}`}</span>
       </span>
     </button>
@@ -44,19 +49,20 @@ export function SessionList({ sessions, picked, onPick }: { sessions: AgentSessi
 /** 中间：选中的会话详情和每一轮执行。 */
 export function SessionPage({ session, onJump }: { session: AgentSession | undefined; onJump: (s: AgentSession) => void }) {
   if (!session) return <div className="placeholder"><h2>选一个会话</h2><div className="hint">左边是项目里所有 agent 会话，活跃的在最上面。</div></div>;
-  const jump = session.kind === "架构" ? "去总体设计" : session.kind === "对话" ? "去 Vibe 对话" : `去需求 ${session.requirement}`;
+  const jump = session.kind === "架构" ? "去总体设计" : session.kind === "对话" ? "去 Vibe 对话" : session.kind === "准备" ? "" : `去需求 ${session.requirement}`;
   const runs = [...session.runs].reverse();
   return (
     <>
       <div className="center-head">
         <div className="center-title"><b>{session.role_name} · {sessionTitle(session)}</b><span className="hint">{session.active ? "正在执行" : `最近活动 ${ago(session.last_at)}`}</span></div>
-        <div className="studio-actions"><button className="btn primary" onClick={() => onJump(session)}>{jump}</button></div>
+        {jump && <div className="studio-actions"><button className="btn primary" onClick={() => onJump(session)}>{jump}</button></div>}
       </div>
       <div className="center-body">
         <table className="md-table">
           <tbody>
             <tr><td>会话号</td><td><code>{session.id}</code></td></tr>
             <tr><td>引擎</td><td>{session.engine}{session.model && ` · ${session.model}`}{session.read_only && " · 只读"}</td></tr>
+            {session.kind === "准备" && <tr><td>说明</td><td>这是已经取消的旧“项目准备”功能留下的会话，不对应任何需求。现在选型和总体架构都在“总体设计”里的架构会话中做。</td></tr>}
             {session.requirement && <tr><td>关联的需求</td><td>{session.requirement} {session.requirement_name}（{session.requirement_status || "状态未知"}）</td></tr>}
             <tr><td>执行了</td><td>{session.runs.length} 轮{money(session.cost_usd) && ` · 费用约 ${money(session.cost_usd)}`}</td></tr>
             <tr><td>改过的文件</td><td>{session.changed.length === 0 ? "没有改过文件" : session.changed.join("、")}</td></tr>

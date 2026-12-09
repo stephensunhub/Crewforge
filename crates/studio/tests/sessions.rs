@@ -41,10 +41,17 @@ async fn lists_every_session_with_its_requirement_and_puts_active_ones_first() {
     event(&mut app, p, "session_ready", "s-arch", "architect", "arch", json!({"read_only": true}));
     event(&mut app, p, "run_started", "s-arch", "architect", "arch", json!({"purpose": "arch"}));
 
+    // 已经取消的旧“项目准备”留下的会话：不能当成需求
+    event(&mut app, p, "session_ready", "s-old", "architect", "prepare", json!({}));
+    event(&mut app, p, "run_started", "s-old", "architect", "prepare", json!({"purpose": "discuss"}));
+    event(&mut app, p, "run_finished", "s-old", "architect", "prepare", json!({"changed": [], "is_error": false}));
+
     let list = sessions::list(&app, &project, &["vibe".to_string()]).unwrap();
     assert_eq!(list.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()[0], "s-chat", "活跃的在最上面");
     assert!(list[0].active && list[0].kind == "对话" && list[0].requirement.is_empty());
-    assert_eq!(list.len(), 4);
+    assert_eq!(list.len(), 5);
+    let old = list.iter().find(|s| s.id == "s-old").unwrap();
+    assert_eq!((old.kind.as_str(), old.requirement.as_str()), ("准备", ""), "{old:?}");
 
     let by = |id: &str| list.iter().find(|s| s.id == id).unwrap();
     let architect = by("s-arch1");

@@ -32,7 +32,7 @@ pub struct Session {
     pub role_name: String,
     pub engine: String,
     pub model: String,
-    /// 需求 | 任务 | 对话 | 架构
+    /// 需求 | 任务 | 对话 | 架构 | 准备（已取消的旧功能）
     pub kind: String,
     /// 执行对象：001、001-2、v1、arch
     pub target: String,
@@ -53,6 +53,9 @@ pub struct Session {
 fn kind_of(target: &str) -> &'static str {
     if target == crate::session::ARCH {
         "架构"
+    } else if target == "prepare" {
+        // 已经取消的旧“项目准备”功能留下的会话
+        "准备"
     } else if target.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())) {
         "对话"
     } else if target.contains('-') {
