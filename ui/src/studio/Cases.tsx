@@ -1,10 +1,19 @@
-// 用例页：整个项目的用例，按业务功能或按需求看，每条带最近一次运行的结果和时间、挂在它下面的 bug。读主分支。
-// 三级运行：一条用例、一个需求、全部。测试命令是项目自己写的一整条，跑一条也是跑一遍全部，只记这一条的结果。
+// 用例页：整个项目的用例，按业务功能或按需求看，每条带两层（单元 / 集成）最近一次运行的结果和时间、挂在它下面的 bug。读主分支。
+// 三级运行：一条用例、一个需求、全部；每级都分两层各自跑（见 docs/决策记录/测试分单元和集成两层.md）。
+// 单元层跑单元门禁的命令；集成层跑 scripts/e2e，像用户一样操作真实的产品（浏览器、桌面应用、模拟器或真实进程）。
+// 测试命令是项目自己写的一整条，跑一条也是跑一遍这一层的全部，只记这一条的结果。
 import { useState } from "react";
 import { Md, StateIcon } from "../common";
-import type { CaseGroup, Cases, ProjectCase } from "./types";
+import type { CaseGroup, Cases, LayerResult, ProjectCase } from "./types";
 
-/** 用例的状态图标和颜色：先看运行结果，没有结果时看验证方式。 */
+export type Layer = "unit" | "integration";
+export const LAYER_NAME: Record<Layer, string> = { unit: "单元", integration: "集成" };
+const LAYER_HINT: Record<Layer, string> = {
+  unit: "单元测试：跑单元门禁的命令，不开真实产品",
+  integration: "集成测试：跑 scripts/e2e，像用户一样操作真实的产品（浏览器、桌面应用、模拟器或真实进程）",
+};
+
+/** 用例的状态图标和颜色：先看声明那一层的运行结果，没有结果时看验证方式。 */
 export function caseState(c: { result: string; verify: string }) {
   const icon = c.result === "通过" ? "check-circle" : c.result === "失败" ? "x" : c.verify === "人工" ? "hand" : "bolt";
   const tone = c.result === "通过" ? "done" : c.result === "失败" ? "bad" : c.result === "没有结果" ? "attention" : "";
@@ -13,8 +22,8 @@ export function caseState(c: { result: string; verify: string }) {
   return { icon, tone, label: `${c.verify}验证 · ${hint}` };
 }
 
-/** 一组用例的通过、失败条数 */
-export function tally(items: ProjectCase[]) {
+/** 一组用例的通过、失败条数（按各自声明的那一层） */
+export function tally(items: { result: string }[]) {
   return { passed: items.filter((c) => c.result === "通过").length, failed: items.filter((c) => c.result === "失败").length };
 }
 
@@ -24,8 +33,27 @@ export const BY_REQUIREMENT = "需求:";
 type Scope = { requirement?: string; case?: string };
 const when = (at: number) => new Date(at).toLocaleString("zh-CN");
 
+/** 一层的结果：图标加时间；没跑过写“没跑过”。 */
+export function LayerCell({ layer, r }: { layer: Layer; r: LayerResult }) {
+  const tone = r.result === "通过" ? "done" : r.result === "失败" ? "bad" : r.result === "没有结果" ? "attention" : "";
+  const icon = r.result === "通过" ? "check-circle" : r.result === "失败" ? "x" : r.result === "没有结果" ? "alert" : "circle";
+  const label = r.at ? `${LAYER_NAME[layer]}：${r.result}（${when(r.at)}）` : `${LAYER_NAME[layer]}：没跑过`;
+  return <span className={`nav-state ${tone}`} title={label} style={{ whiteSpace: "nowrap" }}><StateIcon name={icon} label={label} /> {LAYER_NAME[layer]}{r.at ? ` ${new Date(r.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : " 没跑过"}</span>;
+}
+
+/** 两个按钮：跑单元、跑集成。 */
+function RunButtons({ running, onRun, what, primary }: { running: boolean; onRun: (layer: Layer) => void; what: string; primary?: boolean }) {
+  return <>
+    {(["unit", "integration"] as Layer[]).map((layer) => (
+      <button key={layer} className={`btn ${primary && layer === "unit" ? "primary" : ""}`} disabled={running} onClick={() => onRun(layer)} title={`${LAYER_HINT[layer]}。记下${what}的结果（不改文件）`}>
+        {running ? <StateIcon name="spinner" label="正在运行" spin /> : <StateIcon name="play" label={`跑${LAYER_NAME[layer]}`} />} {what}：跑{LAYER_NAME[layer]}
+      </button>
+    ))}
+  </>;
+}
+
 /** group：空是全部；业务功能名；或 BY_REQUIREMENT + 需求编号。 */
-export function CasesPage({ cases, group, running, onRun }: { cases: Cases; group: string; running: boolean; onRun: (scope?: Scope) => void }) {
+export function CasesPage({ cases, group, running, onRun }: { cases: Cases; group: string; running: boolean; onRun: (layer: Layer, scope?: Scope) => void }) {
   const requirement = group.startsWith(BY_REQUIREMENT) ? group.slice(BY_REQUIREMENT.length) : "";
   const named = cases.requirements.find((r) => r.id === requirement);
   // 按需求看时，各业务功能里只留属于这个需求的用例
@@ -34,39 +62,39 @@ export function CasesPage({ cases, group, running, onRun }: { cases: Cases; grou
     : group ? cases.groups.filter((g) => g.name === group) : cases.groups;
   const all = shown.flatMap((g) => g.items);
   const { passed, failed } = tally(all);
-  const auto = all.filter((c) => c.verify === "自动").length;
-  const ran = all.filter((c) => c.run_at > 0).length;
+  const auto = all.filter((c) => c.verify === "自动");
+  const count = (kind: string) => auto.filter((c) => c.kind === kind).length;
   return (
     <>
       <div className="center-head">
         <div className="center-title">
           <b>{requirement ? `需求 ${requirement} ${named?.name ?? ""}` : group || "全部用例"}</b>
           <span className="hint">
-            共 {all.length} 条，自动 {auto} 条，跑过 {ran} 条：通过 {passed}，失败 {failed}
+            共 {all.length} 条，自动 {auto.length} 条（单元 {count("单元")}，集成 {count("集成")}）；按声明的那一层：通过 {passed}，失败 {failed}
             {cases.run_at ? ` · 最近一次运行 ${when(cases.run_at)}` : " · 还没运行过"}
           </span>
         </div>
         <div className="studio-actions">
-          {requirement && <button className="btn primary" disabled={running || auto === 0} onClick={() => onRun({ requirement })} title="在项目主目录跑测试，记下这个需求的用例的结果（不改文件）">
-            {running ? <StateIcon name="spinner" label="正在运行" spin /> : <StateIcon name="play" label="运行这个需求的测试" />} 运行这个需求的测试
-          </button>}
-          <button className={`btn ${requirement ? "" : "primary"}`} disabled={running} onClick={() => onRun()} title="在项目主目录跑测试，记下全部用例的结果（不改文件）">
-            {running && !requirement ? <StateIcon name="spinner" label="正在运行" spin /> : <StateIcon name="play" label="运行全部测试" />} 运行全部测试
-          </button>
+          {requirement
+            ? <RunButtons running={running} onRun={(layer) => onRun(layer, { requirement })} what="这个需求" primary />
+            : <RunButtons running={running} onRun={(layer) => onRun(layer)} what="全部" primary />}
         </div>
       </div>
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
-        {cases.run_error && <div className="note warn">上次运行全部测试没跑成：{cases.run_error}</div>}
+        {cases.run_errors.map((e) => <div key={e} className="note warn" style={{ whiteSpace: "pre-wrap" }}>{e}</div>)}
         {!cases.error && all.length === 0 && <div className="hint">主分支上还没有用例。需求走完设计、写好用例并批准后，用例会合进主分支，这里就能看到。</div>}
-        {shown.map((g) => <Group key={g.name} group={g} titled={!group || !!requirement} running={running} onRun={(id) => onRun({ case: id })} />)}
-        <div className="hint">这里读的是主分支；还没批准的用例在对应的需求里看，需求里“运行测试”的结果也在那里，和这里分开记。测试命令是项目自己写的一整条，单条运行也要跑一遍全部（耗时一样），只记这一条的结果。</div>
+        {shown.map((g) => <Group key={g.name} group={g} titled={!group || !!requirement} running={running} onRun={(layer, id) => onRun(layer, { case: id })} />)}
+        <div className="hint">
+          单元测试跑单元门禁的命令；集成测试跑 scripts/e2e，像用户一样操作真实的产品。每条用例的图标看它声明的那一层。
+          这里读主分支；还没批准的用例在对应的需求里看，结果也分开记。测试命令是项目自己写的一整条，单条运行也要跑一遍这一层的全部（耗时一样），只记这一条的结果。
+        </div>
       </div>
     </>
   );
 }
 
-function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: boolean; running: boolean; onRun: (id: string) => void }) {
+function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: boolean; running: boolean; onRun: (layer: Layer, id: string) => void }) {
   const [open, setOpen] = useState("");
   const { passed, failed } = tally(group.items);
   return (
@@ -74,10 +102,13 @@ function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: bo
       {titled && <h3>{group.name} <span className="hint">{group.items.length} 条 · 通过 {passed}，失败 {failed} · {group.path}</span></h3>}
       {!titled && <div className="hint">{group.path}</div>}
       <table className="md-table case-table">
-        <thead><tr><th>结果</th><th>编号</th><th>规则</th><th>类型</th><th>需求</th><th>bug</th><th>最近一次运行</th><th></th></tr></thead>
+        <thead><tr><th></th><th>编号</th><th>规则</th><th>声明</th><th>需求</th><th>bug</th><th>单元</th><th>集成</th></tr></thead>
         <tbody>
-          {group.items.map((c) => {
+          {group.items.map((c: ProjectCase) => {
             const s = caseState(c);
+            const run = (layer: Layer) => c.verify === "自动" && (
+              <button className="link" disabled={running} onClick={(e) => { e.stopPropagation(); onRun(layer, c.id); }} title={`${LAYER_HINT[layer]}。要跑一遍这一层的全部测试，只记这一条的结果`} aria-label={`跑 ${c.id} 的${LAYER_NAME[layer]}测试`}><StateIcon name="play" /></button>
+            );
             return [
               <tr key={c.id} className="clickable" onClick={() => setOpen(open === c.id ? "" : c.id)} title="点开看规则正文">
                 <td><span className={`nav-state ${s.tone}`}><StateIcon name={s.icon} label={s.label} /></span></td>
@@ -86,8 +117,9 @@ function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: bo
                 <td style={{ whiteSpace: "nowrap" }}>{c.kind} · {c.verify}</td>
                 <td>{c.requirements.join("、")}</td>
                 <td>{c.bugs.map((b) => <span key={b.id} className="badge" title={b.name}>{b.id} {b.status}</span>)}</td>
-                <td className="hint" style={{ whiteSpace: "nowrap" }}>{c.verify === "人工" ? "人工验证" : c.run_at ? when(c.run_at) : "没跑过"}</td>
-                <td>{c.verify === "自动" && <button className="link" disabled={running} onClick={(e) => { e.stopPropagation(); onRun(c.id); }} title="运行这条用例（要跑一遍全部测试，只记这一条的结果）" aria-label={`运行 ${c.id}`}><StateIcon name="play" /></button>}</td>
+                {(["unit", "integration"] as Layer[]).map((layer) => (
+                  <td key={layer} style={{ whiteSpace: "nowrap" }}>{c.verify === "人工" ? <span className="hint">人工验证</span> : <>{run(layer)} <LayerCell layer={layer} r={c[layer]} /></>}</td>
+                ))}
               </tr>,
               open === c.id && <tr key={`${c.id}-body`}><td colSpan={8}><Md text={c.body} compact /></td></tr>,
             ];

@@ -8,17 +8,20 @@ export interface Overview { companies: Company[]; projects: Project[]; approvals
 export interface Summary { id: string; name: string; level: string; status: string; tasks_done: number; tasks_total: number }
 export interface Doc { path: string; content: string }
 export interface TaskItem { id: string; title: string; state: string; cases: string[]; depends: string[]; phase: string; blocked: string }
-export interface CaseItem { id: string; title: string; verify: string; path: string; body: string; result: string }
+/** 一层（单元 / 集成）最近一次的结果；没跑过 result 是空、at 是 0 */
+export interface LayerResult { result: string; at: number }
+/** result：声明的那一层（kind）最近一次的结果 */
+export interface CaseItem { id: string; title: string; kind: string; verify: string; path: string; body: string; result: string; unit: LayerResult; integration: LayerResult }
 /** 建议拆出或补的需求。existing：前置是已有的需求时它的编号（不新建，只登记依赖） */
 export interface Proposal { name: string; goal: string; existing?: string }
 /** 架构师对提案的评估。verdict：要改架构时是 改架构 | 改设计 | 换做法，测试有误时是 改测试 | 改用例 | 改实现 | 改设计；认不出来是空。error 非空表示评估没做成 */
 export interface Assessment { verdict: string; text: string; error: string }
 /** 用例页：整个项目的用例，按业务功能分组（读主分支） */
 export interface CaseBug { id: string; name: string; status: string }
-/** result：最近一次跑到这条的结果（通过 | 失败 | 没有结果），没跑过是空；run_at 是那次的时间，没跑过是 0 */
-export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; run_at: number; bugs: CaseBug[] }
+/** result、run_at：声明的那一层（kind）最近一次的结果和时间；unit、integration 是两层各自的 */
+export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; run_at: number; unit: LayerResult; integration: LayerResult; bugs: CaseBug[] }
 export interface CaseGroup { name: string; path: string; items: ProjectCase[] }
-export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_error: string }
+export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_errors: string[] }
 export interface View {
   summary: Summary;
   requirement: Doc;
@@ -26,6 +29,8 @@ export interface View {
   cases: Doc[];
   case_items: CaseItem[];
   case_run_at: number;
+  /** 每一层最近一次没跑成或没跑起来的原因（“单元：…”“集成：…”） */
+  case_run_errors: string[];
   tasks: TaskItem[];
   proposals: Proposal[];
   waiting_on: string[];

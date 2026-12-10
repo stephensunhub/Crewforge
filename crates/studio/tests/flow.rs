@@ -475,7 +475,7 @@ async fn a_scaffold_requirement_goes_straight_to_approval_with_only_the_architec
     // 没有总体设计不能建
     assert!(flow::create_scaffold(&f.project).await.unwrap_err().to_string().contains("还没有总体设计"));
     std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
-    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n\n## 目标与约束\n\n给谁用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n").unwrap();
+    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n\n## 目标与约束\n\n给谁用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n| 集成测试 | 起真实的命令行进程，喂真实的输入 | — | 像用户一样用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n").unwrap();
     git(&f.project.path, &["add", "-A"]);
     git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "总体设计", "--no-verify"]);
 
@@ -560,7 +560,7 @@ async fn a_scaffold_requirement_is_never_sent_to_the_architecture_session() {
     // 骨架需求本来就是在总体设计的基础上做的，提示里没有“需要改架构”这一条
     let mut f = fixture();
     std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
-    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n\n## 目标与约束\n\n给谁用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n").unwrap();
+    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n\n## 目标与约束\n\n给谁用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n| 集成测试 | 起真实的命令行进程，喂真实的输入 | — | 像用户一样用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n").unwrap();
     git(&f.project.path, &["add", "-A"]);
     git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "总体设计"]);
     flow::create_scaffold(&f.project).await.unwrap();
@@ -700,12 +700,12 @@ async fn running_the_tests_records_each_case_result_by_its_number() {
     use crewforge_studio::implement;
     let mut f = fixture();
     flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
-    assert!(implement::run_cases(&mut f.app, &f.project, "001", &Roles::default()).await.is_err(), "没有用例不能运行");
+    assert!(implement::run_cases(&mut f.app, &f.project, "001", implement::Layer::Unit, &Roles::default()).await.is_err(), "没有用例不能运行");
 
     let cases = "# 退款\n\n## C-退款-001 可退款\n类型：单元　验证：自动　需求：001\n\n应当允许。\n\n## C-退款-002 超期不退\n类型：单元　验证：自动　需求：001\n\n应当拒绝。\n\n## C-退款-003 没写测试\n类型：单元　验证：自动　需求：001\n\n应当提示。\n\n## C-退款-004 人工看\n类型：单元　验证：人工　需求：001\n\n界面好看。\n";
     std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
     std::fs::write(f.project.path.join("docs/用例/退款.md"), cases).unwrap();
-    assert!(implement::run_cases(&mut f.app, &f.project, "001", &Roles::default()).await.is_err(), "没接入测试命令不能运行");
+    assert!(implement::run_cases(&mut f.app, &f.project, "001", implement::Layer::Unit, &Roles::default()).await.is_err(), "没接入测试命令不能运行");
 
     let gates = r#"{"gates":{"unit":{"status":"已接入","command":"printf 'test C_退款_001_可退款 ... ok\ntest C_退款_002_超期 ... FAILED\n'; exit 1"}}}"#;
     std::fs::write(f.project.path.join("quality-gates.json"), gates).unwrap();
@@ -713,7 +713,7 @@ async fn running_the_tests_records_each_case_result_by_its_number() {
     assert!(f.view().case_items.iter().all(|c| c.result.is_empty()), "没运行过没有结果");
 
     // 测试失败不算出错，失败就是结果
-    implement::run_cases(&mut f.app, &f.project, "001", &Roles::default()).await.unwrap();
+    implement::run_cases(&mut f.app, &f.project, "001", implement::Layer::Unit, &Roles::default()).await.unwrap();
     let view = f.view();
     assert!(view.case_run_at > 0);
     let result = |id: &str| view.case_items.iter().find(|c| c.id == id).unwrap().result.clone();
@@ -729,8 +729,8 @@ async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests
     use crewforge_studio::cases;
     let mut f = fixture();
     assert!(cases::view(&f.app, &f.project).unwrap().groups.is_empty(), "还没有用例");
-    assert!(cases::run(&mut f.app, &f.project, &cases::Scope::All, &Roles::default()).await.is_err(), "没有用例不能运行");
-    assert!(cases::view(&f.app, &f.project).unwrap().run_error.contains("还没有要自动验证的用例"), "没跑成的原因显示在页面上");
+    assert!(cases::run(&mut f.app, &f.project, &cases::Scope::All, crewforge_studio::implement::Layer::Unit, &Roles::default()).await.is_err(), "没有用例不能运行");
+    assert!(cases::view(&f.app, &f.project).unwrap().run_errors.join("").contains("单元：主分支上还没有要自动验证的用例"), "没跑成的原因按层显示在页面上");
 
     std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
     std::fs::create_dir_all(f.project.path.join("docs/bug")).unwrap();
@@ -754,15 +754,17 @@ async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests
     // 没有 scripts/e2e 时只跑单元命令；测试失败不算出错
     let gates = r#"{"gates":{"unit":{"status":"已接入","command":"printf 'test C_退款_001_可退款 ... ok\ntest C_订单_001 ... FAILED\n'; exit 1"}}}"#;
     std::fs::write(f.project.path.join("quality-gates.json"), gates).unwrap();
-    cases::run(&mut f.app, &f.project, &cases::Scope::All, &Roles::default()).await.unwrap();
+    cases::run(&mut f.app, &f.project, &cases::Scope::All, crewforge_studio::implement::Layer::Unit, &Roles::default()).await.unwrap();
     let view = cases::view(&f.app, &f.project).unwrap();
     assert!(view.run_at > 0);
-    assert_eq!(view.run_error, "", "跑成了就不再显示上次的原因");
-    let result = |id: &str| view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().result.clone();
+    assert!(view.run_errors.is_empty(), "跑成了就不再显示上次的原因");
+    let result = |id: &str| view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().unit.result.clone();
     assert_eq!(result("C-退款-001"), "通过");
     assert_eq!(result("C-订单-001"), "失败");
     assert_eq!(result("C-退款-002"), "没有结果", "输出里没有的不能算通过");
     assert_eq!(result("C-订单-002"), "", "人工用例不运行");
+    let refund2 = view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-退款-002").unwrap();
+    assert_eq!((refund2.result.as_str(), refund2.integration.result.as_str()), ("", ""), "集成用例的主结果看集成层，集成层还没跑");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]).lines().filter(|l| !l.contains("docs/") && !l.contains("quality-gates")).count(), 0, "不改任何文件");
 
     // 每条用例记下跑过没有、什么时候
@@ -775,20 +777,20 @@ async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests
     let gates = r#"{"gates":{"unit":{"status":"已接入","command":"printf 'test C_订单_001 ... ok\ntest C_退款_001_可退款 ... FAILED\n'; exit 1"}}}"#;
     std::fs::write(f.project.path.join("quality-gates.json"), gates).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(5));
-    cases::run(&mut f.app, &f.project, &cases::Scope::Case("C-订单-001".into()), &Roles::default()).await.unwrap();
+    cases::run(&mut f.app, &f.project, &cases::Scope::Case("C-订单-001".into()), crewforge_studio::implement::Layer::Unit, &Roles::default()).await.unwrap();
     let view = cases::view(&f.app, &f.project).unwrap();
     let item = |id: &str| view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().clone();
-    assert_eq!(item("C-订单-001").result, "通过", "这一条更新了");
+    assert_eq!(item("C-订单-001").unit.result, "通过", "这一条更新了");
     assert!(item("C-订单-001").run_at > first);
-    assert_eq!((item("C-退款-001").result.as_str(), item("C-退款-001").run_at), ("通过", first), "别的用例不受这次影响");
+    assert_eq!((item("C-退款-001").unit.result.as_str(), item("C-退款-001").unit.at), ("通过", first), "别的用例不受这次影响");
 
     // 跑一个需求：只记“需求”里有它的用例
-    cases::run(&mut f.app, &f.project, &cases::Scope::Requirement("002".into()), &Roles::default()).await.unwrap();
+    cases::run(&mut f.app, &f.project, &cases::Scope::Requirement("002".into()), crewforge_studio::implement::Layer::Unit, &Roles::default()).await.unwrap();
     let view = cases::view(&f.app, &f.project).unwrap();
     let item = |id: &str| view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().clone();
-    assert_eq!(item("C-退款-002").result, "没有结果", "C-退款-002 属于需求 002，这次也跑了");
-    assert_eq!(item("C-退款-001").result, "通过", "C-退款-001 只属于需求 001，没跑");
-    assert!(cases::run(&mut f.app, &f.project, &cases::Scope::Case("C-订单-002".into()), &Roles::default()).await.is_err(), "人工用例不能跑");
+    assert_eq!(item("C-退款-002").unit.result, "没有结果", "C-退款-002 属于需求 002，这次也跑了");
+    assert_eq!(item("C-退款-001").unit.result, "通过", "C-退款-001 只属于需求 001，没跑");
+    assert!(cases::run(&mut f.app, &f.project, &cases::Scope::Case("C-订单-002".into()), crewforge_studio::implement::Layer::Unit, &Roles::default()).await.is_err(), "人工用例不能跑");
 
     // 用例格式写坏时整页照样打开，显示原因
     std::fs::write(f.project.path.join("docs/用例/重复.md"), "# 重复\n\n## C-订单-001 又一个\n类型：单元　验证：自动　需求：002\n\n重复。\n").unwrap();
@@ -894,4 +896,37 @@ async fn declining_a_prerequisite_raised_while_splitting_goes_back_to_splitting(
     assert!(f.messages().contains("不要再提缺前置需求"));
     assert_eq!(view.decisions, "- 支付先用假的接口", "待提出人决定单独给出");
     assert!(f.messages().contains("## 待提出人决定"), "拆任务提示里写了这一节的格式");
+}
+
+#[tokio::test]
+async fn the_integration_layer_runs_scripts_e2e_on_its_own_and_says_when_it_did_not_start() {
+    use crewforge_studio::{cases, implement::Layer};
+    let mut f = fixture();
+    std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
+    std::fs::write(f.project.path.join("docs/用例/退款.md"), "# 退款\n\n## C-退款-001 规则\n类型：单元　验证：自动　需求：001\n\n算对。\n\n## C-退款-002 页面上退款\n类型：集成　验证：自动　需求：001\n\n点退款按钮后看到已退款。\n").unwrap();
+    std::fs::write(f.project.path.join("quality-gates.json"), r#"{"gates":{"unit":{"status":"已接入","command":"printf 'test 退款_001_规则 ... ok\\n'"}}}"#).unwrap();
+    let e2e = f.project.path.join("scripts/e2e");
+    std::fs::create_dir_all(e2e.parent().unwrap()).unwrap();
+    std::fs::write(&e2e, "#!/bin/sh\necho '  ✓  1 [chromium] › e2e/refund.spec.ts:3:1 › C-退款-002 点退款 (900ms)'\n").unwrap();
+    std::fs::set_permissions(&e2e, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // 单元层：只跑单元命令（省掉 C- 前缀的测试名也认）
+    cases::run(&mut f.app, &f.project, &cases::Scope::All, Layer::Unit, &Roles::default()).await.unwrap();
+    fn item(f: &Fixture, id: &str) -> crewforge_studio::cases::Item {
+        crewforge_studio::cases::view(&f.app, &f.project).unwrap().groups.iter().flat_map(|g| g.items.clone()).find(|c| c.id == id).unwrap()
+    }
+    assert_eq!(item(&f, "C-退款-001").unit.result, "通过");
+    assert_eq!(item(&f, "C-退款-002").integration.at, 0, "单元层不跑集成测试");
+
+    // 集成层：只跑 scripts/e2e
+    cases::run(&mut f.app, &f.project, &cases::Scope::All, Layer::Integration, &Roles::default()).await.unwrap();
+    assert_eq!((item(&f, "C-退款-002").result.as_str(), item(&f, "C-退款-002").integration.result.as_str()), ("通过", "通过"), "集成用例的主结果看集成层");
+    let passed_at = item(&f, "C-退款-002").integration.at;
+
+    // 集成测试没跑起来（比如端口被占）：说清楚原因，不把上次的结果盖掉
+    std::fs::write(&e2e, "#!/bin/sh\necho 'Error: http://localhost:5173 is already used' >&2\nexit 1\n").unwrap();
+    cases::run(&mut f.app, &f.project, &cases::Scope::All, Layer::Integration, &Roles::default()).await.unwrap();
+    let view = cases::view(&f.app, &f.project).unwrap();
+    assert!(view.run_errors.iter().any(|e| e.starts_with("集成：scripts/e2e 没跑起来") && e.contains("5173")), "{:?}", view.run_errors);
+    assert_eq!((item(&f, "C-退款-002").integration.result.as_str(), item(&f, "C-退款-002").integration.at), ("通过", passed_at), "上次的结果还在");
 }

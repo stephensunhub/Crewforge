@@ -35,7 +35,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-const OVERALL_DOC: &str = "# 总体设计\n\n## 目标与约束\n\n命令行小工具。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n";
+const OVERALL_DOC: &str = "# 总体设计\n\n## 目标与约束\n\n命令行小工具。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Python | 3.12 | 够用 |\n| 集成测试 | 起真实的命令行进程，喂真实的输入 | — | 像用户一样用 |\n\n## 总体架构\n\n单进程。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| cli | 进程 | Python | 全部 | — |\n\n## 外部依赖\n\n无\n";
 /// 写出合格的总体设计
 const WRITE_OVERALL: &str = "mkdir -p docs/技术设计; cp \"$T/overall.md\" docs/技术设计/总体设计.md";
 

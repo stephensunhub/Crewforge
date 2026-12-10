@@ -219,9 +219,56 @@ pub(crate) fn auto_cases(work: &Work<'_>, id: &str) -> Result<Vec<String>> {
     Ok(work.repo()?.cases()?.into_iter().filter(|c| c.verify == Verify::Auto && (c.requirements.iter().any(|r| r == id) || requirement.cases.contains(&c.id))).map(|c| c.id).collect())
 }
 
-/// 运行项目的测试命令（单元测试门禁，有集成用例时再加 scripts/e2e），按测试名里的用例编号记下每条用例的结果。
+/// 测试分两层（见 docs/决策记录/测试分单元和集成两层.md）：单元层跑单元门禁的命令（quality-gates.json 的 unit），
+/// 集成层跑 scripts/e2e（像用户一样操作真实的产品：浏览器、桌面应用、模拟器或真实进程，用什么由总体设计定）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Unit,
+    Integration,
+}
+
+impl Layer {
+    pub const ALL: [Layer; 2] = [Layer::Unit, Layer::Integration];
+
+    /// 事件和接口里用的键
+    pub fn key(self) -> &'static str {
+        match self {
+            Layer::Unit => "unit",
+            Layer::Integration => "integration",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Unit => "单元",
+            Layer::Integration => "集成",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Result<Layer> {
+        Layer::ALL.into_iter().find(|l| l.key() == key).with_context(|| format!("不认识的测试层：{key}"))
+    }
+
+    /// 用例声明的类型对应哪一层
+    pub fn of(kind: CaseKind) -> Layer {
+        match kind {
+            CaseKind::Unit => Layer::Unit,
+            CaseKind::Integration => Layer::Integration,
+        }
+    }
+}
+
+/// 跑一层测试的结果。
+pub(crate) struct LayerRun {
+    pub results: BTreeMap<String, &'static str>,
+    pub command: String,
+    /// 命令失败、输出里一条用例都认不出：这一层没跑起来（比如端口被占、浏览器没装），原因和输出末尾
+    pub not_run: Option<String>,
+}
+
+/// 运行这个需求的一层测试，按测试名里的用例编号记下每条用例的结果。在需求分支上跑。
 /// 不改任何文件、不改状态；测试失败不算出错，失败就是结果。
-pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer: &dyn Observer) -> Result<()> {
+pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, layer: Layer, observer: &dyn Observer) -> Result<()> {
     let dir = flow::current_dir(app.root(), project, id);
     let repo = Repo::open(&dir)?;
     let requirement = repo.requirement(id)?;
@@ -229,38 +276,46 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
     if mine.is_empty() {
         bail!("这个需求还没有要自动验证的用例");
     }
-    let (results, commands) = run_tests(&dir, &mine).await?;
-    app.append_event("case_results", Some(&project.id), json!({"requirement": id, "results": results, "commands": commands}))?;
+    let run = run_layer(&dir, &mine, layer).await?;
+    // 没跑起来时不记每条的结果，免得把上次的结果盖成“没有结果”，只记原因
+    let results = if run.not_run.is_some() { Default::default() } else { run.results };
+    app.append_event("case_results", Some(&project.id), json!({"requirement": id, "layer": layer.key(), "results": results, "commands": [run.command], "not_run": run.not_run}))?;
     observer.changed();
     Ok(())
 }
 
-/// 在 `dir` 里跑测试命令，返回每条用例的结果和跑过的命令。`cases` 只放要自动验证的用例。
-pub(crate) async fn run_tests(dir: &Path, cases: &[Case]) -> Result<(BTreeMap<String, &'static str>, Vec<String>)> {
-    let mut commands = Vec::new();
-    if let Some(gate) = gate(dir)? {
-        if !gate.build.is_empty() {
-            let (ok, output) = shell_full(dir, &gate.build).await?;
-            if !ok {
-                bail!("编译没通过，没法运行测试。输出末尾：\n{}", tail(&output));
+/// 在 `dir` 里跑一层测试，返回 `cases` 里每条用例的结果。`cases` 只放要自动验证的用例。
+pub(crate) async fn run_layer(dir: &Path, cases: &[Case], layer: Layer) -> Result<LayerRun> {
+    let command = match layer {
+        Layer::Unit => {
+            let gate = gate(dir)?.context("项目还没有接入单元测试命令（quality-gates.json 的 unit 门禁）")?;
+            if !gate.build.is_empty() {
+                let (ok, output) = shell_full(dir, &gate.build).await?;
+                if !ok {
+                    bail!("编译没通过，没法运行测试。输出末尾：\n{}", tail(&output));
+                }
             }
+            gate.command
         }
-        commands.push(gate.command);
-    }
-    // 集成用例要靠 scripts/e2e 跑；e2e 门禁还没接入检查时也照样跑它，只为看结果
-    if cases.iter().any(|c| c.kind == CaseKind::Integration) && dir.join("scripts/e2e").is_file() {
-        commands.push("scripts/e2e".into());
-    }
-    if commands.is_empty() {
-        bail!("项目还没有接入测试命令（quality-gates.json 的 unit 门禁）");
-    }
-    let mut output = String::new();
-    for command in &commands {
-        output.push_str(&shell_full(dir, command).await?.1);
-        output.push('\n');
-    }
+        Layer::Integration => {
+            if !dir.join("scripts/e2e").is_file() {
+                bail!("项目还没有 scripts/e2e（集成测试：像用户一样操作真实的产品）");
+            }
+            "scripts/e2e".to_string()
+        }
+    };
+    let (ok, output) = shell_full(dir, &command).await?;
     let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
-    Ok((crate::results::parse(&output, &ids), commands))
+    let results = crate::results::parse(&output, &ids);
+    let not_run = (!ok && results.values().all(|r| *r == crate::results::UNKNOWN)).then(|| format!("{command} 没跑起来（退出码不是 0，输出里认不出任何用例）。输出末尾：\n{}", tail(&output)));
+    Ok(LayerRun { results, command, not_run })
+}
+
+/// e2e 门禁是不是“已接入”：接入了，集成用例才必须有集成层的测试。
+pub(crate) fn e2e_gate_on(worktree: &Path) -> Result<bool> {
+    let text = std::fs::read_to_string(worktree.join("quality-gates.json")).context("无法读取 quality-gates.json")?;
+    let all: Value = serde_json::from_str(&text).context("quality-gates.json 格式有误")?;
+    Ok(all["gates"]["e2e"]["status"].as_str() == Some("已接入"))
 }
 
 fn tail(text: &str) -> String {
@@ -564,6 +619,7 @@ async fn build_scaffold_task<A: Approver>(app: &mut AppData, work: &Work<'_>, ta
     let instruction = format!(
         "这个任务由你亲自搭：{} {}。按总体设计（docs/技术设计/总体设计.md）和这个需求的设计 {design}，建工程结构、配置和脚本。\n\
          需要单元测试的：建一个能通过的冒烟测试，把测试命令接进 scripts/check，在 quality-gates.json 把 unit 标为“已接入”，填 command、entry、count_pattern、injection（真的故意弄失败一次确认 check 非零退出；需要编译的语言另填 build_command）；在 knowledge-map.json 登记代码目录和对应文档。\n\
+         需要集成测试的：按总体设计技术栈表里“集成测试”一行写的方式（浏览器、真实的桌面应用、模拟器或真实进程），把 scripts/e2e 搭成能启动真实产品并跑一个冒烟用例，测试名或描述里带用例编号；跑得通后在 quality-gates.json 把 e2e 标为“已接入”。\n\
          只搭骨架，不实现业务功能，不改总体设计。做完运行 scripts/check。",
         task.id, task.title
     );
@@ -694,6 +750,21 @@ pub(crate) async fn check_red(work: &Work<'_>, cases: &[String], may_pass: bool)
     }
     if cases.is_empty() {
         return Ok(None);
+    }
+    // 声明为集成的用例要有集成层（scripts/e2e）的测试：e2e 门禁接入了才查，以实际跑一遍、输出里有没有编号为准
+    if e2e_gate_on(&work.worktree)? && work.worktree.join("scripts/e2e").is_file() {
+        let integration: Vec<String> = work.repo()?.cases()?.into_iter().filter(|c| cases.contains(&c.id) && c.verify == Verify::Auto && c.kind == CaseKind::Integration).map(|c| c.id).collect();
+        if !integration.is_empty() {
+            let (_, output) = shell_full(&work.worktree, "scripts/e2e").await?;
+            let absent: Vec<&String> = integration.iter().filter(|id| !crate::results::appears(&output, id)).collect();
+            if !absent.is_empty() {
+                return Ok(Some(format!(
+                    "这些集成用例在集成测试（scripts/e2e）的输出里找不到编号：{}。集成用例要有像用户一样操作真实产品的测试（按总体设计里写的驱动方式），测试名或描述里带编号。scripts/e2e 输出末尾：\n{}",
+                    absent.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("、"),
+                    tail(&output)
+                )));
+            }
+        }
     }
     let Some(gate) = gate(&work.worktree)? else { return Ok(None) };
     if !gate.build.is_empty() {

@@ -9,7 +9,8 @@
   - Markdown 里的相对链接指向不存在的文件
   - 业务地图缺“## 功能”一节，或技术地图缺“模块 | 负责 | 不负责 | 允许依赖”表（有这两个文件且有内容时）
   - docs/设计/ 里的设计文件没有同名的需求文件（一个需求一份设计）
-  - 总体设计（docs/技术设计/总体设计.md，有这个文件且有内容时）缺小节，或技术栈、总体架构里没有固定表头的表、表是空的
+  - 总体设计（docs/技术设计/总体设计.md，有这个文件且有内容时）缺小节，或技术栈、总体架构里没有固定表头的表、表是空的，
+    或技术栈表里没有“集成测试”一行（写明像用户一样操作真实产品的方式）
 代码块和行内代码里的内容不检查。退出码：0 通过；1 有问题。
 """
 import os
@@ -29,6 +30,8 @@ MAPS = (
     ("docs/业务地图.md", re.compile(r"^## 功能\s*$", re.M), "“## 功能”一节"),
 )
 OVERALL = "docs/技术设计/总体设计.md"
+# 技术栈表里必须有的一行：集成测试怎么操作真实的产品
+INTEGRATION_ROW = "集成测试"
 # (小节, 表头)：表头为空表示这一节只要求有内容
 OVERALL_PARTS = (
     ("目标与约束", None),
@@ -94,7 +97,18 @@ def overall_problems(text):
             found.append(f"“## {name}”是空的")
         elif header is not None and not has_table(body, header):
             found.append(f"“## {name}”里没有表头为“{' | '.join(header)}”的表，或表里没有内容")
+        elif name == "技术栈" and not has_row(body, INTEGRATION_ROW):
+            found.append(f"“## 技术栈”的表里没有“{INTEGRATION_ROW}”一行，或这一行的选型是空的：写明集成测试怎么像用户一样操作真实的产品（网页用浏览器、桌面应用启动真实应用、手机应用用模拟器、命令行和服务起真实进程）")
     return found
+
+
+def has_row(body, first):
+    """表里有没有第一格是 first、第二格不空的一行。"""
+    for row in body.splitlines():
+        cells = [c.strip() for c in row.strip().strip("|").split("|")]
+        if row.lstrip().startswith("|") and len(cells) > 1 and cells[0] == first and cells[1]:
+            return True
+    return False
 
 
 def main():

@@ -1,5 +1,6 @@
 //! 从测试命令的完整输出里认出每条用例的结果。
-//! 测试名里带用例编号（连字符也可以写成下划线）；一条用例可能有多个测试，任一失败就是失败。
+//! 测试名里带用例编号（连字符也可以写成下划线，前面的 `C-` 也可以省掉，比如 Rust 函数名 `小镇迷宫_002_开局状态`）；
+//! 一条用例可能有多个测试，任一失败就是失败。
 //! 只认逐条列出测试的输出：cargo test、Playwright 的 list 报告、Vitest 的 verbose 报告、pytest -v。
 //! Vitest 默认只列文件和失败的测试，通过的看不到，所以对它的通过判不出来（结果是“没有结果”）。
 
@@ -17,9 +18,8 @@ const PASS_MARKS: &[&str] = &[" ... ok", "✓", "✔", "PASSED", "(passed)"];
 pub fn parse(output: &str, ids: &[String]) -> BTreeMap<String, &'static str> {
     ids.iter()
         .map(|id| {
-            let underscored = id.replace('-', "_");
             let (mut failed, mut passed) = (false, false);
-            for line in output.lines().filter(|l| l.contains(id.as_str()) || l.contains(&underscored)) {
+            for line in output.lines().filter(|l| mentions(l, id)) {
                 if FAIL_MARKS.iter().any(|m| line.contains(m)) {
                     failed = true;
                 } else if PASS_MARKS.iter().any(|m| line.contains(m)) {
@@ -30,6 +30,22 @@ pub fn parse(output: &str, ids: &[String]) -> BTreeMap<String, &'static str> {
             (id.clone(), result)
         })
         .collect()
+}
+
+/// 这一行里有没有这条用例的编号：`C-退款-001`、`C_退款_001`，或省掉前缀的 `退款_001`/`退款-001`（后面不能紧跟数字，免得 001 认成 0011）。
+pub fn mentions(line: &str, id: &str) -> bool {
+    if line.contains(id) || line.contains(&id.replace('-', "_")) {
+        return true;
+    }
+    let Some(bare) = id.strip_prefix("C-") else { return false };
+    [bare.to_string(), bare.replace('-', "_")].iter().any(|b| {
+        line.match_indices(b.as_str()).any(|(at, _)| !line[at + b.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// 输出里有没有出现这条用例的编号（不管通过没有）。
+pub fn appears(output: &str, id: &str) -> bool {
+    output.lines().any(|l| mentions(l, id))
 }
 
 #[cfg(test)]
@@ -68,5 +84,16 @@ failures:
         assert_eq!(parse(output, &ids(&["C-a-001"]))["C-a-001"], FAILED);
         // 只有说明行（没有通过或失败的标记）不算结果
         assert_eq!(parse("---- C_a_001_y stdout ----\n", &ids(&["C-a-001"]))["C-a-001"], UNKNOWN);
+    }
+
+    #[test]
+    fn the_case_prefix_may_be_left_out_but_numbers_must_not_run_on() {
+        let output = "test 小镇迷宫_002_开局状态 ... ok\ntest 小镇迷宫_0021_别的 ... FAILED\n";
+        let r = parse(output, &ids(&["C-小镇迷宫-002", "C-小镇迷宫-0021", "C-小镇迷宫-003"]));
+        assert_eq!(r["C-小镇迷宫-002"], PASSED, "省掉 C- 前缀也认");
+        assert_eq!(r["C-小镇迷宫-0021"], FAILED);
+        assert_eq!(r["C-小镇迷宫-003"], UNKNOWN);
+        assert!(!mentions("test 小镇迷宫_0021_别的 ... FAILED", "C-小镇迷宫-002"), "002 不能认成 0021");
+        assert!(appears(output, "C-小镇迷宫-002") && !appears(output, "C-小镇迷宫-003"));
     }
 }

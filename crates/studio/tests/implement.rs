@@ -716,3 +716,25 @@ async fn a_long_block_reason_is_shown_in_full_while_the_task_file_keeps_a_short_
     let line = file.lines().find(|l| l.contains("001-1")).unwrap();
     assert!(!line.contains("结尾") && line.chars().count() < 400, "任务文件里只留前 300 字：{line}");
 }
+
+#[tokio::test]
+async fn with_the_e2e_gate_on_an_integration_case_needs_an_integration_test() {
+    // fixture 里的 C-退款-001 声明为集成：只有单元测试不够，scripts/e2e 的输出里也要有它
+    let mut f = fixture("M", true).await;
+    let gates = std::fs::read_to_string(f.project.path.join("quality-gates.json")).unwrap().replace(r#""e2e": { "status": "待定", "due": "第一个完整用户流程交付前" }"#, r#""e2e": { "status": "已接入" }"#);
+    assert!(gates.contains(r#""e2e": { "status": "已接入" }"#), "模板里 e2e 门禁的写法变了");
+    commit_main(&f, &[("quality-gates.json", &gates), ("scripts/e2e", "#!/bin/sh\necho '0 passed'\n")]);
+    std::fs::set_permissions(f.project.path.join("scripts/e2e"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "可执行", "--no-verify", "--allow-empty"]);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    let error = format!("{:#}", f.run().await.unwrap_err());
+    assert!(error.contains("集成测试（scripts/e2e）的输出里找不到编号：C-退款-001"), "{error}");
+
+    // 测试补上了集成测试（这里直接改 scripts/e2e 的输出代替）：通过检查，接着实现
+    let e2e = worktree(&f).join("scripts/e2e");
+    std::fs::write(&e2e, "#!/bin/sh\necho '  ✘  1 [chromium] › e2e/refund.spec.ts:3:1 › C-退款-001 页面上退款 (30ms)'\nexit 1\n").unwrap();
+    git(&worktree(&f), &["add", "-A"]);
+    git(&worktree(&f), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "集成测试"]);
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+}

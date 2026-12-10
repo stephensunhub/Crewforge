@@ -1,10 +1,11 @@
 //! 用例视图：整个项目的用例，按业务功能（`docs/用例/<业务功能>.md`）分组，也可按需求看；每条带最近一次运行的结果和时间、挂在它下面的 bug。
 //! 读的是项目主目录（主分支）；还没批准的用例在对应需求里看。
-//! 三级运行：一条用例、一个需求的用例、全部用例，都在主目录跑测试命令，结果记 `all_case_results` 事件（带运行范围），
-//! 和需求里“运行测试”的结果分开记。测试命令是项目自己写的一整条，系统没法只跑一条：跑一条也是跑一遍全部，只记这一条的结果。
+//! 三级运行：一条用例、一个需求的用例、全部用例；每级都分两层（单元 / 集成，见 `implement::Layer`）各自跑。
+//! 在主目录跑，结果记 `all_case_results` 事件（带层和运行范围），和需求里“运行测试”的结果分开记。
+//! 测试命令是项目自己写的一整条，系统没法只跑一条：跑一条也是跑一遍这一层的全部，只记这一条的结果。
 
 use crate::flow::Observer;
-use crate::implement;
+use crate::implement::{self, Layer};
 use anyhow::{Result, bail};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::{CaseKind, Repo, Verify};
@@ -31,8 +32,17 @@ pub struct View {
     pub run_at: i64,
     /// 用例格式写坏时的原因；这时 groups 是空的
     pub error: String,
-    /// 上次运行全部测试没跑成的原因（没接入测试命令、编译没过等）；之后跑成了就是空
-    pub run_error: String,
+    /// 每一层最近一次没跑成或没跑起来的原因（“单元：…”“集成：…”）；那一层之后跑成了就没有
+    pub run_errors: Vec<String>,
+}
+
+/// 一层的最近一次结果。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct LayerResult {
+    /// 通过 | 失败 | 没有结果；这一层还没跑到过这条是空
+    pub result: String,
+    /// 那次的时间（Unix 毫秒），没跑过是 0
+    pub at: i64,
 }
 
 /// 一个业务功能：一个用例文件。
@@ -54,10 +64,12 @@ pub struct Item {
     pub verify: String,
     pub requirements: Vec<String>,
     pub body: String,
-    /// 最近一次运行到这条用例的结果：通过 | 失败 | 没有结果；还没跑过是空
+    /// 声明的那一层（集成 / 单元）最近一次的结果：通过 | 失败 | 没有结果；还没跑过是空
     pub result: String,
-    /// 最近一次运行到这条用例的时间（Unix 毫秒），还没跑过是 0
+    /// 声明的那一层最近一次跑到它的时间（Unix 毫秒），还没跑过是 0
     pub run_at: i64,
+    pub unit: LayerResult,
+    pub integration: LayerResult,
     pub bugs: Vec<BugRef>,
 }
 
@@ -76,15 +88,15 @@ pub struct BugRef {
 
 pub fn view(app: &AppData, project: &Project) -> Result<View> {
     let repo = Repo::open(&project.path)?;
-    let runs: Vec<_> = app.events()?.events.into_iter().filter(|e| e.kind == EVENT && e.project_id.as_deref() == Some(project.id.as_str())).collect();
-    let run_error = runs.last().and_then(|e| e.data["error"].as_str()).unwrap_or_default().to_string();
+    // 没有层的旧记录（两层混着跑的）不用
+    let runs: Vec<_> = app.events()?.events.into_iter().filter(|e| e.kind == EVENT && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["layer"].is_string()).collect();
+    let run_errors = run_errors(&runs);
     let run_at = runs.iter().rev().find(|e| e.data["error"].is_null()).map_or(0, |e| e.at);
-    // 每条用例取最近一次跑到它的那次（跑一条、跑一个需求的只含部分用例）
-    let last = |case: &str| runs.iter().rev().find_map(|e| e.data["results"][case].as_str().map(|r| (r.to_string(), e.at))).unwrap_or_default();
+    let last = |case: &str, layer: Layer| last_result(&runs, case, layer);
     // 用例格式写坏时别让整页打不开，原因显示在页面上
     let cases = match repo.cases() {
         Ok(all) => all,
-        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), run_at, error: format!("{e:#}"), run_error }),
+        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), run_at, error: format!("{e:#}"), run_errors }),
     };
     let summaries = crate::flow::list(app.root(), project).unwrap_or_default();
     let mut ids: Vec<String> = cases.iter().flat_map(|c| c.requirements.clone()).collect();
@@ -106,8 +118,10 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
                 verify: if c.verify == Verify::Manual { "人工" } else { "自动" }.into(),
                 requirements: c.requirements.clone(),
                 body: c.body.clone(),
-                result: last(&c.id).0,
-                run_at: last(&c.id).1,
+                result: last(&c.id, Layer::of(c.kind)).result,
+                run_at: last(&c.id, Layer::of(c.kind)).at,
+                unit: last(&c.id, Layer::Unit),
+                integration: last(&c.id, Layer::Integration),
                 bugs: bugs
                     .iter()
                     .filter(|b| b.case.split(|ch: char| !(ch.is_alphanumeric() || ch == '-')).any(|w| w == c.id))
@@ -117,7 +131,28 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
             .collect();
         groups.push(Group { name, path, items });
     }
-    Ok(View { groups, requirements, run_at, error: String::new(), run_error })
+    Ok(View { groups, requirements, run_at, error: String::new(), run_errors })
+}
+
+/// 这条用例在这一层最近一次的结果（跑一条、跑一个需求的那次只含部分用例，所以按用例找）。
+pub(crate) fn last_result(runs: &[crewforge_store::app::Event], case: &str, layer: Layer) -> LayerResult {
+    runs.iter()
+        .rev()
+        .filter(|e| e.data["layer"] == layer.key())
+        .find_map(|e| e.data["results"][case].as_str().map(|r| LayerResult { result: r.to_string(), at: e.at }))
+        .unwrap_or_default()
+}
+
+/// 每一层最近一次的记录如果没跑成（error）或没跑起来（not_run），给出原因。
+pub(crate) fn run_errors(runs: &[crewforge_store::app::Event]) -> Vec<String> {
+    Layer::ALL
+        .into_iter()
+        .filter_map(|layer| {
+            let last = runs.iter().rev().find(|e| e.data["layer"] == layer.key())?;
+            let why = last.data["error"].as_str().or_else(|| last.data["not_run"].as_str())?;
+            Some(format!("{}：{why}", layer.name()))
+        })
+        .collect()
 }
 
 /// `docs/用例` 下的 Markdown 文件（相对项目目录），按文件名排序。
@@ -135,7 +170,7 @@ fn case_files(root: &Path) -> Result<Vec<String>> {
 
 /// 在项目主目录跑测试命令，记下范围内自动用例的结果。不改任何文件、不改状态；测试失败不算出错。
 /// 没跑成时原因也记进事件（用例页从那里读），再把错误交给调用方。
-pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: &dyn Observer) -> Result<()> {
+pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, layer: Layer, observer: &dyn Observer) -> Result<()> {
     let outcome = async {
         let auto: Vec<_> = Repo::open(&project.path)?
             .cases()?
@@ -154,7 +189,7 @@ pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: 
                 Scope::Case(id) => bail!("用例 {id} 不在主分支上，或者是人工验证的"),
             }
         }
-        implement::run_tests(&project.path, &auto).await
+        implement::run_layer(&project.path, &auto, layer).await
     }
     .await;
     let scope = match scope {
@@ -163,8 +198,10 @@ pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: 
         Scope::Case(id) => json!({"kind": "case", "id": id}),
     };
     let data = match &outcome {
-        Ok((results, commands)) => json!({"results": results, "commands": commands, "scope": scope}),
-        Err(e) => json!({"error": format!("{e:#}"), "scope": scope}),
+        // 没跑起来时不记每条的结果，免得把上次的结果盖成“没有结果”，只记原因
+        Ok(run) if run.not_run.is_some() => json!({"layer": layer.key(), "results": {}, "commands": [run.command], "not_run": run.not_run, "scope": scope}),
+        Ok(run) => json!({"layer": layer.key(), "results": run.results, "commands": [run.command], "scope": scope}),
+        Err(e) => json!({"layer": layer.key(), "error": format!("{e:#}"), "scope": scope}),
     };
     app.append_event(EVENT, Some(&project.id), data)?;
     observer.changed();

@@ -12,7 +12,7 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
-import { BY_REQUIREMENT, CasesPage, caseState, tally } from "./Cases";
+import { BY_REQUIREMENT, CasesPage, LAYER_NAME, caseState, tally } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
@@ -436,14 +436,16 @@ export default function Studio() {
                       <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
-                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={() => act(() => api.runCases(project.id, detail.view.summary.id))} />
+                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={(layer) => act(() => api.runCases(project.id, detail.view.summary.id, layer))} />
                     )}
                   </div>
                 ))}
               </> : tab === "用例" ? (cases ? <>
-                <button className="nav-item" disabled={running(ALL_CASES)} onClick={() => act(() => api.runAllCases(project.id))} title={cases.run_at ? `在主目录运行全部测试。上次：${new Date(cases.run_at).toLocaleString("zh-CN")}` : "在主目录运行全部测试。还没运行过"}>
-                  <span className="scope-name">运行全部测试</span><span className="nav-state">{running(ALL_CASES) ? <StateIcon name="spinner" label="正在运行" spin /> : <StateIcon name="play" label="运行全部测试" />}</span>
-                </button>
+                {(["unit", "integration"] as const).map((layer) => (
+                  <button key={layer} className="nav-item" disabled={running(ALL_CASES)} onClick={() => act(() => api.runAllCases(project.id, layer))} title={layer === "unit" ? "在主目录跑全部单元测试（单元门禁的命令）" : "在主目录跑全部集成测试（scripts/e2e，像用户一样操作真实的产品）"}>
+                    <span className="scope-name">全部：跑{LAYER_NAME[layer]}测试</span><span className="nav-state">{running(ALL_CASES) ? <StateIcon name="spinner" label="正在运行" spin /> : <StateIcon name="play" label={`跑${LAYER_NAME[layer]}测试`} />}</span>
+                  </button>
+                ))}
                 <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
                 {(() => {
                   const entry = (key: string, label: string, items: typeof cases.groups[number]["items"], title: string) => {
@@ -519,7 +521,7 @@ export default function Studio() {
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
-            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={running(ALL_CASES)} onRun={(scope) => act(() => api.runAllCases(project.id, scope))} />
+            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={running(ALL_CASES)} onRun={(layer, scope) => act(() => api.runAllCases(project.id, layer, scope))} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
@@ -665,7 +667,7 @@ function TaskState({ task }: { task: Detail["view"]["tasks"][number] }) {
 }
 
 /** 当前需求下面的三样：一个设计、若干任务、若干用例。 */
-function RequirementTree({ view, picked, onPick, running, onRunCases }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: () => void }) {
+function RequirementTree({ view, picked, onPick, running, onRunCases }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: (layer: "unit" | "integration") => void }) {
   const leaf = (part: string, label: string, state: ReactNode, tone = "") => (
     <button key={part} className={`nav-item ${picked === part ? "on" : ""}`} onClick={() => onPick(part)} title={label}>
       <span className="scope-name">{label}</span><span className={`nav-state ${tone}`}>{state}</span>
@@ -680,9 +682,11 @@ function RequirementTree({ view, picked, onPick, running, onRunCases }: { view: 
       {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, <TaskState task={t} />, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
       {group("用例", view.case_items.length, view.summary.level === "架构" ? "骨架需求不写用例" : "还没写", <>
         {view.case_items.some((c) => c.verify === "自动") && (
-          <button className="nav-item" disabled={running} onClick={onRunCases} title={view.case_run_at ? `运行测试，看每条用例的结果。上次：${new Date(view.case_run_at).toLocaleString("zh-CN")}` : "运行测试，看每条用例的结果。还没运行过"}>
-            <span className="scope-name">运行测试</span><span className="nav-state"><StateIcon name="play" label="运行测试" /></span>
-          </button>
+          (["unit", "integration"] as const).map((layer) => (
+            <button key={layer} className="nav-item" disabled={running} onClick={() => onRunCases(layer)} title={`${layer === "unit" ? "在这个需求的分支上跑单元测试（单元门禁的命令）" : "在这个需求的分支上跑集成测试（scripts/e2e，像用户一样操作真实的产品）"}。${view.case_run_errors.filter((e) => e.startsWith(LAYER_NAME[layer])).join("\n") || (view.case_run_at ? `上次运行：${new Date(view.case_run_at).toLocaleString("zh-CN")}` : "还没运行过")}`}>
+              <span className="scope-name">跑{LAYER_NAME[layer]}测试</span><span className={`nav-state ${view.case_run_errors.some((e) => e.startsWith(LAYER_NAME[layer])) ? "attention" : ""}`}><StateIcon name={view.case_run_errors.some((e) => e.startsWith(LAYER_NAME[layer])) ? "alert" : "play"} label={`跑${LAYER_NAME[layer]}测试`} /></span>
+            </button>
+          ))
         )}
         {view.case_items.map((c) => {
           const s = caseState(c);

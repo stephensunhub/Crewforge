@@ -22,7 +22,7 @@ pub const OVERALL: &str = "docs/技术设计/总体设计.md";
 /// 给写总体设计的角色看的格式说明。和 `overall_problems`、项目 AGENTS.md 模板里的要求一致。
 pub const OVERALL_FORMAT: &str = "总体设计（docs/技术设计/总体设计.md）是项目级的，格式固定：\n\
 - `## 目标与约束`：给谁用、有哪些硬约束（性能、合规、部署环境等）。\n\
-- `## 技术栈`：表头为 `| 项目 | 选型 | 版本 | 原因 |` 的表，覆盖语言、框架、数据库、中间件、构建和测试命令；版本写具体号，不写“最新”。\n\
+- `## 技术栈`：表头为 `| 项目 | 选型 | 版本 | 原因 |` 的表，覆盖语言、框架、数据库、中间件、构建和测试命令；版本写具体号，不写“最新”。必须有“集成测试”一行：集成测试是像用户一样操作真实的产品，选型写按产品形态用什么驱动（网页用浏览器，如 Playwright；桌面客户端启动真实应用操作，如 tauri-driver / WebDriver、Electron 的 Playwright、macOS 的 XCUITest；手机应用在模拟器里操作，如 XCUITest、Espresso；命令行和服务起真实进程、发真实输入和请求），scripts/e2e 按它搭。\n\
 - `## 总体架构`：先用文字说明部署方式和关键数据流，再写表头为 `| 部分 | 类型 | 技术 | 负责 | 依赖 |` 的组成表（部分指服务、进程、客户端等；依赖写其他部分的名字，没有写“—”）。暂时不要画图，图由系统之后按这张表生成。\n\
 - `## 外部依赖`：外部系统和第三方服务，没有写“无”。";
 
@@ -152,6 +152,17 @@ fn has_table(section: &str, header: &[&str]) -> bool {
 }
 
 /// 总体设计缺什么；没问题返回空。内容正确与否不检查，只查格式。
+/// 技术栈表里必须有的一行：集成测试怎么操作真实的产品
+pub const INTEGRATION_ROW: &str = "集成测试";
+
+/// 表里有没有第一格是 `first`、第二格不空的一行。
+fn has_row(body: &str, first: &str) -> bool {
+    body.lines().filter(|l| l.trim_start().starts_with('|')).any(|row| {
+        let cells: Vec<&str> = row.trim().trim_matches('|').split('|').map(str::trim).collect();
+        cells.len() > 1 && cells[0] == first && !cells[1].is_empty()
+    })
+}
+
 pub fn overall_problems(content: &str) -> Vec<String> {
     let mut found = Vec::new();
     for name in ["目标与约束", "外部依赖"] {
@@ -163,6 +174,8 @@ pub fn overall_problems(content: &str) -> Vec<String> {
         match section_of(content, name) {
             None => found.push(format!("缺少“## {name}”一节")),
             Some(s) if !has_table(s, header) => found.push(format!("“## {name}”里没有表头为 `| {} |` 的表，或表里没有内容", header.join(" | "))),
+            // 集成测试怎么操作真实的产品要写清楚（见 docs/决策记录/测试分单元和集成两层.md）
+            Some(s) if name == "技术栈" && !has_row(s, INTEGRATION_ROW) => found.push(format!("“## 技术栈”的表里没有“{INTEGRATION_ROW}”一行，或这一行的选型是空的：写明集成测试怎么像用户一样操作真实的产品（网页用浏览器、桌面应用启动真实应用、手机应用用模拟器、命令行和服务起真实进程）")),
             Some(_) => {}
         }
     }
@@ -336,7 +349,7 @@ mod tests {
 mod overall_tests {
     use super::*;
 
-    const GOOD: &str = "# 总体设计\n\n## 目标与约束\n\n给交易员用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Rust | 1.85 | 性能 |\n\n## 总体架构\n\n撮合服务经消息队列推送行情。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| match | 服务 | Rust | 撮合 | — |\n\n## 外部依赖\n\n无\n";
+    const GOOD: &str = "# 总体设计\n\n## 目标与约束\n\n给交易员用。\n\n## 技术栈\n\n| 项目 | 选型 | 版本 | 原因 |\n|---|---|---|---|\n| 语言 | Rust | 1.85 | 性能 |\n| 集成测试 | 起真实的撮合进程，发真实的委托 | — | 像用户一样用 |\n\n## 总体架构\n\n撮合服务经消息队列推送行情。\n\n| 部分 | 类型 | 技术 | 负责 | 依赖 |\n|---|---|---|---|---|\n| match | 服务 | Rust | 撮合 | — |\n\n## 外部依赖\n\n无\n";
 
     #[test]
     fn a_complete_overall_design_has_no_problems() {
@@ -346,11 +359,15 @@ mod overall_tests {
     #[test]
     fn missing_sections_and_empty_tables_are_reported() {
         assert_eq!(overall_problems("# x\n").len(), 4);
-        let no_rows = GOOD.replace("| 语言 | Rust | 1.85 | 性能 |\n", "");
+        let no_rows = GOOD.replace("| 语言 | Rust | 1.85 | 性能 |\n| 集成测试 | 起真实的撮合进程，发真实的委托 | — | 像用户一样用 |\n", "");
         let found = overall_problems(&no_rows);
         assert!(found.len() == 1 && found[0].contains("技术栈"), "{found:?}");
         let wrong_header = GOOD.replace("| 部分 | 类型 | 技术 | 负责 | 依赖 |", "| 名称 | 类型 | 技术 | 负责 | 依赖 |");
         assert!(overall_problems(&wrong_header).iter().any(|p| p.contains("总体架构")));
+        let no_integration = GOOD.replace("| 集成测试 | 起真实的撮合进程，发真实的委托 | — | 像用户一样用 |\n", "");
+        assert!(overall_problems(&no_integration).iter().any(|p| p.contains("没有“集成测试”一行")), "集成测试的驱动方式要写");
+        let blank = GOOD.replace("| 集成测试 | 起真实的撮合进程，发真实的委托 |", "| 集成测试 |  |");
+        assert!(overall_problems(&blank).iter().any(|p| p.contains("没有“集成测试”一行")), "选型不能空");
         let empty_external = GOOD.replace("无\n", "");
         assert!(overall_problems(&empty_external).iter().any(|p| p.contains("外部依赖")));
         // 表在别的节里不算
