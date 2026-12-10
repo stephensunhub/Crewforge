@@ -673,3 +673,22 @@ async fn new_commits_on_main_that_break_the_tests_send_the_requirement_back_to_t
     assert_eq!(f.view().summary.status, "测试");
     assert!(!f.main_has("src/a.py"), "没有合进主分支");
 }
+
+#[tokio::test]
+async fn files_git_merged_by_itself_are_not_counted_as_the_developers_changes() {
+    // 一个测试文件两边都改过（不同的地方），git 自动合并好了，内容和哪一边都不一样：不算开发改的
+    let mut f = fixture("M", true).await;
+    let tester = format!("{WRITE_TEST}; printf '\\n# 需求分支加的\\n' >> tests/test_smoke.py");
+    f.fake(&tester, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    commit_main(&f, &[("src/a.py", MAIN_IMPL), ("tests/test_smoke.py", &format!("# 主分支加的\n{SMOKE}"))]);
+    f.fake(WRITE_TEST, RESOLVE, "完成");
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    let view = f.view();
+    assert_eq!((view.summary.status.as_str(), view.error.as_str()), ("测试", ""));
+    assert_eq!(view.merge_resolved.unwrap().files, ["src/a.py"], "自动合并的测试不算冲突");
+    let smoke = std::fs::read_to_string(worktree(&f).join("tests/test_smoke.py")).unwrap();
+    assert!(smoke.contains("主分支加的") && smoke.contains("需求分支加的"), "两边的改动都在");
+}

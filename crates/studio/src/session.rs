@@ -126,7 +126,7 @@ pub enum Mode {
     /// 骨架需求：架构师亲自搭工程、配置、脚本和测试门禁（和对话里的开发一样不限文件，总体设计除外）
     Scaffold,
     /// 解决合并冲突：工作区停在把主分支并进来的冲突状态。按角色之外，有冲突的文件也能改（包括测试、用例和文档）；
-    /// 内容和主分支一样的文件是并进来的，不算这个角色的改动。见 docs/决策记录/合并冲突交给开发解决.md
+    /// 内容和 git 自动合并的结果一样的文件是并进来的，不算这个角色的改动。见 docs/决策记录/合并冲突交给开发解决.md
     Merge,
 }
 
@@ -279,7 +279,7 @@ pub async fn run<A: Approver>(
     for path in &changed {
         let usual = mode.access(role, path);
         let granted = match &merging {
-            Some((head, conflicted)) if usual != Access::Allowed => conflicted.contains(path) || same_as(&worktree, head, path).await?,
+            Some((conflicted, merged)) if usual != Access::Allowed => conflicted.contains(path) || merged.get(path) == current_blob(&worktree, path).await?.as_ref(),
             _ => false,
         };
         access.push(if granted { Access::Allowed } else { usual });
@@ -509,18 +509,28 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
 }
 
 /// 相对 base 改过的文件，含会话自己提交的、没提交的和新文件。
-/// 合并中：并进来的那一边（MERGE_HEAD）和有冲突的文件。不在合并中就报错。
-async fn merging(worktree: &Path) -> Result<(String, Vec<String>)> {
-    let head = git(worktree, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).await.context("工作区不在合并中，没有要解决的冲突")?;
+/// 合并中：有冲突的文件，和 git 自动合并好的文件（暂存区里没冲突的那些）的内容。不在合并中就报错。
+/// 自动合并的文件可能两边都改过，内容和哪一边都不一样，所以要和自动合并的结果比，不能和主分支比。
+async fn merging(worktree: &Path) -> Result<(Vec<String>, std::collections::HashMap<String, String>)> {
+    git(worktree, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).await.context("工作区不在合并中，没有要解决的冲突")?;
     let conflicted = git(worktree, &["diff", "--name-only", "--diff-filter=U"]).await?.lines().map(str::to_string).collect();
-    Ok((head, conflicted))
+    // `git ls-files -s`：模式 对象 阶段\t路径；阶段 0 是没有冲突的
+    let merged = git(worktree, &["ls-files", "-s"])
+        .await?
+        .lines()
+        .filter_map(|l| {
+            let (meta, path) = l.split_once('\t')?;
+            let mut it = meta.split_whitespace();
+            let (_, blob, stage) = (it.next()?, it.next()?, it.next()?);
+            (stage == "0").then(|| (path.to_string(), blob.to_string()))
+        })
+        .collect();
+    Ok((conflicted, merged))
 }
 
-/// 工作区里的这个文件和 `rev` 里的一样（都不存在也算）：是从那边并进来的。
-async fn same_as(worktree: &Path, rev: &str, path: &str) -> Result<bool> {
-    let theirs = git(worktree, &["rev-parse", "-q", "--verify", &format!("{rev}:{path}")]).await.ok();
-    let ours = if worktree.join(path).is_file() { Some(git(worktree, &["hash-object", "--", path]).await?) } else { None };
-    Ok(theirs == ours)
+/// 工作区里这个文件的对象；文件不在是 None。
+async fn current_blob(worktree: &Path, path: &str) -> Result<Option<String>> {
+    if worktree.join(path).is_file() { Ok(Some(git(worktree, &["hash-object", "--", path]).await?)) } else { Ok(None) }
 }
 
 async fn changed_files(worktree: &Path, base: &str) -> Result<Vec<String>> {
