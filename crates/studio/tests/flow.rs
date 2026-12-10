@@ -928,5 +928,9 @@ async fn the_integration_layer_runs_scripts_e2e_on_its_own_and_says_when_it_did_
     cases::run(&mut f.app, &f.project, &cases::Scope::All, Layer::Integration, &Roles::default()).await.unwrap();
     let view = cases::view(&f.app, &f.project).unwrap();
     assert!(view.run_errors.iter().any(|e| e.starts_with("集成：scripts/e2e 没跑起来") && e.contains("5173")), "{:?}", view.run_errors);
+    let integration = view.last_runs.iter().find(|r| r.layer == "integration").unwrap();
+    assert!(!integration.ok && integration.summary.starts_with("scripts/e2e 没跑起来"), "按钮旁边显示没跑起来：{integration:?}");
+    let unit = view.last_runs.iter().find(|r| r.layer == "unit").unwrap();
+    assert_eq!((unit.ok, unit.summary.as_str()), (true, "通过 1，失败 0"), "单元层只数单元用例：集成用例在单元层没有结果是正常的");
     assert_eq!((item(&f, "C-退款-002").integration.result.as_str(), item(&f, "C-退款-002").integration.at), ("通过", passed_at), "上次的结果还在");
 }

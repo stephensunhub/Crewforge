@@ -21,7 +21,9 @@ export interface CaseBug { id: string; name: string; status: string }
 /** result、run_at：声明的那一层（kind）最近一次的结果和时间；unit、integration 是两层各自的 */
 export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; run_at: number; unit: LayerResult; integration: LayerResult; bugs: CaseBug[] }
 export interface CaseGroup { name: string; path: string; items: ProjectCase[] }
-export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_errors: string[] }
+/** 一层最近一次运行的概况：summary 是“通过 30，失败 4”或“没跑起来…”；ok 是跑成了且没有失败 */
+export interface LastRun { layer: "unit" | "integration"; at: number; ok: boolean; summary: string }
+export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_errors: string[]; last_runs: LastRun[] }
 export interface View {
   summary: Summary;
   requirement: Doc;

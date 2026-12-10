@@ -34,6 +34,20 @@ pub struct View {
     pub error: String,
     /// 每一层最近一次没跑成或没跑起来的原因（“单元：…”“集成：…”）；那一层之后跑成了就没有
     pub run_errors: Vec<String>,
+    /// 每一层最近一次运行的概况，给按钮旁边显示；没跑过的层没有
+    pub last_runs: Vec<LastRun>,
+}
+
+/// 一层最近一次运行的概况。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LastRun {
+    /// unit | integration
+    pub layer: String,
+    pub at: i64,
+    /// 跑成了而且没有失败的
+    pub ok: bool,
+    /// 一句话：“通过 30，失败 4，没有结果 2”，或“没跑起来”“没跑成”和原因的第一行
+    pub summary: String,
 }
 
 /// 一层的最近一次结果。
@@ -96,8 +110,10 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     // 用例格式写坏时别让整页打不开，原因显示在页面上
     let cases = match repo.cases() {
         Ok(all) => all,
-        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), run_at, error: format!("{e:#}"), run_errors }),
+        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), run_at, error: format!("{e:#}"), run_errors, last_runs: last_runs(&runs, &[]) }),
     };
+    let declared: Vec<(String, Layer)> = cases.iter().map(|c| (c.id.clone(), Layer::of(c.kind))).collect();
+    let last_runs = last_runs(&runs, &declared);
     let summaries = crate::flow::list(app.root(), project).unwrap_or_default();
     let mut ids: Vec<String> = cases.iter().flat_map(|c| c.requirements.clone()).collect();
     ids.sort();
@@ -131,7 +147,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
             .collect();
         groups.push(Group { name, path, items });
     }
-    Ok(View { groups, requirements, run_at, error: String::new(), run_errors })
+    Ok(View { groups, requirements, run_at, error: String::new(), run_errors, last_runs })
 }
 
 /// 这条用例在这一层最近一次的结果（跑一条、跑一个需求的那次只含部分用例，所以按用例找）。
@@ -141,6 +157,34 @@ pub(crate) fn last_result(runs: &[crewforge_store::app::Event], case: &str, laye
         .filter(|e| e.data["layer"] == layer.key())
         .find_map(|e| e.data["results"][case].as_str().map(|r| LayerResult { result: r.to_string(), at: e.at }))
         .unwrap_or_default()
+}
+
+/// 每一层最近一次运行的概况。通过、失败只数声明在这一层的用例（集成用例在单元层没有结果是正常的）；
+/// `declared` 为空时数全部。
+pub(crate) fn last_runs(runs: &[crewforge_store::app::Event], declared: &[(String, Layer)]) -> Vec<LastRun> {
+    Layer::ALL
+        .into_iter()
+        .filter_map(|layer| {
+            let e = runs.iter().rev().find(|e| e.data["layer"] == layer.key())?;
+            let first_line = |s: &str| s.lines().next().unwrap_or_default().to_string();
+            let (ok, summary) = if let Some(why) = e.data["error"].as_str() {
+                (false, format!("没跑成：{}", first_line(why)))
+            } else if let Some(why) = e.data["not_run"].as_str() {
+                (false, first_line(why))
+            } else {
+                let mine = |id: &str| declared.is_empty() || declared.iter().any(|(c, l)| c == id && *l == layer);
+                let results: Vec<&str> = e.data["results"].as_object().map(|m| m.iter().filter(|(id, _)| mine(id)).filter_map(|(_, v)| v.as_str()).collect()).unwrap_or_default();
+                let count = |r: &str| results.iter().filter(|x| **x == r).count();
+                let (passed, failed, unknown) = (count(crate::results::PASSED), count(crate::results::FAILED), count(crate::results::UNKNOWN));
+                let mut summary = format!("通过 {passed}，失败 {failed}");
+                if unknown > 0 {
+                    summary.push_str(&format!("，没有结果 {unknown}"));
+                }
+                (failed == 0 && unknown == 0, summary)
+            };
+            Some(LastRun { layer: layer.key().into(), at: e.at, ok, summary })
+        })
+        .collect()
 }
 
 /// 每一层最近一次的记录如果没跑成（error）或没跑起来（not_run），给出原因。

@@ -12,7 +12,7 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
-import { BY_REQUIREMENT, CasesPage, LAYER_NAME, caseState, tally } from "./Cases";
+import { BY_REQUIREMENT, CasesPage, LAYER_NAME, LayerStatus, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
@@ -92,6 +92,8 @@ export default function Studio() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
   const [cases, setCases] = useState<Cases | null>(null);
+  /** 用例页正在跑哪一层（点的时候记下，用来只让那一层转圈、显示用时） */
+  const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer; since: number } | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
   const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
   const [content, setContent] = useState<FileContent | null>(null);
@@ -270,6 +272,12 @@ export default function Studio() {
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
+  // 用例页的“正在执行”：后端只知道在跑，跑哪一层由点的时候记下（不知道时按单元算）
+  const casesRunning: CasesRunning = running(ALL_CASES) ? { layer: casesClicked?.layer ?? "unit", since: casesClicked?.since ?? Date.now() } : null;
+  const runCasesLayer = (layer: CaseLayer, scope?: { requirement?: string; case?: string }) => {
+    setCasesClicked({ layer, since: Date.now() });
+    void act(() => api.runAllCases(projectId, layer, scope));
+  };
   const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
   const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
@@ -441,11 +449,16 @@ export default function Studio() {
                   </div>
                 ))}
               </> : tab === "用例" ? (cases ? <>
-                {(["unit", "integration"] as const).map((layer) => (
-                  <button key={layer} className="nav-item" disabled={running(ALL_CASES)} onClick={() => act(() => api.runAllCases(project.id, layer))} title={layer === "unit" ? "在主目录跑全部单元测试（单元门禁的命令）" : "在主目录跑全部集成测试（scripts/e2e，像用户一样操作真实的产品）"}>
-                    <span className="scope-name">全部：跑{LAYER_NAME[layer]}测试</span><span className="nav-state">{running(ALL_CASES) ? <StateIcon name="spinner" label="正在运行" spin /> : <StateIcon name="play" label={`跑${LAYER_NAME[layer]}测试`} />}</span>
-                  </button>
-                ))}
+                {(["unit", "integration"] as const).map((layer) => {
+                  const last = cases.last_runs.find((r) => r.layer === layer);
+                  return (
+                    <button key={layer} className="nav-item" disabled={!!casesRunning} onClick={() => runCasesLayer(layer)}
+                      title={`${layer === "unit" ? "在主目录跑全部单元测试（单元门禁的命令）" : "在主目录跑全部集成测试（scripts/e2e，像用户一样操作真实的产品）"}${last ? `。上次（${new Date(last.at).toLocaleString("zh-CN")}）：${last.summary}` : "。还没跑过"}`}>
+                      <span className="scope-name">全部：跑{LAYER_NAME[layer]}测试</span>
+                      <span className={`nav-state ${casesRunning?.layer === layer ? "" : last ? (last.ok ? "done" : "attention") : ""}`}><LayerStatus layer={layer} running={casesRunning} last={last} /></span>
+                    </button>
+                  );
+                })}
                 <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
                 {(() => {
                   const entry = (key: string, label: string, items: typeof cases.groups[number]["items"], title: string) => {
@@ -521,7 +534,7 @@ export default function Studio() {
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
-            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={running(ALL_CASES)} onRun={(layer, scope) => act(() => api.runAllCases(project.id, layer, scope))} />
+            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
