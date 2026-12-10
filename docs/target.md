@@ -2899,3 +2899,4 @@ QA 的测试经验可以被全栈工程师检索。
 - `studio`：`Mode::Test` 打开 Chrome，不再带 MCP 配置（照样 `--strict-mcp-config`，用户自己的 MCP 屏蔽）。集成测试的提示改为：网页用 Chrome 工具亲自操作，不用无头浏览器或 e2e 脚本代替；新建自己的标签页、只开产品的本地地址、不动人开着的标签页、测完关掉；拿不到 Chrome 工具时写“判断不了”。
 - 验证：实测 `claude -p --chrome --strict-mcp-config --mcp-config '{"mcpServers":{}}' --setting-sources ""` 能拿到全部 `mcp__claude-in-chrome__*` 工具；启动参数带 `--chrome`、不带 Playwright 有测试；全工作区测试、桌面端编译通过。
 - 没验证：真实集成测试里 AI 用 Chrome 的实际表现（会不会只用自己的标签页、测完关掉）、插件第一次访问 localhost 时要不要在 Chrome 里点允许、自动模式下 Chrome 工具会不会被 CLI 自己的检查拦下。
+- 补（同日）：实际用下来三个问题。①对话转需求后报“需求不存在：005”：转完马上给需求建工作区，`git worktree add` 先写 `.git` 再检出文件，界面在中间读到了半个工作区；`flow::current_dir` 改为工作区里有这个需求的文件才算有。②对话已经需升级时还能点“修复”，bug 标成修复中但话没发出去：`vibe::fix_bug` 先检查，需升级时拒绝。③修 bug 的对话转成需求后 bug 一直停在修复中：转需求时把这些 bug 写进需求、在 bug 里记下由哪个需求接着修（`bugs::chat_converted`），需求合并进主分支时改为待验证（`bugs::requirement_finished`，按 `vibe_closed` 里记的需求找，对之前转的也生效）。有测试；①的时间窗没写测试。

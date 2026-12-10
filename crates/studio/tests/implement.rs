@@ -785,3 +785,17 @@ async fn a_dispute_about_another_requirements_test_stops_for_a_human() {
     assert!(error.contains("不属于这个需求的任务") && error.contains("C-订单-001"), "{error}");
     assert_eq!(f.view().summary.status, "测试");
 }
+
+#[tokio::test]
+async fn bugs_handed_over_from_a_chat_wait_for_verification_once_the_requirement_is_merged() {
+    let mut f = fixture("M", true).await;
+    // 修 B001 的对话 v1 转成了这个需求 001（对话模式里留下的记录）
+    commit_main(&f, &[("docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：修复中\n\n## 现象\n\n没反应\n")]);
+    f.app.append_event("bug_fixing", Some(&f.project.id), serde_json::json!({"bug": "B001", "chat": "v1"})).unwrap();
+    f.app.append_event("vibe_closed", Some(&f.project.id), serde_json::json!({"chat": "v1", "requirement": "001"})).unwrap();
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.finish().await.unwrap();
+    let text = std::fs::read_to_string(f.project.path.join("docs/bug/B001-退款没反应.md")).unwrap();
+    assert!(text.contains("状态：待验证") && text.contains("需求 001 已合并"), "{text}");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+}

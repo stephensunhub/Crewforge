@@ -258,6 +258,11 @@ pub async fn fix_bug<A: Approver>(app: &mut AppData, project: &Project, bug: &st
     if implement::gate(&project.path)?.is_none() {
         bail!("项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好");
     }
+    // 对话已经需升级时话发不出去：先别把 bug 标成修复中
+    let events = events_of(app, project)?;
+    if current(&events).is_some_and(|chat| status_of(&events, &chat) == ESCALATE) {
+        bail!("对话模式里的对话超出了小改动范围（需升级），先把它转成需求或丢弃，再交 bug");
+    }
     let chat = next_chat(app, project)?;
     let message = crate::bugs::start_fix(app, project, bug, &chat).await?;
     send(app, project, &message, approver, observer).await
@@ -278,9 +283,18 @@ pub async fn convert(app: &mut AppData, project: &Project, name: &str) -> Result
     if let Some(reason) = state.and_then(|s| s["reason"].as_str()).filter(|r| !r.is_empty()) {
         goal.push_str(&format!("\n转成需求的原因：{}\n", one_line(reason)));
     }
+    let bugs = crate::bugs::fixing_bugs(app, project, &chat)?;
+    if !bugs.is_empty() {
+        goal.push_str("\n要修的 bug（docs/bug/，修好后再跑这几条用例的集成测试验证）：\n\n");
+        for (id, name, case) in &bugs {
+            goal.push_str(&format!("- {id} {name}（用例 {case}）\n"));
+        }
+    }
     goal.push_str(&format!("\n对话里改过的内容在分支 vibe/{}，只供参考，没有带入。", number(&chat)));
     let summary = flow::create_requirement(project, name, if risk { "高风险" } else { "M" }, &goal).await?;
     app.append_event("vibe_closed", Some(&project.id), json!({"chat": chat, "requirement": summary.id}))?;
+    // 修 bug 的对话转成需求：bug 仍是修复中，由需求接着修，需求合并后改为待验证
+    crate::bugs::chat_converted(app, project, &chat, &summary.id).await?;
     Ok(summary)
 }
 

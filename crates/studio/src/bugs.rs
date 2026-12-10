@@ -162,15 +162,68 @@ pub async fn close(project: &Project, id: &str) -> Result<()> {
     commit_file(&project.path, &bug.path, &format!("{id} 人工关闭")).await
 }
 
-/// 修复它的对话结束了：合并了就改为待验证，没合并就退回未修复。
-pub(crate) async fn chat_finished(app: &AppData, project: &Project, chat: &str, merged: bool) -> Result<()> {
-    let ids: Vec<String> = app
+/// 交给这个对话修的 bug 编号。
+fn fixing_in(app: &AppData, project: &Project, chat: &str) -> Result<Vec<String>> {
+    let mut ids: Vec<String> = app
         .events()?
         .events
         .into_iter()
         .filter(|e| e.kind == FIXING_EVENT && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["chat"] == chat)
         .filter_map(|e| e.data["bug"].as_str().map(str::to_string))
         .collect();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// 交给这个对话、还在修复中的 bug（编号和名称），转需求时写进需求。
+pub(crate) fn fixing_bugs(app: &AppData, project: &Project, chat: &str) -> Result<Vec<(String, String, String)>> {
+    let repo = Repo::open(&project.path)?;
+    Ok(fixing_in(app, project, chat)?
+        .into_iter()
+        .filter_map(|id| repo.bug(&id).ok())
+        .filter(|b| b.status == FIXING)
+        .map(|b| (b.id, b.name, b.case))
+        .collect())
+}
+
+/// 修它的对话转成了需求：状态仍是修复中，记下由哪个需求接着修；需求合并后改为待验证（`requirement_finished`）。
+pub(crate) async fn chat_converted(app: &AppData, project: &Project, chat: &str, requirement: &str) -> Result<()> {
+    let repo = Repo::open(&project.path)?;
+    for (id, _, _) in fixing_bugs(app, project, chat)? {
+        let bug = repo.bug(&id)?;
+        append_record(&bug.path, &format!("{} 对话转成需求 {requirement}，由需求接着修", now().await))?;
+        commit_file(&project.path, &bug.path, &format!("{id} 转由需求 {requirement} 修复")).await?;
+    }
+    Ok(())
+}
+
+/// 需求合并进主分支：由它接着修的 bug（从对话转来的）改为待验证。
+pub(crate) async fn requirement_finished(app: &AppData, project: &Project, requirement: &str) -> Result<()> {
+    let chats: Vec<String> = app
+        .events()?
+        .events
+        .into_iter()
+        .filter(|e| e.kind == "vibe_closed" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == requirement)
+        .filter_map(|e| e.data["chat"].as_str().map(str::to_string))
+        .collect();
+    let repo = Repo::open(&project.path)?;
+    for chat in chats {
+        for id in fixing_in(app, project, &chat)? {
+            let Ok(bug) = repo.bug(&id) else { continue };
+            if bug.status != FIXING {
+                continue;
+            }
+            repo.set_bug_status(&id, VERIFY)?;
+            append_record(&bug.path, &format!("{} 需求 {requirement} 已合并，等集成测试验证", now().await))?;
+            commit_file(&project.path, &bug.path, &format!("{id} {VERIFY}")).await?;
+        }
+    }
+    Ok(())
+}
+
+/// 修它的对话结束了：合并了就改为待验证，没合并就退回未修复。
+pub(crate) async fn chat_finished(app: &AppData, project: &Project, chat: &str, merged: bool) -> Result<()> {
+    let ids = fixing_in(app, project, chat)?;
     let repo = Repo::open(&project.path)?;
     for id in ids {
         let Ok(bug) = repo.bug(&id) else { continue };

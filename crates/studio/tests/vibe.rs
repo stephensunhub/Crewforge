@@ -265,3 +265,30 @@ async fn fixing_a_bug_hands_it_to_the_developer_and_moves_its_status() {
     assert_eq!(bugs::view(&f.project).unwrap().last().unwrap().id, "B002", "关了的排在后面");
     assert_eq!(git(&dir, &["status", "--porcelain"]), "", "bug 的状态改动都提交了");
 }
+
+#[tokio::test]
+async fn a_bug_whose_fix_is_too_big_goes_on_with_the_requirement() {
+    use crewforge_studio::bugs;
+    let mut f = fixture(true);
+    let dir = f.project.path.clone();
+    write(&dir, "docs/用例/退款.md", "# 退款\n\n## C-退款-001 页面上退款\n类型：集成　验证：自动　需求：001\n\n点退款按钮后看到已退款。\n");
+    write(&dir, "docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n点了退款按钮没反应\n");
+    write(&dir, "docs/bug/B002-金额不对.md", "# B002 金额不对\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n金额少了一分\n");
+    commit(&dir, "用例和 bug");
+    let status = |id: &str| bugs::view(&f.project).unwrap().into_iter().find(|b| b.id == id).unwrap().status;
+
+    f.fake("true", "需要转 spec：用例本身走不通");
+    vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().status, vibe::ESCALATE);
+    // 对话需升级时话发不出去：不能再交 bug，也不改它的状态
+    assert!(vibe::fix_bug(&mut f.app, &f.project, "B002", &Deny, &Quiet).await.is_err());
+    assert_eq!(status("B002"), bugs::OPEN);
+
+    // 转成需求：需求里写着要修的 bug；bug 仍是修复中，记下由哪个需求接着修
+    let summary = vibe::convert(&mut f.app, &f.project, "退款走不通").await.unwrap();
+    let requirement = flow::view(&f.app, &f.project, &summary.id).unwrap().requirement.content;
+    assert!(requirement.contains("B001 退款没反应（用例 C-退款-001）"), "{requirement}");
+    assert_eq!(status("B001"), bugs::FIXING);
+    assert!(std::fs::read_to_string(dir.join("docs/bug/B001-退款没反应.md")).unwrap().contains(&format!("对话转成需求 {}", summary.id)));
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+}

@@ -110,6 +110,8 @@ async fn finalize<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A,
     update_maps(app, work, approver, observer).await?;
     flow::set_status(&work.worktree, work.id, DONE).await?;
     flow::merge(work.project, &work.branch, &format!("合并需求 {}：完成", work.id)).await?;
+    // 由这个需求接着修的 bug（从对话转来的）改为待验证
+    crate::bugs::requirement_finished(app, work.project, work.id).await?;
     observer.changed();
     Ok(())
 }
@@ -296,7 +298,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
         TEST => return test_step(app, &work, approver, observer).await,
         DONE => {
             flow::merge(project, &work.branch, &format!("合并需求 {id}")).await?;
-            return Ok(());
+            return crate::bugs::requirement_finished(app, project, id).await;
         }
         MERGE_REVIEW => return Ok(()),
         other => bail!("现在的状态是“{other}”，任务清单通过后才能实施"),

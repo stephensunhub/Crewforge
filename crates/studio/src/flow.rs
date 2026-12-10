@@ -1230,9 +1230,15 @@ pub(crate) async fn merge(project: &Project, branch: &str, title: &str) -> Resul
 }
 
 /// 需求分支的工作区；还没开始时是项目目录本身。
+/// 工作区要检出完才算有：`git worktree add` 先写 `.git` 再检出文件，中间读到的是半个工作区（里面还没有这个需求）。
 pub fn current_dir(data_root: &Path, project: &Project, id: &str) -> PathBuf {
     let worktree = WorkspaceManager::new(data_root).worktree_path(&project.path, id);
-    if worktree.join(".git").exists() { worktree } else { project.path.clone() }
+    let checked_out = || {
+        std::fs::read_dir(worktree.join("docs/需求"))
+            .map(|entries| entries.filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with(&format!("{id}-"))))
+            .unwrap_or(false)
+    };
+    if worktree.join(".git").exists() && checked_out() { worktree } else { project.path.clone() }
 }
 
 /// 在“状态”行后面记批准日期。
