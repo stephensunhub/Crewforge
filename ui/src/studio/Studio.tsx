@@ -12,7 +12,7 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
-import { BY_REQUIREMENT, BugsPage, CasesPage, LAYER_NAME, LayerStatus, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
+import { BY_REQUIREMENT, BugsPage, CasesPage, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
@@ -456,16 +456,6 @@ export default function Studio() {
                   </div>
                 ))}
               </> : tab === "用例" ? (cases ? <>
-                {(["unit", "ai"] as const).map((layer) => {
-                  const last = layer === "unit" ? cases.unit_last : cases.ai_last;
-                  return (
-                    <button key={layer} className="nav-item" disabled={!!casesRunning} onClick={() => runCasesLayer(layer)}
-                      title={`${layer === "unit" ? "在主目录跑全部单元测试（程序跑单元门禁的命令）" : "让 AI 跑全部集成测试（像用户一样操作真实的产品，和用例不一致就提 bug；要花额度）"}${last ? `。上次（${new Date(last.at).toLocaleString("zh-CN")}）：${last.summary}` : "。还没跑过"}`}>
-                      <span className="scope-name">全部：跑{LAYER_NAME[layer]}测试</span>
-                      <span className={`nav-state ${casesRunning?.layer === layer ? "" : last ? (last.ok ? "done" : "attention") : ""}`}><LayerStatus layer={layer} running={casesRunning} last={last ?? undefined} /></span>
-                    </button>
-                  );
-                })}
                 {bugs && (() => {
                   const open = bugs.filter((b) => b.status !== "已关闭").length;
                   return (

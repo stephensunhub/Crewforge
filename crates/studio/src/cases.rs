@@ -167,6 +167,17 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     Ok(View { groups, requirements, error: String::new(), unit_last, ai_last })
 }
 
+/// 这次运行的范围（全部的不写）：“只跑了需求 001：”“只跑了 C-退款-001：”。
+fn scope_label(e: &Event) -> String {
+    let scope = &e.data["scope"];
+    let id = scope["id"].as_str().unwrap_or_default();
+    match scope["kind"].as_str() {
+        Some("requirement") => format!("只跑了需求 {id}："),
+        Some("case") => format!("只跑了 {id}："),
+        _ => String::new(),
+    }
+}
+
 /// 这条用例最近一次单元测试的结果（跑一条、跑一个需求的那次只含部分用例，所以按用例找）。
 pub(crate) fn last_result(runs: &[Event], case: &str) -> LayerResult {
     runs.iter().rev().find_map(|e| e.data["results"][case].as_str().map(|r| LayerResult { result: r.to_string(), at: e.at })).unwrap_or_default()
@@ -190,7 +201,7 @@ pub(crate) fn unit_summary(runs: &[Event], units: &[String]) -> Option<LastRun> 
         }
         (failed == 0 && unknown == 0, summary)
     };
-    Some(LastRun { at: e.at, ok, summary, cost_usd: None })
+    Some(LastRun { at: e.at, ok, summary: format!("{}{summary}", scope_label(e)), cost_usd: None })
 }
 
 fn ai_summary(e: &Event) -> LastRun {
@@ -200,7 +211,7 @@ fn ai_summary(e: &Event) -> LastRun {
     let results: Vec<&str> = e.data["results"].as_object().map(|m| m.values().filter_map(|v| v["result"].as_str()).collect()).unwrap_or_default();
     let count = |r: &str| results.iter().filter(|x| **x == r).count();
     let (passed, failed, unsure) = (count(crate::ai_test::PASSED), count(crate::ai_test::FAILED), count(crate::ai_test::UNSURE));
-    LastRun { at: e.at, ok: failed == 0 && unsure == 0, summary: format!("通过 {passed}，失败 {failed}，判断不了 {unsure}"), cost_usd: e.data["cost_usd"].as_f64() }
+    LastRun { at: e.at, ok: failed == 0 && unsure == 0, summary: format!("{}通过 {passed}，失败 {failed}，判断不了 {unsure}", scope_label(e)), cost_usd: e.data["cost_usd"].as_f64() }
 }
 
 /// `docs/用例` 下的 Markdown 文件（相对项目目录），按文件名排序。

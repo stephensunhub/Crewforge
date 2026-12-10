@@ -9,7 +9,7 @@ import type { AiVerdict, BugItem, CaseGroup, Cases, LastRun, LayerResult, Projec
 
 /** unit：单元测试（程序跑）；ai：集成测试（AI 跑） */
 export type Layer = "unit" | "ai";
-export const LAYER_NAME: Record<Layer, string> = { unit: "单元", ai: "集成" };
+const LAYER_NAME: Record<Layer, string> = { unit: "单元", ai: "集成" };
 const LAYER_HINT: Record<Layer, string> = {
   unit: "单元测试：程序跑单元门禁的命令，不开真实产品，不花额度",
   ai: "集成测试：AI 像用户一样操作真实的产品逐条测（浏览器、桌面应用、模拟器或命令行），和用例不一致就提 bug。要花额度，自动模式，不用你审批",
@@ -59,7 +59,7 @@ export function Elapsed({ since }: { since: number }) {
 }
 
 /** 按钮上的状态图标：正在跑转圈，跑过的按概况，没跑过是播放。 */
-export function LayerStatus({ layer, running, last }: { layer: Layer; running: Running; last?: LastRun }) {
+function LayerStatus({ layer, running, last }: { layer: Layer; running: Running; last?: LastRun }) {
   if (running && running.layer !== layer) return <StateIcon name={last ? (last.ok ? "check-circle" : "alert") : "play"} label={last ? `上次（${when(last.at)}）：${last.summary}` : `跑${LAYER_NAME[layer]}测试`} />;
   if (running?.layer === layer) return <><StateIcon name="spinner" label={`正在跑${LAYER_NAME[layer]}测试`} spin /> <Elapsed since={running.since} /></>;
   if (!last) return <StateIcon name={layer === "ai" ? "bot" : "play"} label={`跑${LAYER_NAME[layer]}测试（还没跑过）`} />;

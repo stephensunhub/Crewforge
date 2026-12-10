@@ -780,6 +780,7 @@ async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests
     let view = cases::view(&f.app, &f.project).unwrap();
     let item = |id: &str| view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().clone();
     assert_eq!(item("C-订单-001").unit.result, "通过", "这一条更新了");
+    assert_eq!(view.unit_last.clone().unwrap().summary, "只跑了 C-订单-001：通过 1，失败 0", "概况写明只跑了哪个范围");
     assert!(item("C-订单-001").unit.at > first);
     assert_eq!((item("C-退款-001").unit.result.as_str(), item("C-退款-001").unit.at), ("通过", first), "别的用例不受这次影响");
 
