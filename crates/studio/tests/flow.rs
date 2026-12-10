@@ -923,7 +923,7 @@ async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_no
     assert!(scratch.is_dir() && !scratch.join("上次的截图.png").exists() && !scratch.join("node_modules").exists(), "临时目录只留这一次的");
 
     let launched = std::fs::read_to_string(&args).unwrap();
-    assert!(launched.contains("@playwright/mcp@0.0.86") && launched.contains("--headless"), "带上浏览器操作工具，无头：{launched}");
+    assert!(launched.contains("--chrome") && !launched.contains("playwright"), "用 Chrome 插件操作浏览器，不再带无头的 Playwright：{launched}");
     assert!(!launched.contains("\"sandbox\""), "让 AI 测试不开沙箱");
     assert!(launched.contains("--permission-mode auto"), "让 AI 测试用 Claude Code 的 auto 模式：{launched}");
     let view = cases::view(&f.app, &f.project).unwrap();

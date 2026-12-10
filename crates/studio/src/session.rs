@@ -125,8 +125,8 @@ pub enum Mode {
     Arch,
     /// 骨架需求：架构师亲自搭工程、配置、脚本和测试门禁（和对话里的开发一样不限文件，总体设计除外）
     Scaffold,
-    /// 集成测试（AI 驱动，见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md）：Claude Code 式权限，不开沙箱，带浏览器操作工具；
-    /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）。浏览器无头
+    /// 集成测试（AI 驱动，见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md）：Claude Code 式权限，不开沙箱，用 Chrome 插件操作浏览器；
+    /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）
     Test,
     /// 解决合并冲突：工作区停在把主分支并进来的冲突状态。按角色之外，有冲突的文件也能改（包括测试、用例和文档）；
     /// 内容和 git 自动合并的结果一样的文件是并进来的，不算这个角色的改动。见 docs/决策记录/合并冲突交给开发解决.md
@@ -383,10 +383,10 @@ async fn execute<A: Approver>(
         }
         spec.model = model;
         let policy = if mode == Mode::Test {
-            // 让 AI 测试：自动模式，不开沙箱（要起开发服务、开浏览器）、不问人；带上浏览器操作工具
+            // 集成测试：自动模式，不开沙箱（要起开发服务）、不问人；用 Chrome 插件操作人开着的 Chrome（看得见、不抢焦点）
             let scratch = ai_test_scratch(app.root(), project_id);
             std::fs::create_dir_all(&scratch)?;
-            spec.mcp_config = Some(crewforge_engine::provider::claude::playwright_mcp_config(&scratch, false));
+            spec.chrome = true;
             // auto 模式：由 Claude Code 自带的检查判断操作安不安全，大多数命令不再问人（docs/决策记录/让AI测试改用auto模式.md）
             spec.permission_mode = "auto".into();
             Policy::testing(worktree, scratch)

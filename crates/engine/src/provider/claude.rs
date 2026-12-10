@@ -40,11 +40,14 @@ pub struct ClaudeSpec {
     /// 权限模式（`--permission-mode`），默认 `default`。让 AI 测试用 `auto`：由 CLI 自带的检查判断操作安不安全，
     /// 拿不准的照样经 `--permission-prompt-tool` 问宿主
     pub permission_mode: String,
+    /// 打开 Claude in Chrome（`--chrome`）：用用户开着的 Chrome 和它的插件操作浏览器，在自己的标签页里干活、不抢焦点。
+    /// 集成测试用（docs/决策记录/集成测试用Chrome插件操作浏览器.md）；带 `--strict-mcp-config` 时照样可用
+    pub chrome: bool,
 }
 
 impl ClaudeSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into() }
+        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into(), chrome: false }
     }
 
     pub fn args(&self) -> Vec<String> {
@@ -66,6 +69,9 @@ impl ClaudeSpec {
         // 只用这里给的 MCP 配置（默认空的）并配合 --strict-mcp-config：屏蔽用户自己的 MCP 服务器
         a.push("--mcp-config".into());
         a.push(self.mcp_config.clone().unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()));
+        if self.chrome {
+            a.push("--chrome".into());
+        }
         if let Some(m) = self.model.as_deref().filter(|m| !m.is_empty()) {
             a.push("--model".into());
             a.push(m.into());
@@ -105,18 +111,6 @@ pub fn sandbox_writable_dirs(workdir: &std::path::Path) -> Vec<PathBuf> {
     v
 }
 
-/// 让 AI 测试网页项目时带上的浏览器操作工具：Playwright 的 MCP 服务（版本固定）。
-/// 浏览器资料放在内存里（每次干净），截图等输出写到 `output_dir`；`headed` 时开窗口。
-pub fn playwright_mcp_config(output_dir: &std::path::Path, headed: bool) -> String {
-    let mut args = vec!["-y".to_string(), PLAYWRIGHT_MCP.to_string(), "--isolated".into(), "--browser".into(), "chromium".into(), "--output-dir".into(), output_dir.to_string_lossy().into_owned()];
-    if !headed {
-        args.push("--headless".into());
-    }
-    json!({"mcpServers": {"playwright": {"command": "npx", "args": args}}}).to_string()
-}
-
-/// 浏览器操作工具的包和版本
-pub const PLAYWRIGHT_MCP: &str = "@playwright/mcp@0.0.86";
 
 pub fn sandbox_settings(extra_write: &[PathBuf], extra_domains: &[String]) -> String {
     let domains: Vec<&str> = crate::sandbox::BUILTIN_DOMAINS.iter().copied().chain(extra_domains.iter().map(String::as_str)).collect();
@@ -458,15 +452,16 @@ mod tests {
         assert!(a.contains(&"--strict-mcp-config".to_string()) && a.contains(&"--disable-slash-commands".to_string()));
         assert!(a.windows(2).any(|w| w == ["--mcp-config", r#"{"mcpServers":{}}"#]), "没有 MCP 时也要屏蔽用户的 MCP");
         let mut with = ClaudeSpec::new("s".into(), false, String::new(), "/w".into());
-        with.mcp_config = Some(playwright_mcp_config(std::path::Path::new("/tmp/out"), false));
+        with.mcp_config = Some(r#"{"mcpServers":{"x":{"command":"x"}}}"#.into());
         let b = with.args();
-        let config = b.windows(2).find(|w| w[0] == "--mcp-config").map(|w| w[1].clone()).unwrap();
-        assert!(config.contains("@playwright/mcp@0.0.86") && config.contains("--headless") && config.contains("--isolated"), "{config}");
+        assert!(b.windows(2).any(|w| w == ["--mcp-config", r#"{"mcpServers":{"x":{"command":"x"}}}"#]));
+        assert!(!a.contains(&"--chrome".to_string()), "默认不开 Chrome");
+        with.chrome = true;
+        assert!(with.args().contains(&"--chrome".to_string()), "集成测试打开 Claude in Chrome");
         assert!(b.contains(&"--strict-mcp-config".to_string()), "带了自己的 MCP 也照样屏蔽用户的");
         assert!(a.windows(2).any(|w| w == ["--permission-mode", "default"]), "默认权限模式");
         with.permission_mode = "auto".into();
         assert!(with.args().windows(2).any(|w| w == ["--permission-mode", "auto"]), "让 AI 测试用 auto");
-        assert!(!playwright_mcp_config(std::path::Path::new("/tmp/out"), true).contains("--headless"), "显示界面时不加 --headless");
         assert!(a.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         assert!(a.windows(2).any(|w| w == ["--append-system-prompt", "你是 Alice"]));
         let s = ClaudeSpec::new("sid".into(), true, String::new(), ".".into());
