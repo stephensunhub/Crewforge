@@ -264,7 +264,30 @@ pub(crate) struct LayerRun {
     pub command: String,
     /// 命令失败、输出里一条用例都认不出：这一层没跑起来（比如端口被占、浏览器没装），原因和输出末尾
     pub not_run: Option<String>,
+    /// 命令的退出码是不是 0
+    pub ok: bool,
+    /// 输出末尾
+    pub tail: String,
 }
+
+/// 测试步骤等处集成层没通过：没跑起来（环境问题，停下由人处理），或有测试失败（交给开发）。
+#[derive(Debug)]
+pub(crate) struct IntegrationFailed {
+    pub not_run: bool,
+    /// 失败的用例编号
+    pub failed: Vec<String>,
+    /// 这次每条用例的结果（记下给用例页看）
+    pub results: BTreeMap<String, &'static str>,
+    pub detail: String,
+}
+
+impl std::fmt::Display for IntegrationFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.detail)
+    }
+}
+
+impl std::error::Error for IntegrationFailed {}
 
 /// 运行这个需求的一层测试，按测试名里的用例编号记下每条用例的结果。在需求分支上跑。
 /// 不改任何文件、不改状态；测试失败不算出错，失败就是结果。
@@ -308,7 +331,7 @@ pub(crate) async fn run_layer(dir: &Path, cases: &[Case], layer: Layer) -> Resul
     let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
     let results = crate::results::parse(&output, &ids);
     let not_run = (!ok && results.values().all(|r| *r == crate::results::UNKNOWN)).then(|| format!("{command} 没跑起来（退出码不是 0，输出里认不出任何用例）。输出末尾：\n{}", tail(&output)));
-    Ok(LayerRun { results, command, not_run })
+    Ok(LayerRun { results, command, not_run, ok, tail: tail(&output) })
 }
 
 /// e2e 门禁是不是“已接入”：接入了，集成用例才必须有集成层的测试。
@@ -363,6 +386,12 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
         // 项目还没有测试命令：先让开发搭好，配置改动停下给人看
         if gate(&work.worktree)?.is_none() {
             setup_tests(app, &work, Role::Developer, Mode::Setup, approver, observer).await?;
+            observer.changed();
+            return Ok(());
+        }
+        // 这个需求有集成用例，e2e 门禁却还没接入：先让开发接好（同上，配置改动停下给人看）
+        if needs_integration(&work)? && !e2e_gate_on(&work.worktree)? {
+            setup_e2e(app, &work, approver, observer).await?;
             observer.changed();
             return Ok(());
         }
@@ -435,22 +464,45 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
 async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
     let test_commit = tests_commit(app, work.project, work.id).unwrap_or_default();
     let mut reason = String::new();
+    let mut failed: Vec<String> = Vec::new();
     for attempt in 0..=ATTEMPTS {
-        match check_green(work).await {
-            Ok(()) => {
+        match check_layers(work).await {
+            Ok(run) => {
+                if let Some(run) = run {
+                    record_integration(app, work, &run.results)?;
+                }
                 flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
                 observer.changed();
                 return Ok(());
             }
-            Err(e) => reason = format!("{e:#}"),
+            Err(e) => {
+                if let Some(f) = e.downcast_ref::<IntegrationFailed>() {
+                    record_integration(app, work, &f.results)?;
+                    // 没跑起来是环境问题（端口、浏览器、模拟器），开发改代码解决不了：停下由人处理
+                    if f.not_run {
+                        bail!("{}", f.detail);
+                    }
+                    failed = f.failed.clone();
+                } else {
+                    failed.clear();
+                }
+                reason = format!("{e:#}");
+            }
         }
         if attempt == ATTEMPTS {
             break;
         }
-        let instruction = format!("所有任务都做完了，但系统跑完整的测试和检查没通过，请改实现（不要改测试和用例）：\n{reason}");
+        let instruction = format!(
+            "所有任务都做完了，但系统跑完整的测试和检查（单元测试、集成测试、scripts/verify）没通过，请改实现（不要改测试和用例）：\n{reason}\n\n\
+             如果你认为是测试或用例本身写错了，不要改实现去迁就，回复以“测试有误：”开头，写明是哪条用例、为什么。"
+        );
         let out = execute(app, work, work.id, Role::Developer, &instruction, Mode::Normal, "implement", approver, observer).await?;
         if out.result.is_error {
             bail!("开发的会话以错误结束（{}）", out.result.subtype);
+        }
+        if let Some(why) = out.result.text.trim_start().strip_prefix("测试有误") {
+            let why = why.trim_start_matches(['：', ':']).trim();
+            return dispute_in_test_step(app, work, why, &failed, &reason, approver, observer).await;
         }
         if !out.forbidden.is_empty() && !test_commit.is_empty() {
             for path in &out.forbidden {
@@ -467,6 +519,41 @@ async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A
         }
     }
     bail!("测试没通过，开发改了 {ATTEMPTS} 次仍不行：{reason}")
+}
+
+/// 测试步骤里跑出的集成层结果记进这个需求的用例结果（需求树、用例详情看得到）。
+fn record_integration(app: &mut AppData, work: &Work<'_>, results: &BTreeMap<String, &'static str>) -> Result<()> {
+    app.append_event("case_results", Some(&work.project.id), json!({"requirement": work.id, "layer": Layer::Integration.key(), "results": results, "commands": ["scripts/e2e"], "by": "test_step"}))
+}
+
+/// 测试步骤里开发认为测试有误：失败的用例属于这个需求的某个任务时，把那个任务标为阻塞、回到实施中，走架构师评估；
+/// 失败的用例不属于这个需求的任务（比如别的需求已经合进主分支的测试）时，没有任务可挂，停下由人处理。
+#[allow(clippy::too_many_arguments)]
+async fn dispute_in_test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, why: &str, failed: &[String], reason: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let ids: Vec<String> = work.repo()?.cases()?.into_iter().map(|c| c.id).collect();
+    // 失败的用例：集成层直接给出的，加上单元层输出里认出的失败
+    let mut failing: Vec<String> = failed.to_vec();
+    for (id, r) in crate::results::parse(reason, &ids) {
+        if r == crate::results::FAILED && !failing.contains(&id) {
+            failing.push(id);
+        }
+    }
+    // 开发点名的优先
+    let named: Vec<String> = failing.iter().filter(|id| crate::results::appears(why, id)).cloned().collect();
+    let candidates = if named.is_empty() { failing.clone() } else { named };
+    let task = work.repo()?.tasks(work.id)?.into_iter().find(|t| t.cases.iter().any(|c| candidates.contains(c)));
+    let Some(task) = task else {
+        let which = if candidates.is_empty() { "认不出是哪条用例".to_string() } else { format!("失败的用例 {} 不属于这个需求的任务", candidates.join("、")) };
+        bail!("开发认为测试有误：{why}\n{which}，没法按任务处理，请你决定：可以用对话模式修，或另提一个修缺陷的需求。");
+    };
+    app.append_event(crate::assess::TEST_DISPUTED, Some(&work.project.id), json!({"requirement": work.id, "reason": why, "task": task.id}))?;
+    // 回到实施中，阻塞卡片在那里
+    flow::set_status(&work.worktree, work.id, BUILDING).await?;
+    let stopped = block(app, work, &task.id, &format!("{}{why}", crate::assess::TEST_DISPUTE_PREFIX)).await;
+    observer.changed();
+    let proposal = crate::assess::Proposal { id: work.id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: why, kind: crate::assess::Kind::TestDispute };
+    crate::assess::run(app, work.project, &proposal, approver, observer).await?;
+    stopped.map(|_| ())
 }
 
 /// 任务都做完后让架构师把需求设计并进现行设计，并对照实际代码更新两张地图（设计第 5.1 节第 8 步）。
@@ -657,6 +744,51 @@ async fn setup_tests<A: Approver>(app: &mut AppData, work: &Work<'_>, role: Role
     Ok(())
 }
 
+/// 这个需求有没有类型为“集成”的自动用例。
+fn needs_integration(work: &Work<'_>) -> Result<bool> {
+    let mine = auto_cases(work, work.id)?;
+    Ok(work.repo()?.cases()?.iter().any(|c| c.kind == CaseKind::Integration && mine.contains(&c.id)))
+}
+
+/// 需求有集成用例、e2e 门禁还没接入：由开发按总体设计接好 e2e 门禁，配置改动停下给人看。
+/// 接好的标准是集成测试真的跑得起来；主分支上本来就有的失败不挡接入，留到“测试”步骤交给开发处理。
+async fn setup_e2e<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let instruction = "这个需求有集成用例，但项目的 e2e 门禁（集成测试）还没接入。按总体设计（docs/技术设计/总体设计.md）技术栈表里“集成测试”一行写的方式（浏览器、真实的桌面应用、模拟器或真实进程）接好：\n\
+        1. scripts/e2e 依次做环境检查（起不来就失败）、准备、运行项目已有的集成测试、清理；测试名或描述里带用例编号，输出逐条列出每个测试（比如 Playwright 用 list 报告）；\n\
+        2. 在 quality-gates.json 把 e2e 标为“已接入”，填 command（原样出现在 entry 里）、entry、count_pattern（唯一的捕获组是执行的测试数）、injection（真的故意弄失败一个集成测试，确认 scripts/e2e 非零退出，再还原，写明日期和做法）；\n\
+        3. scripts/verify 里不再跳过 e2e，改为调用 scripts/e2e。\n\
+        不要实现业务功能，不改测试和用例的内容。已有的集成测试有失败的不用修（之后的“测试”步骤会处理），但要确认它们真的跑起来了。做完运行 scripts/e2e。";
+    let out = execute(app, work, work.id, Role::Developer, instruction, Mode::Setup, "setup_e2e", approver, observer).await?;
+    ensure_ok(&out, Role::Developer)?;
+    if !e2e_gate_on(&work.worktree)? {
+        bail!("开发没有把 e2e 门禁标为“已接入”。它的回复：{}", out.result.text);
+    }
+    let verify = std::fs::read_to_string(work.worktree.join("scripts/verify")).unwrap_or_default();
+    if !verify.lines().any(|l| l.trim_start().starts_with("scripts/e2e")) {
+        bail!("e2e 门禁接入了，但 scripts/verify 还没有调用 scripts/e2e");
+    }
+    // 这个需求红着的测试先挪开，确认已有的集成测试真的跑得起来
+    let parked = park_red_tests(app, work).await?;
+    let cases: Vec<Case> = work.repo()?.cases()?.into_iter().filter(|c| c.verify == Verify::Auto).collect();
+    let run = run_layer(&work.worktree, &cases, Layer::Integration).await;
+    for (from, to) in &parked {
+        std::fs::rename(to, from)?;
+    }
+    let run = run?;
+    if let Some(why) = run.not_run {
+        bail!("e2e 门禁接好后，集成测试没跑起来：{why}");
+    }
+    record_integration(app, work, &run.results)?;
+    note_waivers(app, work, &out).await?;
+    flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
+    if tests_commit(app, work.project, work.id).is_some() {
+        // 接 e2e 时改的脚本、配置不算“测试被改”：以接好之后为准
+        let commit = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
+        app.append_event("tests_ready", Some(&work.project.id), json!({"requirement": work.id, "commit": commit}))?;
+    }
+    Ok(())
+}
+
 /// 把“测试”步骤写好的测试文件临时改名挪开（还没实现时它们本来就是红的），返回（原路径，临时路径）。
 async fn park_red_tests(app: &AppData, work: &Work<'_>) -> Result<Vec<(std::path::PathBuf, std::path::PathBuf)>> {
     let Some(commit) = tests_commit(app, work.project, work.id) else { return Ok(vec![]) };
@@ -755,8 +887,14 @@ pub(crate) async fn check_red(work: &Work<'_>, cases: &[String], may_pass: bool)
     if e2e_gate_on(&work.worktree)? && work.worktree.join("scripts/e2e").is_file() {
         let integration: Vec<String> = work.repo()?.cases()?.into_iter().filter(|c| cases.contains(&c.id) && c.verify == Verify::Auto && c.kind == CaseKind::Integration).map(|c| c.id).collect();
         if !integration.is_empty() {
-            let (_, output) = shell_full(&work.worktree, "scripts/e2e").await?;
-            let absent: Vec<&String> = integration.iter().filter(|id| !crate::results::appears(&output, id)).collect();
+            let all: Vec<Case> = work.repo()?.cases()?.into_iter().filter(|c| integration.contains(&c.id)).collect();
+            let run = run_layer(&work.worktree, &all, Layer::Integration).await?;
+            // 没跑起来是环境问题，让测试反复补测试也没用：停下由人处理
+            if let Some(why) = run.not_run {
+                bail!("集成测试没跑起来，先处理环境再继续：{why}");
+            }
+            let output = run.tail;
+            let absent: Vec<&String> = integration.iter().filter(|id| run.results.get(*id).is_none_or(|r| *r == crate::results::UNKNOWN)).collect();
             if !absent.is_empty() {
                 return Ok(Some(format!(
                     "这些集成用例在集成测试（scripts/e2e）的输出里找不到编号：{}。集成用例要有像用户一样操作真实产品的测试（按总体设计里写的驱动方式），测试名或描述里带编号。scripts/e2e 输出末尾：\n{}",
@@ -875,6 +1013,41 @@ async fn restore(work: &Work<'_>, from: &str, path: &str) -> Result<()> {
 
 /// 单元测试实际执行且通过，项目自己的 verify 也通过。
 pub(crate) async fn check_green(work: &Work<'_>) -> Result<()> {
+    check_layers(work).await.map(|_| ())
+}
+
+/// 单元门禁、集成层（e2e 门禁已接入时，见 docs/决策记录/测试步骤必须跑集成层.md）、scripts/verify 依次检查。
+/// 集成层由这里自己跑，不靠项目的 scripts/verify 写没写对；它没通过时返回 `IntegrationFailed`，跑成了返回这次的结果。
+pub(crate) async fn check_layers(work: &Work<'_>) -> Result<Option<LayerRun>> {
+    let integration = check_integration(work).await?;
+    check_unit_and_verify(work).await?;
+    Ok(integration)
+}
+
+/// e2e 门禁已接入时跑一遍集成层；门禁没接入返回 None。
+async fn check_integration(work: &Work<'_>) -> Result<Option<LayerRun>> {
+    if !e2e_gate_on(&work.worktree)? {
+        return Ok(None);
+    }
+    let cases: Vec<Case> = work.repo()?.cases()?.into_iter().filter(|c| c.verify == Verify::Auto).collect();
+    let run = run_layer(&work.worktree, &cases, Layer::Integration).await?;
+    let fail = |not_run: bool, failed: Vec<String>, detail: String| -> anyhow::Error { IntegrationFailed { not_run, failed, results: run.results.clone(), detail }.into() };
+    if let Some(why) = &run.not_run {
+        return Err(fail(true, Vec::new(), format!("集成测试没跑起来，先处理环境再继续：{why}")));
+    }
+    // 不能空跑通过：有集成用例，输出里却一条都认不出
+    if cases.iter().any(|c| c.kind == CaseKind::Integration) && run.results.values().all(|r| *r == crate::results::UNKNOWN) {
+        return Err(fail(true, Vec::new(), format!("集成测试跑完了，但输出里认不出任何用例（测试名没带编号，或者一个测试都没执行）。输出末尾：\n{}", run.tail)));
+    }
+    let failed: Vec<String> = run.results.iter().filter(|(_, r)| **r == crate::results::FAILED).map(|(id, _)| id.clone()).collect();
+    if !run.ok || !failed.is_empty() {
+        let which = if failed.is_empty() { "（输出里没认出是哪条用例）".to_string() } else { format!("失败的用例：{}", failed.join("、")) };
+        return Err(fail(false, failed, format!("集成测试（scripts/e2e）没通过，{which}。输出末尾：\n{}", run.tail)));
+    }
+    Ok(Some(run))
+}
+
+async fn check_unit_and_verify(work: &Work<'_>) -> Result<()> {
     let gates = work.worktree.join("agent-playbook/scripts/check_gates.py");
     let (ok, output) = shell(&work.worktree, &format!("python3 '{}' --run unit", gates.display())).await?;
     if !ok {

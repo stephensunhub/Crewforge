@@ -89,7 +89,8 @@ async fn fixture(level: &str, wired: bool) -> Fixture {
     }
     let repo = Repo::open(dir).unwrap();
     repo.create_requirement(&NewRequirement { name: "退款".into(), level: level.into(), ..Default::default() }).unwrap();
-    write(dir, "docs/用例/退款.md", "# 退款\n\n## C-退款-001 可退款\n类型：集成　验证：自动　需求：001\n\n应当允许。\n");
+    // 用 Python 单元测试验证，声明为单元；测集成层的测试自己改成集成
+    write(dir, "docs/用例/退款.md", "# 退款\n\n## C-退款-001 可退款\n类型：单元　验证：自动　需求：001\n\n应当允许。\n");
     write(dir, "docs/任务/001-退款.md", "# 001 退款 任务\n\n- [ ] 001-1 实现（C-退款-001）\n\n## 进度\n");
     repo.set_requirement_status("001", flow::READY).unwrap();
     git(dir, &["add", "-A"]);
@@ -719,11 +720,12 @@ async fn a_long_block_reason_is_shown_in_full_while_the_task_file_keeps_a_short_
 
 #[tokio::test]
 async fn with_the_e2e_gate_on_an_integration_case_needs_an_integration_test() {
-    // fixture 里的 C-退款-001 声明为集成：只有单元测试不够，scripts/e2e 的输出里也要有它
+    // C-退款-001 改成声明为集成：只有单元测试不够，scripts/e2e 的输出里也要有它
     let mut f = fixture("M", true).await;
     let gates = std::fs::read_to_string(f.project.path.join("quality-gates.json")).unwrap().replace(r#""e2e": { "status": "待定", "due": "第一个完整用户流程交付前" }"#, r#""e2e": { "status": "已接入" }"#);
     assert!(gates.contains(r#""e2e": { "status": "已接入" }"#), "模板里 e2e 门禁的写法变了");
-    commit_main(&f, &[("quality-gates.json", &gates), ("scripts/e2e", "#!/bin/sh\necho '0 passed'\n")]);
+    let integration_case = "# 退款\n\n## C-退款-001 可退款\n类型：集成　验证：自动　需求：001\n\n应当允许。\n";
+    commit_main(&f, &[("quality-gates.json", &gates), ("scripts/e2e", "#!/bin/sh\necho '0 passed'\n"), ("docs/用例/退款.md", integration_case)]);
     std::fs::set_permissions(f.project.path.join("scripts/e2e"), std::fs::Permissions::from_mode(0o755)).unwrap();
     git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "可执行", "--no-verify", "--allow-empty"]);
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
@@ -737,4 +739,103 @@ async fn with_the_e2e_gate_on_an_integration_case_needs_an_integration_test() {
     git(&worktree(&f), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "集成测试"]);
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+}
+
+/// 把 C-退款-001 声明为集成，e2e 门禁标为已接入，scripts/e2e 换成 `e2e`（都提交到主分支）。
+fn integration_project(f: &Fixture, e2e: &str) {
+    let gates = std::fs::read_to_string(f.project.path.join("quality-gates.json")).unwrap().replace(
+        r#""e2e": { "status": "待定", "due": "第一个完整用户流程交付前" }"#,
+        r##""e2e": { "status": "已接入", "command": ": 跑集成测试", "entry": "scripts/e2e", "count_pattern": "(\\d+) passed", "injection": "测试夹具" }"##,
+    );
+    let case = "# 退款\n\n## C-退款-001 可退款\n类型：集成　验证：自动　需求：001\n\n应当允许。\n";
+    // 门禁检查要求 set -e，并且登记的命令出现在入口里
+    let e2e = e2e.replacen("#!/bin/sh\n", "#!/bin/sh\nset -eu\n: 跑集成测试\n", 1);
+    commit_main(f, &[("quality-gates.json", &gates), ("scripts/e2e", &e2e), ("docs/用例/退款.md", case)]);
+    std::fs::set_permissions(f.project.path.join("scripts/e2e"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "可执行", "--no-verify", "--allow-empty"]);
+}
+
+/// 页面上有 src/ui.txt 时通过，否则失败（代替“操作真实产品”的集成测试）。
+const E2E_NEEDS_UI: &str = "#!/bin/sh\nif [ -f src/ui.txt ]; then echo '  ✓  1 [chromium] › e2e/refund.spec.ts:3:1 › C-退款-001 页面上退款'; else echo '  ✘  1 [chromium] › e2e/refund.spec.ts:3:1 › C-退款-001 页面上退款'; exit 1; fi\n";
+
+#[tokio::test]
+async fn an_integration_case_without_the_e2e_gate_sets_the_gate_up_first() {
+    let mut f = fixture("M", true).await;
+    let case = "# 退款\n\n## C-退款-001 可退款\n类型：集成　验证：自动　需求：001\n\n应当允许。\n";
+    commit_main(&f, &[("docs/用例/退款.md", case)]);
+    // 开发接 e2e 门禁：搭好 scripts/e2e、标为已接入、scripts/verify 调用它
+    let setup = r#"case "$line" in *e2e*门禁*) printf '#!/bin/sh\necho "  ✘  1 [chromium] › e2e/refund.spec.ts:3:1 › C-退款-001 页面上退款"\nexit 1\n' > scripts/e2e; chmod +x scripts/e2e; sed -i.bak 's/"e2e": { "status": "待定", "due": "第一个完整用户流程交付前" }/"e2e": { "status": "已接入" }/' quality-gates.json; rm quality-gates.json.bak; printf 'scripts/e2e\n' >> scripts/verify ;; *) mkdir -p src; printf 'def f():\n    return 1\n' > src/a.py ;; esac"#;
+    f.fake(WRITE_TEST, setup, "完成");
+    f.run().await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待审", "接好门禁停下给人看配置：{}", view.error);
+    assert!(view.tasks.iter().all(|t| t.state == "待开始"), "还没开始做任务");
+    let worktree = worktree(&f);
+    assert!(std::fs::read_to_string(worktree.join("quality-gates.json")).unwrap().contains(r#""e2e": { "status": "已接入" }"#));
+    // 已有的集成测试失败不挡接入，结果记下
+    assert_eq!(view.case_items[0].integration.result, "失败");
+}
+
+#[tokio::test]
+async fn the_test_step_runs_the_integration_layer_and_hands_failures_to_the_developer() {
+    let mut f = fixture("M", true).await;
+    integration_project(&f, E2E_NEEDS_UI);
+    // 开发做任务时只写了实现；测试步骤说集成测试没通过，才补上页面
+    let developer = format!("{IMPLEMENT}; case \"$line\" in *集成测试（scripts/e2e）没通过*) touch src/ui.txt ;; esac");
+    f.fake(WRITE_TEST, &developer, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    f.run().await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待审", "{}", view.error);
+    assert_eq!(view.case_items[0].integration.result, "通过", "测试步骤跑的集成层结果记下了");
+    assert!(worktree(&f).join("src/ui.txt").is_file(), "开发按集成测试的失败改了实现");
+}
+
+#[tokio::test]
+async fn an_integration_layer_that_does_not_start_stops_the_test_step_without_the_developer() {
+    let mut f = fixture("M", true).await;
+    // 写测试时（还没有实现）集成测试跑得起来；实现之后端口被占，跑不起来
+    integration_project(&f, "#!/bin/sh\nif [ -f src/a.py ]; then echo 'Error: http://localhost:5199 is already used' >&2; exit 1; fi\necho '  ✘  1 [chromium] › e2e/refund.spec.ts:3:1 › C-退款-001 页面上退款'\nexit 1\n");
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    let developers = f.runs("developer");
+    let error = f.run().await.unwrap_err().to_string();
+    assert!(error.contains("集成测试没跑起来") && error.contains("5199"), "{error}");
+    assert_eq!(f.runs("developer"), developers, "环境问题不交给开发");
+    assert_eq!(f.view().summary.status, "测试");
+}
+
+#[tokio::test]
+async fn the_developer_can_dispute_a_failing_integration_test_in_the_test_step() {
+    let mut f = fixture("M", true).await;
+    integration_project(&f, E2E_NEEDS_UI);
+    let developer = format!("{IMPLEMENT}");
+    f.fake(WRITE_TEST, &developer, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    // 测试步骤里开发说集成测试写错了：挂到覆盖这条用例的任务上，回到实施中，架构师评估
+    f.fake(WRITE_TEST, IMPLEMENT, "测试有误：C-退款-001 的集成测试找错了按钮");
+    let error = format!("{:#}", f.run().await.unwrap_err());
+    assert!(error.contains("阻塞"), "{error}");
+    let view = f.view();
+    assert_eq!(view.summary.status, "实施中");
+    assert_eq!((view.tasks[0].state.as_str(), view.tasks[0].blocked.starts_with("开发认为测试有误：")), ("阻塞", true), "{:?}", view.tasks[0]);
+    assert!(view.assessment.is_some(), "架构师评估过");
+}
+
+#[tokio::test]
+async fn a_dispute_about_another_requirements_test_stops_for_a_human() {
+    let mut f = fixture("M", true).await;
+    // 主分支上别的需求的集成用例 C-订单-001，它的集成测试是坏的
+    integration_project(&f, "#!/bin/sh\necho '  ✓  1 [chromium] › e2e/refund.spec.ts:3:1 › C-退款-001 页面上退款'\necho '  ✘  2 [chromium] › e2e/order.spec.ts:3:1 › C-订单-001 下单'\nexit 1\n");
+    commit_main(&f, &[("docs/用例/订单.md", "# 订单\n\n## C-订单-001 下单\n类型：集成　验证：自动　需求：009\n\n能下单。\n")]);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    f.fake(WRITE_TEST, IMPLEMENT, "测试有误：C-订单-001 的测试和用例对不上");
+    let error = format!("{:#}", f.run().await.unwrap_err());
+    assert!(error.contains("不属于这个需求的任务") && error.contains("C-订单-001"), "{error}");
+    assert_eq!(f.view().summary.status, "测试");
 }
