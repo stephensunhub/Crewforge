@@ -302,7 +302,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "等前置" ? (view.waiting_on.length > 0
       ? [`等前置需求 ${view.waiting_on.join("、")} 完成（合并进主分支）后才能继续。在左边“需求”里打开它们去做。`, null]
       : [`前置需求都完成了。点继续：回到设计，架构师会对照它们实际做出的东西，核对设计里的假设。`, act("继续：核对设计", onAdvance)])
-    : status === "待确认架构" ? [`架构师认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}`, <>
+    : status === "待确认架构" ? [`${view.arch_by || "架构师"}${view.arch_by === "测试" ? "写用例时" : ""}认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}。改好后点继续，回到设计按新架构重写；不改的话，架构师按现有的总体设计${view.arch_by === "测试" ? "修改设计避开这一点" : "写"}。`, <>
         {act("去架构会话处理", () => onGoArch(view.arch_reason))}
         <button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "架构已更新，继续" : "架构会话里还没有合并新的改动"} onClick={onResumeArch} aria-label="架构已更新，继续"><StateIcon name="play" /></button>
         <button className="btn" onClick={onDeclineArch} title="不改架构，按现有的写" aria-label="不改架构，按现有的写"><StateIcon name="next" /></button>

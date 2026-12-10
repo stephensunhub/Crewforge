@@ -448,6 +448,7 @@ async fn a_requirement_that_needs_an_architecture_change_waits_and_resumes_after
     let view = f.view();
     assert_eq!(view.summary.status, "待确认架构", "{}", view.error);
     assert_eq!(view.arch_reason, "要引入 Redis 做会话缓存，总体设计的技术栈里没有");
+    assert_eq!(view.arch_by, "架构师");
     assert!(!view.arch_updated && view.designs.is_empty(), "什么都没写");
     assert_eq!(*seen.0.lock().unwrap(), ["架构师"], "没有往下走");
 
@@ -656,4 +657,32 @@ async fn running_the_tests_records_each_case_result_by_its_number() {
     assert_eq!(result("C-退款-003"), "没有结果", "输出里没有的不能算通过");
     assert_eq!(result("C-退款-004"), "", "人工用例不运行，不显示结果");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]).lines().filter(|l| !l.contains("docs/用例") && !l.contains("quality-gates")).count(), 0, "不改任何文件");
+}
+
+#[tokio::test]
+async fn the_tester_can_ask_for_an_architecture_change_and_declining_sends_the_reason_to_the_design() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    f.fake(ARCHITECT, "true", NEED_ARCH, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "用例");
+
+    // 写用例时测试说要改架构：停在待确认架构，记下是测试提的
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待确认架构", "{}", view.error);
+    assert_eq!((view.arch_by.as_str(), view.arch_reason.as_str()), ("测试", "要引入 Redis 做会话缓存，总体设计的技术栈里没有"));
+    assert!(view.cases.is_empty(), "什么都没写");
+    assert!(f.messages().contains("需要改架构："), "写用例的提示里有这个出口");
+
+    // 不改：回到设计，架构师拿着测试的原因按现有架构改设计；之后照常写用例
+    flow::decline_arch(&mut f.app, &f.project, "001").await.unwrap();
+    assert_eq!(f.view().summary.status, "设计");
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "用例", "{}", f.view().error);
+    assert!(f.messages().contains("测试写用例时提出要改架构：要引入 Redis"), "架构师知道测试为什么提");
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "复核", "{}", f.view().error);
 }

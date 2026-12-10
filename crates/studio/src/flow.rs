@@ -142,6 +142,8 @@ pub struct View {
     pub waiting_on: Vec<String>,
     /// 要先改架构的原因；只在待确认架构时有
     pub arch_reason: String,
+    /// 谁提出要改架构：架构师（写设计时）或测试（写用例时）；只在待确认架构时有
+    pub arch_by: String,
     /// 提出之后，架构会话里已经有改动合进了主分支
     pub arch_updated: bool,
     /// 开发对设计的复核意见
@@ -249,7 +251,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         _ => Vec::new(),
     };
     let waiting_on = unmet(&project.path, &requirement)?;
-    let (arch_reason, arch_updated) = if requirement.status == CONFIRM_ARCH { arch_needed(app, project, id)? } else { (String::new(), false) };
+    let (arch_reason, arch_by, arch_updated) = if requirement.status == CONFIRM_ARCH { arch_needed(app, project, id)? } else { (String::new(), String::new(), false) };
     Ok(View {
         summary: summary(&requirement),
         requirement: doc(&requirement.path)?,
@@ -260,6 +262,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         proposals,
         waiting_on,
         arch_reason,
+        arch_by,
         arch_updated,
         tasks: {
             let events = app.events()?.events;
@@ -297,13 +300,15 @@ fn markdown_in(root: &Path, dir: &str) -> Vec<PathBuf> {
     paths
 }
 
-/// 最近一次“需要改架构”的原因，以及这之后架构会话有没有合并过改动。
-fn arch_needed(app: &AppData, project: &Project, id: &str) -> Result<(String, bool)> {
+/// 最近一次“需要改架构”的原因、谁提的，以及这之后架构会话有没有合并过改动。
+fn arch_needed(app: &AppData, project: &Project, id: &str) -> Result<(String, String, bool)> {
     let events = app.events()?.events;
     let mine = |e: &&crewforge_store::app::Event| e.project_id.as_deref() == Some(project.id.as_str());
-    let Some(asked) = events.iter().filter(mine).rev().find(|e| e.kind == "arch_needed" && e.data["requirement"] == id) else { return Ok((String::new(), false)) };
+    let Some(asked) = events.iter().filter(mine).rev().find(|e| e.kind == "arch_needed" && e.data["requirement"] == id) else { return Ok((String::new(), String::new(), false)) };
     let updated = events.iter().filter(mine).any(|e| e.kind == "arch_merged" && e.at > asked.at);
-    Ok((asked.data["reason"].as_str().unwrap_or_default().to_string(), updated))
+    // 旧记录没有 by，都是写设计时架构师提的
+    let by = asked.data["by"].as_str().unwrap_or(Role::Architect.name()).to_string();
+    Ok((asked.data["reason"].as_str().unwrap_or_default().to_string(), by, updated))
 }
 
 fn proposed(app: &AppData, project: &Project, id: &str, kind: &str) -> Result<Vec<Proposal>> {
@@ -612,6 +617,10 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             if !scaffold {
                 if arch_declined {
                     instruction.push_str("\n\n提出人已经决定不改架构，按现有的总体设计写，不要再提需要改架构。");
+                    let (reason, by, _) = arch_needed(app, project, id)?;
+                    if by == Role::Tester.name() {
+                        instruction.push_str(&format!("测试写用例时提出要改架构：{reason}\n请按现有的总体设计修改设计 {design}，让它不需要改架构，并写清楚这一点改成怎么做。"));
+                    }
                 } else {
                     instruction.push_str(&format!("\n\n另外，如果这个需求需要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），也是什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改，不能在这里改。"));
                 }
@@ -638,7 +647,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             ensure_committed(&out, Role::Architect)?;
             if !scaffold && out.result.text.trim_start().starts_with(ARCH_PREFIX) {
                 let reason = out.result.text.trim_start().trim_start_matches(ARCH_PREFIX).trim().to_string();
-                app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason}))?;
+                app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason, "by": Role::Architect.name()}))?;
                 set_status(&worktree, id, CONFIRM_ARCH).await?;
             } else if !scaffold && !prereq_declined && out.result.text.trim_start().starts_with(PREREQ_PREFIX) {
                 let items = parse_proposals(&out.result.text);
@@ -671,13 +680,21 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 "按需求和它的设计 {design}，做两件事：\n\
                  1. 在 docs/用例/ 下写或修改集成用例（业务规则），每条的“需求”写 {id}。写不出用例的地方说明原因。\n\
                  2. 按这些用例写自动测试，测试名或描述里带用例编号（要人工验证的用例不用写测试）。实现还不存在，现在运行测试应当失败。\
-                 如果因为缺少函数或类型而编译不过，可以加最小的空实现让它能编译（不写任何业务逻辑）。不要实现功能。"
+                 如果因为缺少函数或类型而编译不过，可以加最小的空实现让它能编译（不写任何业务逻辑）。不要实现功能。\n\n\
+                 如果按这个设计写用例和测试，发现要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改。"
             );
             let work = crate::implement::Work::open(app, project, id).await?;
             let mut reason = String::new();
             for _ in 0..CASE_ATTEMPTS {
                 let out = step(app, project, id, Role::Tester, &instruction, "cases", approver, observer).await?;
                 ensure_committed(&out, Role::Tester)?;
+                // 要改架构：和写设计时一样停在待确认架构，改或不改都回到设计
+                if let Some(reason) = out.result.text.trim_start().strip_prefix(ARCH_PREFIX) {
+                    app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason.trim(), "by": Role::Tester.name()}))?;
+                    set_status(&worktree, id, CONFIRM_ARCH).await?;
+                    observer.changed();
+                    return Ok(());
+                }
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
                 let cases = crate::implement::auto_cases(&work, id)?;
                 match crate::implement::check_red(&work, &cases, false).await? {
