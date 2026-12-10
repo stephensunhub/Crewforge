@@ -941,12 +941,14 @@ async fn running_by_hand_can_ask_the_integration_layer_to_show_its_window() {
     let mut f = fixture();
     std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
     std::fs::write(f.project.path.join("docs/用例/退款.md"), "# 退款\n\n## C-退款-002 页面上退款\n类型：集成　验证：自动　需求：001\n\n点退款按钮后看到已退款。\n").unwrap();
+    assert!(!cases::view(&f.app, &f.project).unwrap().headed_supported, "模板的 AGENTS.md 里提到这个约定不算支持");
     // 只有带着“显示界面”的环境变量时才通过（代替“浏览器开窗口”）
     let e2e = f.project.path.join("scripts/e2e");
     std::fs::create_dir_all(e2e.parent().unwrap()).unwrap();
     std::fs::write(&e2e, format!("#!/bin/sh\nif [ \"${HEADED_ENV}\" = 1 ]; then echo '  ✓  1 › C-退款-002 点退款'; else echo '  ✘  1 › C-退款-002 点退款'; exit 1; fi\n")).unwrap();
     std::fs::set_permissions(&e2e, std::fs::Permissions::from_mode(0o755)).unwrap();
     let result = |f: &Fixture| cases::view(&f.app, &f.project).unwrap().groups[0].items[0].integration.result.clone();
+    assert!(cases::view(&f.app, &f.project).unwrap().headed_supported, "脚本里读这个变量：支持");
     cases::run(&mut f.app, &f.project, &cases::Scope::All, Layer::Integration, false, &Roles::default()).await.unwrap();
     assert_eq!(result(&f), "失败", "不显示界面时不带这个变量");
     cases::run(&mut f.app, &f.project, &cases::Scope::All, Layer::Integration, true, &Roles::default()).await.unwrap();

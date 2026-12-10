@@ -360,6 +360,12 @@ async fn shell_full(dir: &Path, command: &str) -> Result<(bool, String)> {
 /// 只在人手动运行时传；流程里自动跑的一律不传。
 pub const HEADED_ENV: &str = "CREWFORGE_HEADED";
 
+/// 项目支不支持 `HEADED_ENV`：仓库里的脚本或配置有没有读这个变量（文档里提到不算，项目模板的 AGENTS.md 就写着这个约定）。
+/// 不支持时勾了“显示界面”也照常在后台跑，界面要说出来。
+pub fn headed_supported(dir: &Path) -> bool {
+    std::process::Command::new("git").args(["grep", "-q", HEADED_ENV, "--", ".", ":(exclude)*.md"]).current_dir(dir).status().is_ok_and(|s| s.success())
+}
+
 async fn shell_with(dir: &Path, command: &str, headed: bool) -> Result<(bool, String)> {
     let mut cmd = tokio::process::Command::new("sh");
     cmd.arg("-c").arg(command).current_dir(dir).env("PYTHONDONTWRITEBYTECODE", "1");

@@ -169,6 +169,8 @@ pub struct View {
     pub case_run_at: i64,
     /// 每一层最近一次没跑成或没跑起来的原因（“单元：…”“集成：…”）
     pub case_run_errors: Vec<String>,
+    /// 需求分支上的集成测试支不支持“显示界面”（见 `implement::HEADED_ENV`）
+    pub headed_supported: bool,
     pub tasks: Vec<TaskItem>,
     /// 建议拆成的需求（待确认拆分）或建议补的前置需求（待确认前置）；其他状态是空
     pub proposals: Vec<Proposal>,
@@ -333,6 +335,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         case_items,
         case_run_at,
         case_run_errors,
+        headed_supported: crate::implement::headed_supported(&dir),
         proposals,
         waiting_on,
         arch_reason,

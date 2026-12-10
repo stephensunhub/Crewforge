@@ -36,6 +36,8 @@ pub struct View {
     pub run_errors: Vec<String>,
     /// 每一层最近一次运行的概况，给按钮旁边显示；没跑过的层没有
     pub last_runs: Vec<LastRun>,
+    /// 项目的集成测试支不支持“显示界面”（见 `implement::HEADED_ENV`）
+    pub headed_supported: bool,
 }
 
 /// 一层最近一次运行的概况。
@@ -110,7 +112,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     // 用例格式写坏时别让整页打不开，原因显示在页面上
     let cases = match repo.cases() {
         Ok(all) => all,
-        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), run_at, error: format!("{e:#}"), run_errors, last_runs: last_runs(&runs, &[]) }),
+        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), run_at, error: format!("{e:#}"), run_errors, last_runs: last_runs(&runs, &[]), headed_supported: implement::headed_supported(&project.path) }),
     };
     let declared: Vec<(String, Layer)> = cases.iter().map(|c| (c.id.clone(), Layer::of(c.kind))).collect();
     let last_runs = last_runs(&runs, &declared);
@@ -147,7 +149,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
             .collect();
         groups.push(Group { name, path, items });
     }
-    Ok(View { groups, requirements, run_at, error: String::new(), run_errors, last_runs })
+    Ok(View { groups, requirements, run_at, error: String::new(), run_errors, last_runs, headed_supported: implement::headed_supported(&project.path) })
 }
 
 /// 这条用例在这一层最近一次的结果（跑一条、跑一个需求的那次只含部分用例，所以按用例找）。

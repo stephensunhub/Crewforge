@@ -23,7 +23,7 @@ export interface ProjectCase { id: string; title: string; kind: string; verify: 
 export interface CaseGroup { name: string; path: string; items: ProjectCase[] }
 /** 一层最近一次运行的概况：summary 是“通过 30，失败 4”或“没跑起来…”；ok 是跑成了且没有失败 */
 export interface LastRun { layer: "unit" | "integration"; at: number; ok: boolean; summary: string }
-export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_errors: string[]; last_runs: LastRun[] }
+export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_errors: string[]; last_runs: LastRun[]; headed_supported: boolean }
 export interface View {
   summary: Summary;
   requirement: Doc;
@@ -33,6 +33,8 @@ export interface View {
   case_run_at: number;
   /** 每一层最近一次没跑成或没跑起来的原因（“单元：…”“集成：…”） */
   case_run_errors: string[];
+  /** 需求分支上的集成测试支不支持“显示界面”（CREWFORGE_HEADED） */
+  headed_supported: boolean;
   tasks: TaskItem[];
   proposals: Proposal[];
   waiting_on: string[];

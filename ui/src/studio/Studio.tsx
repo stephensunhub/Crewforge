@@ -304,6 +304,10 @@ export default function Studio() {
   };
   /** 带着话跳到架构会话：输入框里预填好，由你确认后发送 */
   const [archPrefill, setArchPrefill] = useState({ key: 0, text: "" });
+  /** 带着话去对话模式：输入框里预填好，由你确认后发送 */
+  const [vibePrefill, setVibePrefill] = useState({ key: 0, text: "" });
+  const goVibe = (text: string) => { setVibePrefill((old) => ({ key: old.key + 1, text })); if (tab === "总体设计") setTab("需求"); openChat(); };
+  const askHeaded = () => goVibe(HEADED_REQUEST);
   const goArch = (text: string) => { setArchPrefill((old) => ({ key: old.key + 1, text })); setTab("总体设计"); setPage(""); setRightOpen(true); };
   const acceptArch = () => act(() => api.archAccept(project!.id));
   /** 右边的对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
@@ -447,7 +451,7 @@ export default function Studio() {
                       <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
-                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={(layer) => act(() => api.runCases(project.id, detail.view.summary.id, layer, headed))} headed={headed} onHeaded={setHeaded} />
+                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={(layer) => act(() => api.runCases(project.id, detail.view.summary.id, layer, headed))} headed={headed} onHeaded={setHeaded} onAskHeaded={askHeaded} />
                     )}
                   </div>
                 ))}
@@ -462,7 +466,7 @@ export default function Studio() {
                     </button>
                   );
                 })}
-                <HeadedToggle headed={headed} onChange={setHeaded} />
+                <HeadedToggle headed={headed} onChange={setHeaded} supported={cases.headed_supported} onAsk={askHeaded} />
                 <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
                 {(() => {
                   const entry = (key: string, label: string, items: typeof cases.groups[number]["items"], title: string) => {
@@ -602,6 +606,7 @@ export default function Studio() {
               <VibeChat
                 key={`${project.id}/${chat.view.id}`}
                 detail={chat}
+                prefill={vibePrefill}
                 entries={entries}
                 live={lives[`${project.id}/${CHAT}`] ?? QUIET}
                 onStop={() => act(() => api.stop(project.id, chat.view.id))}
@@ -684,16 +689,28 @@ function TaskState({ task }: { task: Detail["view"]["tasks"][number] }) {
 }
 
 /** 当前需求下面的三样：一个设计、若干任务、若干用例。 */
-/** “集成测试运行时显示界面”的开关：项目按约定读 CREWFORGE_HEADED=1，浏览器项目会开窗口。 */
-function HeadedToggle({ headed, onChange }: { headed: boolean; onChange: (v: boolean) => void }) {
-  return (
-    <label className="nav-item" title="手动跑集成测试时用看得见的方式运行（浏览器开窗口；桌面应用、模拟器本来就有界面）。要项目的集成测试配置支持 CREWFORGE_HEADED=1，接 e2e 门禁时会加上。流程里自动跑的测试不受影响，始终不显示">
+/** 让开发给项目加上“显示界面”的支持：在对话模式里预填的话 */
+const HEADED_REQUEST = "让集成测试支持手动运行时显示界面：scripts/e2e 和测试配置读环境变量 CREWFORGE_HEADED，等于 1 时用看得见的方式运行（浏览器开窗口，比如 Playwright 的 headless 设为 false），没设时照常不显示。只改测试的运行配置，不改业务代码和测试内容。";
+
+/**
+ * “集成测试运行时显示界面”的开关：项目按约定读 CREWFORGE_HEADED=1，浏览器项目会开窗口。
+ * 项目还不支持时勾了也照常在后台跑：说出来，并给一个让开发加上的入口（对话模式，预填好要求）。
+ */
+function HeadedToggle({ headed, onChange, supported, onAsk }: { headed: boolean; onChange: (v: boolean) => void; supported: boolean; onAsk: () => void }) {
+  return <>
+    <label className="nav-item" title="手动跑集成测试时用看得见的方式运行（浏览器开窗口；桌面应用、模拟器本来就有界面）。要项目的集成测试配置支持 CREWFORGE_HEADED=1。流程里自动跑的测试不受影响，始终不显示">
       <input type="checkbox" checked={headed} onChange={(e) => onChange(e.target.checked)} /> <span className="scope-name">集成测试显示界面</span>
     </label>
-  );
+    {headed && !supported && (
+      <div className="hint nav-empty" style={{ whiteSpace: "normal" }}>
+        这个项目的集成测试还不支持显示界面（脚本和配置里没有读 CREWFORGE_HEADED 的地方），勾了也照常在后台跑。
+        <button className="link" onClick={onAsk}>让开发加上</button>
+      </div>
+    )}
+  </>;
 }
 
-function RequirementTree({ view, picked, onPick, running, onRunCases, headed, onHeaded }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: (layer: "unit" | "integration") => void; headed: boolean; onHeaded: (v: boolean) => void }) {
+function RequirementTree({ view, picked, onPick, running, onRunCases, headed, onHeaded, onAskHeaded }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: (layer: "unit" | "integration") => void; headed: boolean; onHeaded: (v: boolean) => void; onAskHeaded: () => void }) {
   const leaf = (part: string, label: string, state: ReactNode, tone = "") => (
     <button key={part} className={`nav-item ${picked === part ? "on" : ""}`} onClick={() => onPick(part)} title={label}>
       <span className="scope-name">{label}</span><span className={`nav-state ${tone}`}>{state}</span>
@@ -714,7 +731,7 @@ function RequirementTree({ view, picked, onPick, running, onRunCases, headed, on
             </button>
           ))
         )}
-        {view.case_items.some((c) => c.verify === "自动") && <HeadedToggle headed={headed} onChange={onHeaded} />}
+        {view.case_items.some((c) => c.verify === "自动") && <HeadedToggle headed={headed} onChange={onHeaded} supported={view.headed_supported} onAsk={onAskHeaded} />}
         {view.case_items.map((c) => {
           const s = caseState(c);
           return leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={s.icon} label={s.label} />, s.tone);
