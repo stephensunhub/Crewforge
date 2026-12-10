@@ -451,7 +451,7 @@ async fn a_requirement_that_needs_an_architecture_change_waits_and_resumes_after
     assert_eq!(view.arch_by, "架构师");
     assert!(!view.arch_updated && view.designs.is_empty(), "什么都没写");
     assert_eq!(*seen.0.lock().unwrap(), ["架构师"], "没有往下走");
-    assert!(view.arch_assessment.is_none(), "架构师自己提的，他的回复就是评估，不再调一次");
+    assert!(view.assessment.is_none(), "架构师自己提的，他的回复就是评估，不再调一次");
 
     // 在架构会话里改完并合进主分支（这里用一条提交和一个事件代替）
     std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
@@ -726,7 +726,7 @@ async fn the_tester_can_ask_for_an_architecture_change_and_declining_sends_the_r
     assert_eq!((view.arch_by.as_str(), view.arch_reason.as_str()), ("测试", "要引入 Redis 做会话缓存，总体设计的技术栈里没有"));
     assert!(view.cases.is_empty(), "什么都没写");
     assert!(f.messages().contains("需要改架构："), "写用例的提示里有这个出口");
-    let assessment = view.arch_assessment.expect("测试提的要评估");
+    let assessment = view.assessment.expect("测试提的要评估");
     assert_eq!((assessment.verdict.as_str(), assessment.error.as_str()), ("改设计", ""));
     assert!(f.messages().contains("评估这个提案") && f.messages().contains("要引入 Redis"), "架构师拿到了测试的原因");
 

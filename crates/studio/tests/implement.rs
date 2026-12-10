@@ -209,12 +209,37 @@ async fn developer_disputing_the_test_stops_for_a_human_decision() {
     let error = f.run().await.unwrap_err().to_string();
     assert!(error.contains("开发认为测试有误") && error.contains("应当是 2"), "{error}");
     assert!(!f.main_has("src/a.py"));
+    // 人决定之前架构师先评估一次（只看不改），任务仍阻塞
+    assert_eq!(f.runs("architect"), 1, "提出后架构师评估");
+    assert!(f.view().assessment.is_some());
+    f.fake(WRITE_TEST, IMPLEMENT, "结论：改测试。理由：用例要求是 1，测试写成了 2");
+    assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    let assessment = f.view().assessment.unwrap();
+    assert_eq!((assessment.verdict.as_str(), assessment.error.as_str()), ("改测试", ""));
+    assert_eq!(f.view().tasks[0].state, "阻塞", "评估不改状态，等人选");
 
+    // 人选了交给测试（界面把评估作为意见带上）
     f.fake(WRITE_TEST, "true", "完成");
     implement::unblock(&mut f.app, &f.project, "001", Role::Tester, "核对期望值", &Deny, &Quiet).await.unwrap();
     f.merge().await.unwrap();
     assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
     assert_eq!(f.runs("tester"), 2);
+}
+
+#[tokio::test]
+async fn a_disputed_test_whose_assessment_says_change_the_design_can_reopen_the_design() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "测试有误：用例 C-退款-001 和设计说的时限对不上");
+    assert!(f.run().await.is_err());
+    f.fake(WRITE_TEST, IMPLEMENT, "结论：改设计。方案：设计里的时限改成和用例一致");
+    assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().assessment.unwrap().verdict, "改设计");
+    flow::reopen_design(&mut f.app, &f.project, "001").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "设计", "{}", view.error);
+    assert!(view.tasks.is_empty(), "任务清单作废");
+    let reopened = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "design_reopened").unwrap();
+    assert!(reopened.data["reason"].as_str().unwrap().contains("时限改成和用例一致"), "退回原因是评估全文");
 }
 
 #[tokio::test]
@@ -252,13 +277,13 @@ async fn the_architect_assesses_an_architecture_change_and_choosing_another_appr
     assert!(f.run().await.unwrap_err().to_string().contains("阻塞"), "仍然停在阻塞");
     // 提出后自动评估一次；这里假 CLI 的回复第一行不是“结论：”，认不出建议，但全文照样记下
     assert_eq!(f.runs("architect"), 1, "提出后架构师评估");
-    let assessment = f.view().arch_assessment.expect("有评估");
+    let assessment = f.view().assessment.expect("有评估");
     assert_eq!((assessment.verdict.as_str(), assessment.error.as_str()), ("", ""));
 
     // 重做评估：这次建议换做法
     f.fake(WRITE_TEST, IMPLEMENT, "结论：换做法。方案：用现有的进程内缓存代替 Redis");
     assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
-    let assessment = f.view().arch_assessment.expect("有评估");
+    let assessment = f.view().assessment.expect("有评估");
     assert_eq!(assessment.verdict, "换做法", "{:?}", assessment);
     assert!(assessment.text.contains("进程内缓存"));
     assert_eq!(f.view().tasks[0].state, "阻塞", "评估不改状态，等人选");
@@ -288,14 +313,14 @@ async fn a_failed_assessment_is_shown_and_can_be_retried() {
     // 架构师的会话没给出结果（这里让假 CLI 输出坏掉的 JSON）：记下原因，任务仍阻塞等人
     f.fake(WRITE_TEST, IMPLEMENT, "结论：换做法\\n坏掉");
     assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
-    let assessment = f.view().arch_assessment.expect("有记录");
+    let assessment = f.view().assessment.expect("有记录");
     assert!(!assessment.error.is_empty() && assessment.verdict.is_empty(), "{assessment:?}");
     assert_eq!(f.view().tasks[0].state, "阻塞");
     assert!(implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.is_err(), "评估没做成不能换做法");
     // 重做成功后错误消失
     f.fake(WRITE_TEST, IMPLEMENT, "结论：换做法。方案：用进程内缓存");
     assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
-    let assessment = f.view().arch_assessment.unwrap();
+    let assessment = f.view().assessment.unwrap();
     assert_eq!((assessment.verdict.as_str(), assessment.error.as_str()), ("换做法", ""));
 }
 
@@ -308,7 +333,7 @@ async fn choosing_another_approach_without_an_assessment_asks_to_assess_first() 
     let events = f.app.root().join("events.jsonl");
     let kept: String = std::fs::read_to_string(&events).unwrap().lines().filter(|l| !l.contains("\"arch_assessed\"")).map(|l| format!("{l}\n")).collect();
     std::fs::write(&events, kept).unwrap();
-    assert!(f.view().arch_assessment.is_none());
+    assert!(f.view().assessment.is_none());
     let error = implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err().to_string();
     assert!(error.contains("先重做评估"), "{error}");
     assert_eq!(f.view().tasks[0].state, "阻塞");
@@ -494,7 +519,7 @@ async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_a
     // 架构师评估：改设计
     f.fake(WRITE_TEST, IMPLEMENT, "结论：改设计。方案：不用 Redis 就得改用例的时限");
     assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
-    assert_eq!(f.view().arch_assessment.unwrap().verdict, "改设计");
+    assert_eq!(f.view().assessment.unwrap().verdict, "改设计");
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
     let requirement = || std::fs::read_dir(worktree.join("docs/需求")).unwrap().next().unwrap().unwrap().path();
 

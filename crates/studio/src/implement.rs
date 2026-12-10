@@ -671,13 +671,20 @@ async fn implement<A: Approver>(
             let stopped = block(work, &task.id, &format!("{}{why}", flow::ARCH_PREFIX)).await;
             observer.changed();
             // 人决定之前先让架构师评估
-            let proposal = crate::assess::Proposal { id: work.id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: why };
+            let proposal = crate::assess::Proposal { id: work.id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: why, kind: crate::assess::Kind::Arch };
             crate::assess::run(app, work.project, &proposal, approver, observer).await?;
             return stopped.map(|_| ());
         }
         if let Some(why) = out.result.text.trim_start().strip_prefix("测试有误") {
             let why = why.trim_start_matches(['：', ':']).trim();
-            return block(work, &task.id, &format!("开发认为测试有误：{why}")).await.map(|_| ());
+            app.append_event(crate::assess::TEST_DISPUTED, Some(&work.project.id), json!({"requirement": work.id, "reason": why, "task": task.id}))?;
+            // block 总是返回“任务阻塞”的错误（停下的信号），先留着，评估完再交出去
+            let stopped = block(work, &task.id, &format!("{}{why}", crate::assess::TEST_DISPUTE_PREFIX)).await;
+            observer.changed();
+            // 人决定之前先让架构师评估谁对
+            let proposal = crate::assess::Proposal { id: work.id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: why, kind: crate::assess::Kind::TestDispute };
+            crate::assess::run(app, work.project, &proposal, approver, observer).await?;
+            return stopped.map(|_| ());
         }
         note_waivers(app, work, &out).await?;
         // 测试文件自写完后不能有任何变化（含开发自己提交的）
