@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal } from "./types";
+import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -16,6 +16,8 @@ export const api = {
   advance: (projectId: string, requirement: string) => invoke<void>("studio_advance", { projectId, requirement }),
   confirmSplit: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_split", { projectId, requirement, proposals: proposals ?? null }),
   runCases: (projectId: string, requirement: string) => invoke<void>("studio_run_cases", { projectId, requirement }),
+  cases: (projectId: string) => invoke<Cases>("studio_cases", { projectId }),
+  runAllCases: (projectId: string) => invoke<void>("studio_run_all_cases", { projectId }),
   confirmPrereq: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_prereq", { projectId, requirement, proposals: proposals ?? null }),
   declinePrereq: (projectId: string, requirement: string) => invoke<void>("studio_decline_prereq", { projectId, requirement }),
   declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),

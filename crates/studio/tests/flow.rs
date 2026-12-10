@@ -660,6 +660,53 @@ async fn running_the_tests_records_each_case_result_by_its_number() {
 }
 
 #[tokio::test]
+async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests_on_main() {
+    use crewforge_studio::cases;
+    let mut f = fixture();
+    assert!(cases::view(&f.app, &f.project).unwrap().groups.is_empty(), "还没有用例");
+    assert!(cases::run(&mut f.app, &f.project, &Roles::default()).await.is_err(), "没有用例不能运行");
+    assert!(cases::view(&f.app, &f.project).unwrap().run_error.contains("还没有要自动验证的用例"), "没跑成的原因显示在页面上");
+
+    std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
+    std::fs::create_dir_all(f.project.path.join("docs/bug")).unwrap();
+    std::fs::write(f.project.path.join("docs/用例/退款.md"), "# 退款\n\n## C-退款-001 可退款\n类型：单元　验证：自动　需求：001\n\n应当允许。\n\n## C-退款-002 超期不退\n类型：集成　验证：自动　需求：001、002\n\n应当拒绝。\n").unwrap();
+    std::fs::write(f.project.path.join("docs/用例/订单.md"), "# 订单\n\n## C-订单-001 下单\n类型：单元　验证：自动　需求：002\n\n能下单。\n\n## C-订单-002 人工看\n类型：单元　验证：人工　需求：002\n\n界面好看。\n").unwrap();
+    std::fs::write(f.project.path.join("docs/bug/B001-超期仍可退款.md"), "# B001 超期仍可退款\n用例：C-退款-002\n状态：未修复\n").unwrap();
+
+    let view = cases::view(&f.app, &f.project).unwrap();
+    assert_eq!(view.run_at, 0);
+    let names: Vec<_> = view.groups.iter().map(|g| (g.name.as_str(), g.items.len())).collect();
+    assert_eq!(names, vec![("订单", 2), ("退款", 2)], "按业务功能分组，跨需求的用例都在");
+    assert_eq!(view.run_at, 0, "没跑成的那次不算运行过");
+    let refund = &view.groups[1];
+    assert_eq!(refund.path, "docs/用例/退款.md");
+    assert_eq!(refund.items[1].kind, "集成");
+    assert_eq!(refund.items[1].requirements, vec!["001", "002"]);
+    assert_eq!(refund.items[1].bugs.iter().map(|b| (b.id.as_str(), b.status.as_str())).collect::<Vec<_>>(), vec![("B001", "未修复")], "bug 挂在用例下");
+    assert!(refund.items[0].bugs.is_empty());
+    assert!(view.groups.iter().flat_map(|g| &g.items).all(|c| c.result.is_empty()), "没运行过没有结果");
+
+    // 没有 scripts/e2e 时只跑单元命令；测试失败不算出错
+    let gates = r#"{"gates":{"unit":{"status":"已接入","command":"printf 'test C_退款_001_可退款 ... ok\ntest C_订单_001 ... FAILED\n'; exit 1"}}}"#;
+    std::fs::write(f.project.path.join("quality-gates.json"), gates).unwrap();
+    cases::run(&mut f.app, &f.project, &Roles::default()).await.unwrap();
+    let view = cases::view(&f.app, &f.project).unwrap();
+    assert!(view.run_at > 0);
+    assert_eq!(view.run_error, "", "跑成了就不再显示上次的原因");
+    let result = |id: &str| view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().result.clone();
+    assert_eq!(result("C-退款-001"), "通过");
+    assert_eq!(result("C-订单-001"), "失败");
+    assert_eq!(result("C-退款-002"), "没有结果", "输出里没有的不能算通过");
+    assert_eq!(result("C-订单-002"), "", "人工用例不运行");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]).lines().filter(|l| !l.contains("docs/") && !l.contains("quality-gates")).count(), 0, "不改任何文件");
+
+    // 用例格式写坏时整页照样打开，显示原因
+    std::fs::write(f.project.path.join("docs/用例/重复.md"), "# 重复\n\n## C-订单-001 又一个\n类型：单元　验证：自动　需求：002\n\n重复。\n").unwrap();
+    let view = cases::view(&f.app, &f.project).unwrap();
+    assert!(view.groups.is_empty() && view.error.contains("重复"), "{}", view.error);
+}
+
+#[tokio::test]
 async fn the_tester_can_ask_for_an_architecture_change_and_declining_sends_the_reason_to_the_design() {
     let mut f = fixture();
     let seen = Roles::default();

@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::ARCH;
-use crewforge_studio::{arch, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
+use crewforge_studio::{arch, cases, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -24,6 +24,8 @@ use tokio::sync::oneshot;
 const ACTIVITY_KEEP: usize = 60;
 /// 对话在“正在执行”、审批和动态里用的键；一个项目同时只有一个对话。
 const CHAT: &str = "vibe";
+/// 用例页“运行全部测试”占用“正在执行”时用的需求键
+const ALL_CASES: &str = "all-cases";
 
 #[derive(Clone, Serialize)]
 pub struct Approval {
@@ -168,6 +170,7 @@ enum Action {
     ArchAccept,
     ArchCompact,
     RunCases,
+    RunAllCases,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -229,6 +232,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
             Action::RunCases => implement::run_cases(&mut app, &target, &id, &host).await,
+            Action::RunAllCases => cases::run(&mut app, &target, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         if let Err(e) = result {
@@ -511,6 +515,19 @@ pub async fn studio_decline_prereq(handle: AppHandle, studio: State<'_, Studio>,
 #[tauri::command]
 pub async fn studio_run_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
     start(handle, studio.inner().clone(), project_id, requirement, Action::RunCases)
+}
+
+/// 用例页：整个项目的用例，按业务功能分组（读主分支）。
+#[tauri::command]
+pub async fn studio_cases(project_id: String) -> Result<cases::View> {
+    let app = data()?;
+    cases::view(&app, &project(&app, &project_id)?).map_err(text)
+}
+
+/// 在主目录运行全部测试，记下每条用例的结果。占用“正在执行”的键是 ALL_CASES。
+#[tauri::command]
+pub async fn studio_run_all_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::RunAllCases)
 }
 
 #[tauri::command]

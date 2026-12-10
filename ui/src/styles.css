@@ -435,3 +435,11 @@ button.u-cell:hover { background: var(--panel-2); }
 .u-seg .u-n { margin-left: 3px; font-variant-numeric: tabular-nums; }
 .icon + .icon { margin-left: 4px; }
 .u-filter { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+
+/* 用例页 */
+.case-group { margin-bottom: 22px; }
+.case-group h3 { font-size: 14px; margin: 0 0 4px; }
+.case-table { width: 100%; }
+.case-table tr.clickable { cursor: pointer; }
+.case-table tr.clickable:hover td { background: var(--panel-2); }
+.case-table .badge { margin-right: 4px; }

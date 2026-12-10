@@ -10,8 +10,9 @@ use crate::role::{self, Role};
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
 use crewforge_store::app::{AppData, Project};
-use crewforge_store::repo::{CaseKind, Repo, Requirement, Task, TaskState, Verify};
+use crewforge_store::repo::{Case, CaseKind, Repo, Requirement, Task, TaskState, Verify};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// 测试没失败、开发没通过时最多试几次。
@@ -225,10 +226,18 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
     if mine.is_empty() {
         bail!("这个需求还没有要自动验证的用例");
     }
+    let (results, commands) = run_tests(&dir, &mine).await?;
+    app.append_event("case_results", Some(&project.id), json!({"requirement": id, "results": results, "commands": commands}))?;
+    observer.changed();
+    Ok(())
+}
+
+/// 在 `dir` 里跑测试命令，返回每条用例的结果和跑过的命令。`cases` 只放要自动验证的用例。
+pub(crate) async fn run_tests(dir: &Path, cases: &[Case]) -> Result<(BTreeMap<String, &'static str>, Vec<String>)> {
     let mut commands = Vec::new();
-    if let Some(gate) = gate(&dir)? {
+    if let Some(gate) = gate(dir)? {
         if !gate.build.is_empty() {
-            let (ok, output) = shell_full(&dir, &gate.build).await?;
+            let (ok, output) = shell_full(dir, &gate.build).await?;
             if !ok {
                 bail!("编译没通过，没法运行测试。输出末尾：\n{}", tail(&output));
             }
@@ -236,7 +245,7 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
         commands.push(gate.command);
     }
     // 集成用例要靠 scripts/e2e 跑；e2e 门禁还没接入检查时也照样跑它，只为看结果
-    if mine.iter().any(|c| c.kind == CaseKind::Integration) && dir.join("scripts/e2e").is_file() {
+    if cases.iter().any(|c| c.kind == CaseKind::Integration) && dir.join("scripts/e2e").is_file() {
         commands.push("scripts/e2e".into());
     }
     if commands.is_empty() {
@@ -244,14 +253,11 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
     }
     let mut output = String::new();
     for command in &commands {
-        output.push_str(&shell_full(&dir, command).await?.1);
+        output.push_str(&shell_full(dir, command).await?.1);
         output.push('\n');
     }
-    let ids: Vec<String> = mine.into_iter().map(|c| c.id).collect();
-    let results = crate::results::parse(&output, &ids);
-    app.append_event("case_results", Some(&project.id), json!({"requirement": id, "results": results, "commands": commands}))?;
-    observer.changed();
-    Ok(())
+    let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
+    Ok((crate::results::parse(&output, &ids), commands))
 }
 
 fn tail(text: &str) -> String {

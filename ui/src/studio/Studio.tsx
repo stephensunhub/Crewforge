@@ -12,23 +12,27 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
+import { CasesPage, caseState, tally } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
-import type { AgentSession, Approval, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
+import type { AgentSession, Approval, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
 /** 架构会话在后端的键 */
 const ARCH = "arch";
-/** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）；"ovr:小节"（空是总体设计全文）。 */
+/** 用例页“运行全部测试”在后端的键 */
+const ALL_CASES = "all-cases";
+/** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）；"ovr:小节"（空是总体设计全文）；"cas:业务功能"（空是全部用例）。 */
 const DOC = "doc:";
 const FILE = "file:";
 const STD = "std:";
 const OVR = "ovr:";
 const SES = "ses:";
+const CAS = "cas:";
 
-type Tab = "总体设计" | "需求" | "文档" | "目录" | "规范" | "会话";
+type Tab = "总体设计" | "需求" | "用例" | "文档" | "目录" | "规范" | "会话";
 type Mode = "spec" | "vibe";
 type Dialog =
   | { kind: "company" }
@@ -52,6 +56,7 @@ const ICONS = {
   model: "M8 2l5 3v6l-5 3-5-3V5zM3 5l5 3 5-3M8 8v6",
   arch: "M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3",
   session: "M2.5 3h11v7H8.5L5.5 13v-3h-3zM5 6h6M5 8h4",
+  cases: "M2.5 3h11v10h-11zM4.8 6.3l1.2 1.2 2-2.2M9.5 6.5h2.5M4.8 10.3l1.2 1.2 2-2.2M9.5 10.5h2.5",
   rules: "M8 2l5 2v4c0 3-2.2 5-5 6-2.8-1-5-3-5-6V4zM5.8 8l1.6 1.6L10.4 6.6",
   usage: "M3 13V8M8 13V3M13 13v-7",
   settings: "M8 5.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6 5 5M11 11l1.4 1.4M12.4 3.6 11 5M5 11l-1.4 1.4",
@@ -59,7 +64,7 @@ const ICONS = {
 const Icon = ({ name }: { name: keyof typeof ICONS }) => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>
 );
-const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "总体设计", icon: "arch" }, { tab: "需求", icon: "spec" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }, { tab: "会话", icon: "session" }];
+const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "总体设计", icon: "arch" }, { tab: "需求", icon: "spec" }, { tab: "用例", icon: "cases" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }, { tab: "会话", icon: "session" }];
 const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string }[] = [
   { page: "models", icon: "model", label: "模型" },
   { page: "usage", icon: "usage", label: "用量" },
@@ -86,6 +91,7 @@ export default function Studio() {
   const [docs, setDocs] = useState<Docs | null>(null);
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
+  const [cases, setCases] = useState<Cases | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
   const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
   const [content, setContent] = useState<FileContent | null>(null);
@@ -138,6 +144,7 @@ export default function Studio() {
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
       const upgrading = rules ? await api.upgrade(at.projectId) : null;
+      const caseView = at.tab === "用例" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
       const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
       const thread = at.tab === "总体设计" ? ARCH : at.mode === "vibe" ? talk?.view.id ?? "" : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
@@ -147,6 +154,7 @@ export default function Studio() {
       if (rules) setStandards(rules);
       if (upgrading) setUpgrade(upgrading);
       if (agents) setAgentSessions(agents);
+      if (caseView) setCases(caseView);
       setRequirements(list);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setArchDetail(architect); setContent(file);
@@ -201,7 +209,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setCases(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -245,7 +253,8 @@ export default function Studio() {
   const newRequirement = () => { setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
     setPage("");
-    if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(SES))) setShown("req");
+    if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(SES) || shown.startsWith(CAS))) setShown("req");
+    if (next === "用例" && !shown.startsWith(CAS)) setShown(CAS);
     if (next === tab) setLeftOpen((v) => !v);
     else { setTab(next); setLeftOpen(true); }
   };
@@ -267,7 +276,8 @@ export default function Studio() {
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
   const stdPicked = shown.startsWith(STD) ? shown.slice(STD.length) : null;
-  const onRequirement = docPicked === null && !filePicked && stdPicked === null && !shown.startsWith(OVR) && !shown.startsWith(SES);
+  const casPicked = shown.startsWith(CAS) ? shown.slice(CAS.length) : null;
+  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && !shown.startsWith(OVR) && !shown.startsWith(SES);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
   const sesPicked = shown.startsWith(SES) ? shown.slice(SES.length) : null;
@@ -430,7 +440,22 @@ export default function Studio() {
                     )}
                   </div>
                 ))}
-              </> : tab === "文档" ? <>
+              </> : tab === "用例" ? (cases ? <>
+                <button className="nav-item" disabled={running(ALL_CASES)} onClick={() => act(() => api.runAllCases(project.id))} title={cases.run_at ? `在主目录运行全部测试。上次：${new Date(cases.run_at).toLocaleString("zh-CN")}` : "在主目录运行全部测试。还没运行过"}>
+                  <span className="scope-name">运行全部测试</span><span className="nav-state">{running(ALL_CASES) ? <StateIcon name="spinner" label="正在运行" spin /> : <StateIcon name="play" label="运行全部测试" />}</span>
+                </button>
+                <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
+                {cases.groups.map((g) => {
+                  const { passed, failed } = tally(g.items);
+                  return (
+                    <button key={g.name} className={`nav-item ${!page && casPicked === g.name ? "on" : ""}`} onClick={() => show(CAS + g.name)} title={g.path}>
+                      <span className="scope-name">{g.name}</span>
+                      <span className={`nav-state ${failed ? "bad" : passed === g.items.length && passed > 0 ? "done" : ""}`}>{failed ? <><StateIcon name="x" label={`失败 ${failed} 条`} />{failed}</> : `${passed}/${g.items.length}`}</span>
+                    </button>
+                  );
+                })}
+              </> : <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>)
+              : tab === "文档" ? <>
                 <button className={`nav-item ${!page && docPicked === "" ? "on" : ""}`} onClick={() => show(DOC)}><span className="scope-name">整个项目（导图）</span></button>
                 {groups.map((group) => {
                   const files = docs!.files.filter((f) => f.group === group);
@@ -483,6 +508,7 @@ export default function Studio() {
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
+            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={running(ALL_CASES)} onRun={() => act(() => api.runAllCases(project.id))} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
@@ -647,10 +673,8 @@ function RequirementTree({ view, picked, onPick, running, onRunCases }: { view: 
           </button>
         )}
         {view.case_items.map((c) => {
-          const icon = c.result === "通过" ? "check-circle" : c.result === "失败" ? "x" : c.verify === "人工" ? "hand" : "bolt";
-          const tone = c.result === "通过" ? "done" : c.result === "失败" ? "bad" : c.result === "没有结果" ? "attention" : "";
-          const hint = c.result === "没有结果" ? "跑过了，但输出里找不到这条用例的通过或失败（测试没带编号，或测试框架没逐条列出）" : c.result ? `上次运行：${c.result}` : c.verify === "人工" ? "人工验证" : "自动验证，还没运行过";
-          return leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={icon} label={`${c.verify}验证 · ${hint}`} />, tone);
+          const s = caseState(c);
+          return leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={s.icon} label={s.label} />, s.tone);
         })}
       </>)}
     </div>
