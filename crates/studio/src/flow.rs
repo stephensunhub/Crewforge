@@ -1183,8 +1183,13 @@ pub(crate) async fn set_status(worktree: &Path, id: &str, status: &str) -> Resul
     commit_file(worktree, &repo.requirement(id)?.path, &format!("需求 {id}：进入{status}")).await
 }
 
+/// 系统要在这里提交之前，确认没有别人留下的改动。
+/// 项目主目录（`.git` 是目录）里没被 git 跟踪的文件是人自己的（IDE 配置如 .idea/、本地笔记），不算：
+/// 系统只提交自己写的文件，碰不到它们（和 `merge` 的检查一致）。需求和对话的工作区里没跟踪的文件是角色留下的，照样算。
 pub(crate) async fn ensure_clean(worktree: &Path) -> Result<()> {
-    let dirty = git(worktree, &["status", "--porcelain"]).await?;
+    let main = worktree.join(".git").is_dir();
+    let args: &[&str] = if main { &["status", "--porcelain", "--untracked-files=no"] } else { &["status", "--porcelain"] };
+    let dirty = git(worktree, args).await?;
     if !dirty.is_empty() {
         bail!("工作区 {} 有未提交的改动：\n{dirty}", worktree.display());
     }

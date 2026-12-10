@@ -2900,3 +2900,4 @@ QA 的测试经验可以被全栈工程师检索。
 - 验证：实测 `claude -p --chrome --strict-mcp-config --mcp-config '{"mcpServers":{}}' --setting-sources ""` 能拿到全部 `mcp__claude-in-chrome__*` 工具；启动参数带 `--chrome`、不带 Playwright 有测试；全工作区测试、桌面端编译通过。
 - 没验证：真实集成测试里 AI 用 Chrome 的实际表现（会不会只用自己的标签页、测完关掉）、插件第一次访问 localhost 时要不要在 Chrome 里点允许、自动模式下 Chrome 工具会不会被 CLI 自己的检查拦下。
 - 补（同日）：实际用下来三个问题。①对话转需求后报“需求不存在：005”：转完马上给需求建工作区，`git worktree add` 先写 `.git` 再检出文件，界面在中间读到了半个工作区；`flow::current_dir` 改为工作区里有这个需求的文件才算有。②对话已经需升级时还能点“修复”，bug 标成修复中但话没发出去：`vibe::fix_bug` 先检查，需升级时拒绝。③修 bug 的对话转成需求后 bug 一直停在修复中：转需求时把这些 bug 写进需求、在 bug 里记下由哪个需求接着修（`bugs::chat_converted`），需求合并进主分支时改为待验证（`bugs::requirement_finished`，按 `vibe_closed` 里记的需求找，对之前转的也生效）。有测试；①的时间窗没写测试。
+- 补（同日）：确认拆分时报“工作区（项目主目录）有未提交的改动：?? .idea/”。主目录里没被 git 跟踪的文件是人自己的（IDE 配置等），系统只提交自己写的文件，碰不到它们；`flow::ensure_clean` 对主目录改为不看没跟踪的文件（和 `merge` 一致），需求和对话的工作区照样看。有测试。

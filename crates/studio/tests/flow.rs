@@ -376,13 +376,17 @@ async fn two_things_in_one_requirement_are_split_after_confirmation() {
     assert_eq!(view.proposals.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["退款", "开发票"], "名称里不能进文件名的字符去掉");
     assert!(view.designs.is_empty());
 
+    // 人在主目录里有没跟踪的文件（IDE 配置）：不挡拆分，也不被提交
+    std::fs::create_dir_all(f.project.path.join(".idea")).unwrap();
+    std::fs::write(f.project.path.join(".idea/workspace.xml"), "<x/>").unwrap();
     let made = flow::confirm_split(&mut f.app, &f.project, "001", None).await.unwrap();
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "?? .idea/", "没跟踪的文件原样留着");
     assert_eq!(made.iter().map(|s| (s.id.as_str(), s.level.as_str(), s.status.as_str())).collect::<Vec<_>>(), [("002", "L", "设计"), ("003", "L", "设计")]);
     let list = flow::list(f.app.root(), &f.project).unwrap();
     assert_eq!(list[0].status, "已拆分");
     assert!(flow::confirm_split(&mut f.app, &f.project, "001", None).await.is_err(), "不能拆两次");
     assert_eq!(flow::list(f.app.root(), &f.project).unwrap().len(), 3);
-    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "?? .idea/", "只留着人自己的文件");
 }
 
 #[tokio::test]
