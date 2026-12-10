@@ -969,7 +969,12 @@ async fn ai_testing_runs_the_tester_with_browser_tools_and_records_its_verdicts(
         args.display()
     );
     f.fake(ARCHITECT, "true", &tester, SPLIT);
+    // 上次留下的临时文件：这次开始前清掉
+    let scratch = crewforge_studio::session::ai_test_scratch(f.app.root(), &f.project.id);
+    std::fs::create_dir_all(scratch.join("node_modules")).unwrap();
+    std::fs::write(scratch.join("上次的截图.png"), "x").unwrap();
     ai_test::run(&mut f.app, &f.project, &cases::Scope::All, false, &Deny, &Roles::default()).await.unwrap();
+    assert!(scratch.is_dir() && !scratch.join("上次的截图.png").exists() && !scratch.join("node_modules").exists(), "临时目录只留这一次的");
 
     let launched = std::fs::read_to_string(&args).unwrap();
     assert!(launched.contains("@playwright/mcp@0.0.86") && launched.contains("--headless"), "带上浏览器操作工具，没勾显示界面时无头：{launched}");

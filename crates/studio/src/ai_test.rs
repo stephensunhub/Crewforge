@@ -66,8 +66,14 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, 
     if cases.is_empty() {
         bail!("主分支上没有要测的用例");
     }
+    // 临时目录只留这一次的东西（截图、日志、临时脚本），上次留下的清掉，免得越积越大
+    let scratch = session::ai_test_scratch(app.root(), &project.id);
+    if scratch.exists() {
+        std::fs::remove_dir_all(&scratch)?;
+    }
+    std::fs::create_dir_all(&scratch)?;
     let unit_command = crate::implement::unit_command(&worktree)?;
-    let instruction = instruction(&cases, unit_command.as_deref(), &session::ai_test_scratch(app.root(), &project.id));
+    let instruction = instruction(&cases, unit_command.as_deref(), &scratch);
     let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test { headed }, purpose: "ai_test" };
     let out = session::run(app, &request, approver, &|event| observer.event(Role::Tester, event)).await;
     // 测试中对工作区的任何改动都撤掉（AI 测试不改项目）
