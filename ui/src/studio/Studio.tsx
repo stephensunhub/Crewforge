@@ -319,7 +319,7 @@ export default function Studio() {
   const approvals = plain.length > 0 && (
     <div className="approvals">
       {plain.map((a) => (
-        <ApprovalCard key={a.id} approval={a} project={nameOf(a.project_id)} onDecide={(allow, remember) => act(() => api.respondApproval(a.id, allow, undefined, remember))} />
+        <ApprovalCard key={a.id} approval={a} project={nameOf(a.project_id)} onDecide={(allow) => act(() => api.respondApproval(a.id, allow))} />
       ))}
     </div>
   );
@@ -745,7 +745,7 @@ function RequirementTree({ view, picked, onPick, running, onRunCases, headed, on
   );
 }
 
-function ApprovalCard({ approval, project, onDecide }: { approval: Approval; project: string; onDecide: (allow: boolean, remember?: boolean) => void }) {
+function ApprovalCard({ approval, project, onDecide }: { approval: Approval; project: string; onDecide: (allow: boolean) => void }) {
   return (
     <div className="apv">
       <b>{approval.role}请求执行 {approval.tool}</b>
@@ -754,11 +754,6 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
       <div className="btns">
         <button className="btn primary" onClick={() => onDecide(true)} title="允许" aria-label="允许"><StateIcon name="check" /></button>
         <button className="btn danger" onClick={() => onDecide(false)} title="拒绝" aria-label="拒绝"><StateIcon name="x" /></button>
-        {approval.remember && (
-          <button className="btn" onClick={() => onDecide(true, true)} title={`这个项目让 AI 测试时，以“${approval.remember}”开头的命令以后都不再问（只在让 AI 测试时生效）`}>
-            <StateIcon name="check-circle" /> 以后都允许「{approval.remember}」
-          </button>
-        )}
       </div>
     </div>
   );

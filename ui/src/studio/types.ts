@@ -1,8 +1,7 @@
 // crates/store、crates/studio 和 src-tauri/src/studio.rs 里结构的镜像
 export interface Company { id: string; name: string; description: string }
 export interface Project { id: string; company_id: string; name: string; description: string; path: string }
-/** remember：让 AI 测试时可以“以后都允许”的命令前缀；不能记住是空 */
-export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string; remember: string }
+export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string }
 export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "prereq" | "arch" | "stopped" | "chat" | "check" }
 export interface Quota { status: string; five_hour: number | null; seven_day: number | null; at: number }
 export interface Overview { companies: Company[]; projects: Project[]; approvals: Approval[]; running: [string, string][]; attention: Attention[]; quota: Quota | null }

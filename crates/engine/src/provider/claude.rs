@@ -37,11 +37,14 @@ pub struct ClaudeSpec {
     pub extra_domains: Vec<String>,
     /// 这一次要带上的 MCP 服务（`--mcp-config` 的 JSON）；None 时传空配置，屏蔽用户自己的 MCP
     pub mcp_config: Option<String>,
+    /// 权限模式（`--permission-mode`），默认 `default`。让 AI 测试用 `auto`：由 CLI 自带的检查判断操作安不安全，
+    /// 拿不准的照样经 `--permission-prompt-tool` 问宿主
+    pub permission_mode: String,
 }
 
 impl ClaudeSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None }
+        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into() }
     }
 
     pub fn args(&self) -> Vec<String> {
@@ -54,11 +57,12 @@ impl ClaudeSpec {
             "--output-format", "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--permission-mode", "default",
             "--permission-prompt-tool", "stdio",
         ]
         .map(String::from)
         .into();
+        a.push("--permission-mode".into());
+        a.push(self.permission_mode.clone());
         // 只用这里给的 MCP 配置（默认空的）并配合 --strict-mcp-config：屏蔽用户自己的 MCP 服务器
         a.push("--mcp-config".into());
         a.push(self.mcp_config.clone().unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()));
@@ -459,6 +463,9 @@ mod tests {
         let config = b.windows(2).find(|w| w[0] == "--mcp-config").map(|w| w[1].clone()).unwrap();
         assert!(config.contains("@playwright/mcp@0.0.86") && config.contains("--headless") && config.contains("--isolated"), "{config}");
         assert!(b.contains(&"--strict-mcp-config".to_string()), "带了自己的 MCP 也照样屏蔽用户的");
+        assert!(a.windows(2).any(|w| w == ["--permission-mode", "default"]), "默认权限模式");
+        with.permission_mode = "auto".into();
+        assert!(with.args().windows(2).any(|w| w == ["--permission-mode", "auto"]), "让 AI 测试用 auto");
         assert!(!playwright_mcp_config(std::path::Path::new("/tmp/out"), true).contains("--headless"), "显示界面时不加 --headless");
         assert!(a.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         assert!(a.windows(2).any(|w| w == ["--append-system-prompt", "你是 Alice"]));

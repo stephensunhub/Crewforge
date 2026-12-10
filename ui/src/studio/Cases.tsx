@@ -113,14 +113,14 @@ export function CasesPage({ cases, group, running, onRun }: { cases: Cases; grou
             ? <RunButtons running={running} lastRuns={cases.last_runs} onRun={(layer) => onRun(layer, { requirement })} what="这个需求" />
             : <RunButtons running={running} lastRuns={cases.last_runs} onRun={(layer) => onRun(layer)} what="全部" />}
           <button className="btn" disabled={!!running} onClick={() => onRun("ai", requirement ? { requirement } : undefined)}
-            title={`把${requirement ? "这个需求" : "全部"}的用例交给测试角色，由 AI 像用户一样操作产品、跑单元测试来判断（只作参考，要花额度；命令第一次会问你）${cases.ai_last ? `。上次（${when(cases.ai_last.at)}）：${cases.ai_last.summary}` : ""}`}>
+            title={`把${requirement ? "这个需求" : "全部"}的用例交给测试角色，由 AI 像用户一样操作产品、跑单元测试来判断（只作参考，要花额度；自动模式，不用你审批）${cases.ai_last ? `。上次（${when(cases.ai_last.at)}）：${cases.ai_last.summary}` : ""}`}>
             {running?.layer === "ai" ? <><StateIcon name="spinner" label="AI 正在测" spin /> <Elapsed since={running.since} /></> : <StateIcon name="bot" label="让 AI 测" />} {requirement ? "这个需求" : "全部"}：让 AI 测
           </button>
         </div>
       </div>
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
-        {running && running.layer === "ai" && <div className="note">AI 正在测，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟；它第一次执行某条命令时会来问你（“待你处理”），可以选“以后都允许”。</div>}
+        {running && running.layer === "ai" && <div className="note">AI 正在测，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。</div>}
         {running && running.layer !== "ai" && <div className="note">正在跑{LAYER_NAME[running.layer]}测试，已用 <Elapsed since={running.since} />。{running.layer === "integration" ? "集成测试要启动真实的产品（这个项目是浏览器），通常要一两分钟。" : ""}跑完这里会显示结果。</div>}
         {!running && cases.ai_last && (
           <div className={`note ${cases.ai_last.ok ? "" : "warn"}`}>AI 测试（{when(cases.ai_last.at)}，只作参考）：{cases.ai_last.summary}{cases.ai_last.cost_usd != null ? `，约 $${cases.ai_last.cost_usd.toFixed(2)}` : ""}</div>

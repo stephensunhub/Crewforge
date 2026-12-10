@@ -383,12 +383,13 @@ async fn execute<A: Approver>(
         }
         spec.model = model;
         let policy = if let Mode::Test { headed } = mode {
-            // 让 AI 测试：不开沙箱（要起开发服务、开浏览器），按 Claude Code 的方式问人；带上浏览器操作工具
+            // 让 AI 测试：自动模式，不开沙箱（要起开发服务、开浏览器）、不问人；带上浏览器操作工具
             let scratch = ai_test_scratch(app.root(), project_id);
             std::fs::create_dir_all(&scratch)?;
             spec.mcp_config = Some(crewforge_engine::provider::claude::playwright_mcp_config(&scratch, headed));
-            let remembered = settings.ai_test_allowed.get(project_id).cloned().unwrap_or_default();
-            Policy::testing(worktree, scratch, remembered)
+            // auto 模式：由 Claude Code 自带的检查判断操作安不安全，大多数命令不再问人（docs/决策记录/让AI测试改用auto模式.md）
+            spec.permission_mode = "auto".into();
+            Policy::testing(worktree, scratch)
         } else if read_only {
             // 不开沙箱，让每个写操作和命令都经过只读策略
             Policy::read_only(worktree)

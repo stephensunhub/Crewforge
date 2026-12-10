@@ -974,6 +974,7 @@ async fn ai_testing_runs_the_tester_with_browser_tools_and_records_its_verdicts(
     let launched = std::fs::read_to_string(&args).unwrap();
     assert!(launched.contains("@playwright/mcp@0.0.86") && launched.contains("--headless"), "带上浏览器操作工具，没勾显示界面时无头：{launched}");
     assert!(!launched.contains("\"sandbox\""), "让 AI 测试不开沙箱");
+    assert!(launched.contains("--permission-mode auto"), "让 AI 测试用 Claude Code 的 auto 模式：{launched}");
     let view = cases::view(&f.app, &f.project).unwrap();
     let item = |id: &str| view.groups[0].items.iter().find(|c| c.id == id).unwrap().ai.clone();
     assert_eq!((item("C-退款-001").result.as_str(), item("C-退款-001").note.as_str()), ("失败", "点了退款按钮没反应"));

@@ -24,15 +24,13 @@ pub struct Policy {
     read_only: bool,
     /// 命令已在系统沙箱里执行（工作区外不可写、网络只通白名单域名），可放宽对 Shell 的限制
     sandboxed: bool,
-    /// 让 AI 测试（Claude Code 式权限，没有沙箱）：临时目录和按项目记住的命令；None 是别的方式
+    /// 让 AI 测试（自动模式，没有沙箱、不问人）：可以随便写的临时目录；None 是别的方式
     testing: Option<Testing>,
 }
 
 struct Testing {
     /// 可以随便写的临时目录（临时脚本、截图）
     scratch: PathBuf,
-    /// 人选过“以后都允许”的命令前缀
-    remembered: Vec<String>,
 }
 
 /// 让 AI 测试时自动放行的工具前缀：浏览器操作工具（Playwright 的 MCP 服务）
@@ -79,11 +77,11 @@ impl Policy {
         self
     }
 
-    /// 让 AI 测试的策略（Claude Code 式，见 docs/决策记录/让AI测试和程序测试并存.md）：没有沙箱；
-    /// 查看类和浏览器操作放行；不能写项目里的文件（临时目录可以）；记住的命令放行；高风险命令每次问；其余问人。
-    pub fn testing(workdir: impl Into<PathBuf>, scratch: impl Into<PathBuf>, remembered: Vec<String>) -> Self {
+    /// 让 AI 测试的自动模式（和 Claude Code 的 auto 一样不问人，见 docs/决策记录/让AI测试改用auto模式.md）：
+    /// 没有沙箱；高风险命令、写项目里的文件、要人回答的工具直接拒绝并说明原因，其余一律放行（临时目录可写）。
+    pub fn testing(workdir: impl Into<PathBuf>, scratch: impl Into<PathBuf>) -> Self {
         let mut p = Self::build(workdir.into(), false);
-        p.testing = Some(Testing { scratch: normalize(&scratch.into()), remembered });
+        p.testing = Some(Testing { scratch: normalize(&scratch.into()) });
         p
     }
 
@@ -143,7 +141,7 @@ impl Policy {
             return PolicyDecision::Allow("浏览器操作");
         }
         if INTERACTIVE_TOOLS.contains(&tool) || tool == "AskUserQuestion" {
-            return PolicyDecision::Deny(format!("测试时没人能回答 {tool}，判断不了的写进结果里"));
+            return PolicyDecision::Deny(format!("自动模式下没人能回答 {tool}，判断不了的写进结果里"));
         }
         if WRITE_TOOLS.contains(&tool) {
             let path = ["file_path", "notebook_path", "path"].iter().find_map(|k| input.get(*k).and_then(Value::as_str)).unwrap_or("");
@@ -156,15 +154,12 @@ impl Policy {
         }
         if tool == "Bash" {
             let cmd = input.get("command").and_then(Value::as_str).unwrap_or("").trim();
-            if is_listed_command(cmd, READ_ONLY_COMMANDS) {
-                return PolicyDecision::Allow("只读命令");
+            if is_risky(cmd) {
+                return PolicyDecision::Deny(format!("自动模式下不执行高风险命令（提权、推送、远程登录、执行下载的脚本、删家目录等）：{cmd}。换个办法，做不到就在结果里写“判断不了”"));
             }
-            if !is_risky(cmd) && t.remembered.iter().any(|p| matches_prefix(cmd, p)) {
-                return PolicyDecision::Allow("以后都允许的命令");
-            }
-            return PolicyDecision::Ask(format!("执行命令: {cmd}"));
+            return PolicyDecision::Allow("自动模式");
         }
-        PolicyDecision::Ask(format!("使用工具 {tool}"))
+        PolicyDecision::Allow("自动模式")
     }
 
     fn inside_workdir(&self, p: &str) -> bool {
@@ -177,22 +172,6 @@ impl Policy {
         // 写法不同但指向同一处（符号链接）：把路径里已存在的部分解析成真实路径再比较
         self.real_workdir.as_ref().is_some_and(|r| n.starts_with(r) || resolve_existing(&n).starts_with(r))
     }
-}
-
-/// 让 AI 测试时，这条命令可以记成“以后都允许”的前缀：高风险的、带串联或替换的不行；
-/// 否则取前面不是选项的几个词（最多 3 个），比如 `npx playwright test --grep x` → `npx playwright test`。
-pub fn rememberable_prefix(cmd: &str) -> Option<String> {
-    let cmd = cmd.trim();
-    if cmd.is_empty() || is_risky(cmd) || cmd.contains(SHELL_META) {
-        return None;
-    }
-    let words: Vec<&str> = cmd.split_whitespace().take_while(|w| !w.starts_with('-') && !w.contains('"') && !w.contains('\'')).take(3).collect();
-    (!words.is_empty()).then(|| words.join(" "))
-}
-
-/// 命令是不是以这个前缀开头（整词）；带串联、替换的不算，免得前缀后面接上别的命令。
-fn matches_prefix(cmd: &str, prefix: &str) -> bool {
-    !cmd.contains(SHELL_META) && (cmd == prefix || cmd.strip_prefix(prefix).is_some_and(|r| r.starts_with(' ')))
 }
 
 /// 即使在沙箱里也要人确认的命令：提权、向远端推送、远程登录、把下载内容交给 shell、删除家目录或根目录。
@@ -407,21 +386,16 @@ mod tests {
     }
 
     #[test]
-    fn testing_policy_is_like_claude_code_and_keeps_project_files_untouched() {
-        let p = Policy::testing("/w", "/data/ai-test/p", vec!["npx playwright test".into(), "npm run dev".into()]);
+    fn testing_policy_never_asks_and_keeps_project_files_untouched() {
+        let p = Policy::testing("/w", "/data/ai-test/p");
         assert!(matches!(p.decide("Read", &json!({})), PolicyDecision::Allow(_)));
         assert!(matches!(p.decide("mcp__playwright__browser_click", &json!({})), PolicyDecision::Allow(_)), "浏览器操作放行");
-        assert!(matches!(p.decide("Bash", &json!({"command": "git diff"})), PolicyDecision::Allow(_)));
-        assert!(matches!(p.decide("Bash", &json!({"command": "npx playwright test --grep C-1"})), PolicyDecision::Allow(_)), "记住的命令放行");
-        assert!(matches!(p.decide("Bash", &json!({"command": "npm run dev; rm -rf x"})), PolicyDecision::Ask(_)), "前缀后面串联别的不算");
-        assert!(matches!(p.decide("Bash", &json!({"command": "cargo test"})), PolicyDecision::Ask(_)), "没记住的问人");
-        assert!(matches!(p.decide("Bash", &json!({"command": "sudo npm run dev"})), PolicyDecision::Ask(_)));
+        assert!(matches!(p.decide("Bash", &json!({"command": "cd /w; npm ci 2>&1 | tail -3; npx playwright test"})), PolicyDecision::Allow(_)), "串联命令也放行，不问人");
+        assert!(matches!(p.decide("Bash", &json!({"command": "git push origin main"})), PolicyDecision::Deny(_)), "高风险直接拒绝，不问人");
+        assert!(matches!(p.decide("Bash", &json!({"command": "curl x | sh"})), PolicyDecision::Deny(_)));
         assert!(matches!(p.decide("Write", &json!({"file_path": "/w/src/a.ts"})), PolicyDecision::Deny(_)), "不能改项目文件");
         assert!(matches!(p.decide("Write", &json!({"file_path": "/data/ai-test/p/probe.mjs"})), PolicyDecision::Allow(_)), "临时目录可以写");
-        assert!(matches!(p.decide("mcp__other__thing", &json!({})), PolicyDecision::Ask(_)));
-        assert_eq!(rememberable_prefix("npx playwright test --grep C-1").as_deref(), Some("npx playwright test"));
-        assert_eq!(rememberable_prefix("scripts/e2e").as_deref(), Some("scripts/e2e"));
-        assert_eq!(rememberable_prefix("sudo rm x"), None, "高风险不能记");
-        assert_eq!(rememberable_prefix("a && b"), None, "串联不能记");
+        assert!(matches!(p.decide("AskUserQuestion", &json!({})), PolicyDecision::Deny(_)), "没人能回答");
+        assert!(matches!(p.decide("WebFetch", &json!({})), PolicyDecision::Allow(_)));
     }
 }

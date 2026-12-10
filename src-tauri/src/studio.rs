@@ -36,8 +36,6 @@ pub struct Approval {
     tool: String,
     input: serde_json::Value,
     reason: String,
-    /// 让 AI 测试时可以“以后都允许”的命令前缀；不能记住（不是让 AI 测试、高风险、带串联）是空
-    remember: String,
 }
 
 /// 人对一条审批的回应：允许、拒绝，或回答了提问（工具 AskUserQuestion）。
@@ -89,8 +87,6 @@ struct Host {
     handle: AppHandle,
     project_id: String,
     requirement: String,
-    /// 这次是“让 AI 测”：命令审批可以“以后都允许”
-    ai_test: bool,
 }
 
 impl Host {
@@ -152,11 +148,6 @@ impl Approver for Host {
             tool: request.tool_name.clone(),
             input: request.input.clone(),
             reason: reason.to_string(),
-            remember: if self.ai_test && request.tool_name == "Bash" {
-                request.input["command"].as_str().and_then(crewforge_engine::policy::rememberable_prefix).unwrap_or_default()
-            } else {
-                String::new()
-            },
         };
         self.studio.0.lock().unwrap().approvals.insert(approval.id.clone(), (approval, sender));
         self.notify();
@@ -220,7 +211,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             return Err("正在执行中，等它结束".into());
         }
     }
-    let host = Host { studio, handle, project_id, requirement, ai_test: matches!(action, Action::AiTest(..)) };
+    let host = Host { studio, handle, project_id, requirement };
     host.notify();
     let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
     keep_awake::set_enabled(keep_awake);
@@ -597,13 +588,9 @@ pub async fn studio_revise(
 }
 
 #[tauri::command]
-/// `remember`：让 AI 测试时“以后都允许”这条命令（按项目记住前缀，只在让 AI 测试时生效）。
-pub async fn studio_respond_approval(handle: AppHandle, studio: State<'_, Studio>, id: String, allow: bool, answers: Option<serde_json::Value>, remember: Option<bool>) -> Result<()> {
+pub async fn studio_respond_approval(handle: AppHandle, studio: State<'_, Studio>, id: String, allow: bool, answers: Option<serde_json::Value>) -> Result<()> {
     let entry = studio.0.lock().unwrap().approvals.remove(&id);
-    let (approval, sender) = entry.ok_or("这个审批已经处理过或失效了")?;
-    if allow && remember == Some(true) && !approval.remember.is_empty() {
-        settings::allow_for_ai_test(&data_root()?, &approval.project_id, &approval.remember).map_err(text)?;
-    }
+    let (_, sender) = entry.ok_or("这个审批已经处理过或失效了")?;
     let reply = match (allow, answers) {
         (true, Some(answers)) => Reply::Answers(answers),
         (true, None) => Reply::Allow,
