@@ -240,7 +240,14 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .chat-card { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg); }
 .composer { flex: none; margin: 0 12px 12px; padding: 8px; display: grid; gap: 6px; border: 1px solid var(--line-strong); border-radius: var(--radius-lg); background: var(--bg); }
 .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.composer > textarea, .composer > textarea:focus, .composer > textarea:focus-visible { border: 0; outline: none; box-shadow: none; background: transparent; -webkit-appearance: none; appearance: none; padding: 2px 4px; min-height: 56px; }
+.composer > textarea, .composer > textarea:focus, .composer > textarea:focus-visible { border: 0; outline: none; box-shadow: none; background: transparent; -webkit-appearance: none; appearance: none; padding: 2px 4px; min-height: 56px; max-height: 40vh; resize: none; overflow-y: auto; }
+.attachments { display: flex; flex-wrap: wrap; gap: 6px; }
+.attachment { position: relative; height: 56px; min-width: 56px; max-width: 180px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel); overflow: hidden; display: flex; align-items: center; }
+.attachment img { height: 100%; width: auto; max-width: 180px; object-fit: cover; display: block; }
+.attachment-file { display: flex; align-items: center; gap: 6px; padding: 0 22px 0 8px; font-size: 12px; min-width: 0; }
+.attachment-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attachment-x { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 999px; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--fg, inherit); opacity: 0; }
+.attachment:hover .attachment-x, .attachment-x:focus-visible { opacity: 1; }
 .composer.locked { opacity: .55; }
 .composer.locked:focus-within { border-color: var(--line-strong); box-shadow: none; }
 .composer > textarea:disabled { cursor: not-allowed; }

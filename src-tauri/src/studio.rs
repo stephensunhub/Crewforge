@@ -1157,3 +1157,68 @@ mod tests {
         assert!(matches!(decide("AskUserQuestion", &input, None), Decision::Deny(m) if m.contains("跳过")));
     }
 }
+
+/// 对话框粘贴或选进来的文件内容（截图、网页里复制的图片等没有路径的）存到应用数据目录的 attachments/ 下，
+/// 返回绝对路径写进消息，角色用 Read 读（只读工具自动放行）。请求体是文件的原始字节，文件名放在 `x-name` 头里（encodeURIComponent 过）。
+#[tauri::command]
+pub async fn studio_save_attachment(request: tauri::ipc::Request<'_>) -> Result<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("附件内容格式不对".into());
+    };
+    let raw = request.headers().get("x-name").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let name = attachment_name(&percent_decode(raw));
+    let dir = data()?.root().join("attachments").join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建附件目录：{e}"))?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| format!("无法保存附件：{e}"))?;
+    Ok(path.display().to_string())
+}
+
+/// 剪贴板里 Finder 复制的文件：网页里拿不到真实路径，这里从系统剪贴板读文件地址。没有就返回空。
+#[tauri::command]
+pub async fn studio_clipboard_files() -> Result<Vec<String>> {
+    const SCRIPT: &str = r#"ObjC.import("AppKit"); var a = $.NSPasteboard.generalPasteboard.readObjectsForClassesOptions($([$.NSURL]), $({"NSPasteboardURLReadingFileURLsOnlyKey": true})); var r = []; if (a && !a.isNil()) { for (var i = 0; i < a.count; i++) r.push(ObjC.unwrap(a.objectAtIndex(i).path)); } JSON.stringify(r)"#;
+    let out = tokio::process::Command::new("osascript").args(["-l", "JavaScript", "-e", SCRIPT]).output().await.map_err(|e| format!("读不了剪贴板：{e}"))?;
+    if !out.status.success() {
+        return Err(format!("读不了剪贴板：{}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("剪贴板内容格式不对：{e}"))
+}
+
+/// 附件文件名：去掉路径分隔和控制字符，空的用“附件”。
+fn attachment_name(raw: &str) -> String {
+    let n: String = raw.chars().filter(|c| !c.is_control()).map(|c| if c == '/' || c == '\\' || c == ':' { '-' } else { c }).collect();
+    let n = n.trim().trim_start_matches('.').to_string();
+    if n.is_empty() { "附件".into() } else { n }
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn 附件名去掉路径并解码() {
+        assert_eq!(attachment_name(&percent_decode("%E6%88%AA%E5%9B%BE.png")), "截图.png");
+        assert_eq!(attachment_name("../../etc/passwd"), "-..-etc-passwd");
+        assert_eq!(attachment_name(""), "附件");
+        assert_eq!(percent_decode("a%2"), "a%2");
+    }
+}

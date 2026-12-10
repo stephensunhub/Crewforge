@@ -30,6 +30,7 @@ const ICONS: Record<string, ReactNode> = {
   trash: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" />,
   refresh: <path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3" />,
   send: <path d="M2.5 8l11-5-4 10-2.2-4.2z" />,
+  paperclip: <path d="M11.5 7.5 7.3 11.7a2.6 2.6 0 0 1-3.7-3.7l4.6-4.6a1.75 1.75 0 0 1 2.5 2.5L6.2 10.4a.9.9 0 0 1-1.3-1.3L9 5" />,
   undo: <path d="M5.5 4L3 6.5 5.5 9M3 6.5h6a3.5 3.5 0 0 1 0 7H7" />,
   prev: <path d="M10 3.5 5.5 8l4.5 4.5" />,
   next: <path d="M6 3.5 10.5 8 6 12.5" />,

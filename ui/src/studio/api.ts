@@ -42,6 +42,10 @@ export const api = {
   arch: (projectId: string) => invoke<ArchDetail>("studio_arch", { projectId }),
   createScaffold: (projectId: string) => invoke<Summary>("studio_create_scaffold", { projectId }),
   archSend: (projectId: string, message: string) => invoke<void>("studio_arch_send", { projectId, message }),
+  /** 没有路径的文件（截图等）存进应用数据目录，返回绝对路径 */
+  saveAttachment: async (file: File) => invoke<string>("studio_save_attachment", new Uint8Array(await file.arrayBuffer()), { headers: { "x-name": encodeURIComponent(file.name || "附件") } }),
+  /** 剪贴板里 Finder 复制的文件路径；没有就是空的 */
+  clipboardFiles: () => invoke<string[]>("studio_clipboard_files"),
   archAccept: (projectId: string) => invoke<void>("studio_arch_accept", { projectId }),
   archCompact: (projectId: string) => invoke<void>("studio_arch_compact", { projectId }),
   archResume: (projectId: string, requirement: string) => invoke<void>("studio_arch_resume", { projectId, requirement }),

@@ -1,5 +1,8 @@
 // 中间看需求的内容；右边是对话窗口：Spec（围绕一个需求）和 Vibe（小改动）。
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api } from "./api";
 import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
@@ -168,13 +171,111 @@ function Bubble({ from, children }: { from: string; children: ReactNode }) {
   );
 }
 
-/** 输入框：Cmd+Enter 发送。 */
-function Composer({ value, onChange, placeholder, onSubmit, children, disabled = false }: { value: string; onChange: (v: string) => void; placeholder: string; onSubmit: () => void; children: ReactNode; /** 现在不能输入：灰掉，不抢焦点 */ disabled?: boolean }) {
+/** 输入框里的附件：路径给角色读，preview 是粘贴的图片在界面上的缩略图（只在这次打开时有）。 */
+type Attachment = { path: string; name: string; preview?: string };
+
+/** 输入框的草稿：文字和附件。full 是发出去的整段话：附件的路径写在文字后面，角色用 Read 读（只读工具自动放行）。 */
+function useDraft(initial = "") {
+  const [text, setText] = useState(initial);
+  const [files, setFiles] = useState<Attachment[]>([]);
+  const full = files.length === 0 ? text : `${text.trimEnd()}\n\n附件（用 Read 查看）：\n${files.map((f) => `- ${f.path}`).join("\n")}`;
+  return { text, setText, files, setFiles, full, empty: !text.trim() && files.length === 0, clear: () => { setText(""); setFiles([]); } };
+}
+type Draft = ReturnType<typeof useDraft>;
+
+const IMAGE = /\.(png|jpe?g|gif|webp|heic|bmp|tiff?)$/i;
+const baseName = (p: string) => p.split("/").pop() || p;
+
+/** 输入框：Enter 发送，Option+Enter（或 Shift+Enter）换行；输入法选字时按的 Enter 不算。内容多了自动加高，到上限后滚动。
+ *  文件可以粘贴、拖进来或点回形针选，显示成文字上方的卡片（图片带缩略图），发送时把路径附在后面。
+ *  有路径的（Finder 复制或拖进来的）直接用；截图等只有内容的先存进应用数据目录。 */
+function Composer({ draft, placeholder, onSubmit, children, disabled = false }: { draft: Draft; placeholder: string; onSubmit: () => void; children: ReactNode; /** 现在不能输入：灰掉，不抢焦点 */ disabled?: boolean }) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const [saving, setSaving] = useState(0);
+  const [error, setError] = useState("");
+  const latest = useRef({ draft, disabled });
+  latest.current = { draft, disabled };
+
+  // 跟着内容加高：先收回再按内容撑开，上限由 CSS 的 max-height 管
+  useLayoutEffect(() => {
+    const ta = area.current;
+    if (!ta) return;
+    ta.style.height = "auto";
+    ta.style.height = `${ta.scrollHeight + 2}px`;
+  }, [draft.text]);
+
+  const add = (items: Attachment[]) => {
+    if (items.length === 0 || latest.current.disabled) return;
+    latest.current.draft.setFiles((old) => [...old, ...items.filter((i) => !old.some((o) => o.path === i.path))]);
+    area.current?.focus();
+  };
+  const addPaths = (paths: string[]) => add(paths.map((path) => ({ path, name: baseName(path) })));
+  const save = async (files: File[]) => {
+    setSaving((n) => n + 1);
+    setError("");
+    try {
+      add(await Promise.all(files.map(async (f) => ({ path: await api.saveAttachment(f), name: f.name || "附件", preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : undefined }))));
+    } catch (e) { setError(`附件没存上：${e}`); }
+    finally { setSaving((n) => n - 1); }
+  };
+  const remove = (path: string) => draft.setFiles((old) => old.filter((f) => { if (f.path === path && f.preview) URL.revokeObjectURL(f.preview); return f.path !== path; }));
+
+  // 从 Finder 拖进窗口：系统接管了拖放（网页收不到 drop），从窗口事件拿真实路径。落在输入框所在的对话栏里才算
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    getCurrentWebview().onDragDropEvent((ev) => {
+      if (ev.payload.type !== "drop" || !root.current) return;
+      const box = (root.current.parentElement ?? root.current).getBoundingClientRect();
+      const x = ev.payload.position.x / window.devicePixelRatio, y = ev.payload.position.y / window.devicePixelRatio;
+      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) addPaths(ev.payload.paths);
+    }).then((f) => { if (gone) f(); else off = f; });
+    return () => { gone = true; off?.(); };
+  }, []);
+
   return (
-    <div className={`composer ${disabled ? "locked" : ""}`}>
-      <textarea value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
-        onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); onSubmit(); } }} />
-      <div className="composer-row">{children}</div>
+    <div ref={root} className={`composer ${disabled ? "locked" : ""}`}>
+      {draft.files.length > 0 && (
+        <div className="attachments">
+          {draft.files.map((f) => (
+            <div key={f.path} className="attachment" title={f.path}>
+              {f.preview ? <img src={f.preview} alt={f.name} /> : <span className="attachment-file"><StateIcon name={IMAGE.test(f.name) ? "eye" : "doc"} /><span>{f.name}</span></span>}
+              <button className="attachment-x" onClick={() => remove(f.path)} title="去掉这个附件" aria-label={`去掉附件 ${f.name}`}><StateIcon name="x" /></button>
+            </div>
+          ))}
+        </div>
+      )}
+      <textarea ref={area} rows={2} value={draft.text} onChange={(e) => draft.setText(e.target.value)} placeholder={placeholder} aria-label={placeholder} disabled={disabled}
+        title="Enter 发送，Option+Enter 换行；可以粘贴或拖进文件、截图"
+        onKeyDown={(e) => {
+          if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.shiftKey) return; // 文本框自己换行
+          e.preventDefault();
+          if (e.altKey) { document.execCommand("insertText", false, "\n"); return; }
+          if (saving === 0) onSubmit();
+        }}
+        onPaste={(e) => {
+          const data = e.clipboardData;
+          const files = Array.from(data.files);
+          if (files.length === 0 && !data.types.includes("Files")) return; // 普通文字照常粘贴
+          e.preventDefault();
+          const text = data.getData("text/plain");
+          // Finder 复制的文件优先用系统剪贴板里的真实路径；截图、网页图片只有内容，存一份
+          void api.clipboardFiles().catch(() => [] as string[]).then((paths) => {
+            if (paths.length > 0) addPaths(paths);
+            else if (files.length > 0) void save(files);
+            else if (text) document.execCommand("insertText", false, text);
+          });
+        }} />
+      {(saving > 0 || error) && <div className={error ? "note bad" : "hint"}>{error || "正在保存附件…"}</div>}
+      <div className="composer-row">
+        <button className="link" disabled={disabled} title="添加文件（也可以粘贴或拖进来）" aria-label="添加文件"
+          onClick={async () => { const picked = await open({ multiple: true }); addPaths(picked === null ? [] : Array.isArray(picked) ? picked : [picked]); }}>
+          <StateIcon name="paperclip" />
+        </button>
+        {children}
+      </div>
     </div>
   );
 }
@@ -183,7 +284,8 @@ function Composer({ value, onChange, placeholder, onSubmit, children, disabled =
 const nameFrom = (goal: string) => goal.split("\n")[0].replace(/[\\/:*?"<>|#\s]+/g, "").slice(0, 16);
 
 export function NewRequirement({ onCreate }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void }) {
-  const [goal, setGoal] = useState("");
+  const draft = useDraft();
+  const goal = draft.full;
   const [name, setName] = useState("");
   const [level, setLevel] = useState("M");
   const [busy, setBusy] = useState(false);
@@ -203,7 +305,7 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
           <div className="hint">小改动用上面的 Vibe，不用建需求。</div>
         </div>
       </Stream>
-      <Composer value={goal} onChange={setGoal} placeholder="例如：支付后 7 天内可以全额退款" onSubmit={submit}>
+      <Composer draft={draft} placeholder="例如：支付后 7 天内可以全额退款" onSubmit={submit}>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder={nameFrom(goal) || "名称（可不填）"} aria-label="需求名称" />
         <div className="seg" role="group" aria-label="级别">
           {([["M", "level-m", "M：一般需求"], ["L", "level-l", "L：较大的需求"], ["高风险", "alert", "高风险：合并前要你看过改动"]] as const).map(([k, icon, tip]) => (
@@ -287,7 +389,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
   const [role, setRole] = useState("架构师");
   const [handler, setHandler] = useState("开发");
-  const [comment, setComment] = useState("");
+  const draft = useDraft();
+  const comment = draft.full;
   // 看着用例时默认找测试，看着设计时找架构师
   const about = subject.startsWith("用例") ? "测试" : subject === "设计" ? "架构师" : "";
   useEffect(() => { if (about) setRole(about); }, [about]);
@@ -389,11 +492,11 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const send = async () => {
     if (!comment.trim() || running) return;
     const go = command(comment);
-    if (go) { setComment(""); go(); return; }
+    if (go) { draft.clear(); go(); return; }
     if (!writing) return;
     const text = subject ? `针对${subject}：\n${comment}` : comment;
     await (blocked ? onUnblock(handler, text) : onRevise(role, text));
-    setComment("");
+    draft.clear();
   };
 
   return (
@@ -424,7 +527,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         </div>
       )}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
-      <Composer value={comment} onChange={setComment} onSubmit={send}
+      <Composer draft={draft} onSubmit={send}
         placeholder={blocked ? "写下你的决定和意见" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : "拆任务之后不能再改设计和用例"}>
         <label className="hint">给
           <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
@@ -454,12 +557,13 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
   onCompact: () => void;
 }) {
   const { view, running } = detail;
-  const [message, setMessage] = useState(prefill.text);
-  useEffect(() => { if (prefill.key > 0) setMessage(prefill.text); }, [prefill.key]);
+  const draft = useDraft(prefill.text);
+  const message = draft.full;
+  useEffect(() => { if (prefill.key > 0) draft.setText(prefill.text); }, [prefill.key]);
   const send = async () => {
-    if (running || !message.trim()) return;
+    if (running || draft.empty) return;
     await onSend(message);
-    setMessage("");
+    draft.clear();
   };
   return (
     <>
@@ -486,10 +590,10 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
       <div className="hint arch-status">
         <StateIcon name="arch" label="总体设计" />：{hasOverall ? <StateIcon name="check-circle" label="已写进项目" /> : <StateIcon name="circle" label="项目里还没有" />} · {view.files.length > 0 ? <><StateIcon name="pencil" label={`${view.files.length} 个文件的改动等你看（见上面）`} />{view.files.length}</> : <StateIcon name="check" label="没有等你看的改动" />}
       </div>
-      <Composer value={message} onChange={setMessage} onSubmit={send} placeholder="说说想做什么，或要改什么架构">
+      <Composer draft={draft} onSubmit={send} placeholder="说说想做什么，或要改什么架构">
         <button className="link" disabled={running || !view.has_session} title="压缩上下文：压缩这个会话的上下文，会话继续沿用" onClick={onCompact} aria-label="压缩上下文"><StateIcon name="compress" /></button>
         <span className="spacer" />
-        <button className="btn primary" disabled={running || !message.trim()} onClick={send} title="发给架构师" aria-label="发给架构师"><StateIcon name="send" /></button>
+        <button className="btn primary" disabled={running || draft.empty} onClick={send} title="发给架构师" aria-label="发给架构师"><StateIcon name="send" /></button>
       </Composer>
     </>
   );
@@ -506,16 +610,17 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
   onConvert: (name: string) => void;
 }) {
   const { view, running } = detail;
-  const [message, setMessage] = useState("");
+  const draft = useDraft();
+  const message = draft.full;
   const [name, setName] = useState("");
   const escalated = view.status === "需升级";
 
   // 还没有单元测试命令时不能用对话改：输入框保留但禁用，原因写在上面
   const locked = !view.ready;
   const send = async () => {
-    if (locked || running || !message.trim()) return;
+    if (locked || running || draft.empty) return;
     await onSend(message);
-    setMessage("");
+    draft.clear();
   };
   return (
     <>
@@ -553,10 +658,10 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
           <div className="hint">转成需求后走设计、用例、拆任务、核对，每步点继续；这里改过的代码不带过去。</div>
         </div>
       )}
-      <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
+      <Composer draft={draft} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
         {view.id && <button className="link" disabled={running} onClick={onClose} title={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"} aria-label={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}><StateIcon name="x" /></button>}
         <span className="spacer" />
-        <button className="btn primary" disabled={locked || running || escalated || !message.trim()} onClick={send} title="发给开发" aria-label="发给开发"><StateIcon name="send" /></button>
+        <button className="btn primary" disabled={locked || running || escalated || draft.empty} onClick={send} title="发给开发" aria-label="发给开发"><StateIcon name="send" /></button>
       </Composer>
     </>
   );
