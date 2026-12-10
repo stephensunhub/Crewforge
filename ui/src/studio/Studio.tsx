@@ -96,7 +96,7 @@ export default function Studio() {
   const [headed, setHeaded] = useState(() => remembered("crewforge.headed", "0") === "1");
   useEffect(() => { remember("crewforge.headed", headed ? "1" : "0"); }, [headed]);
   /** 用例页正在跑哪一层（点的时候记下，用来只让那一层转圈、显示用时） */
-  const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer; since: number } | null>(null);
+  const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer | "ai"; since: number } | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
   const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
   const [content, setContent] = useState<FileContent | null>(null);
@@ -277,9 +277,9 @@ export default function Studio() {
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
   // 用例页的“正在执行”：后端只知道在跑，跑哪一层由点的时候记下（不知道时按单元算）
   const casesRunning: CasesRunning = running(ALL_CASES) ? { layer: casesClicked?.layer ?? "unit", since: casesClicked?.since ?? Date.now() } : null;
-  const runCasesLayer = (layer: CaseLayer, scope?: { requirement?: string; case?: string }) => {
+  const runCasesLayer = (layer: CaseLayer | "ai", scope?: { requirement?: string; case?: string }) => {
     setCasesClicked({ layer, since: Date.now() });
-    void act(() => api.runAllCases(projectId, layer, scope, headed));
+    void act(() => (layer === "ai" ? api.aiTest(projectId, scope, headed) : api.runAllCases(projectId, layer, scope, headed)));
   };
   const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
   const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
@@ -319,7 +319,7 @@ export default function Studio() {
   const approvals = plain.length > 0 && (
     <div className="approvals">
       {plain.map((a) => (
-        <ApprovalCard key={a.id} approval={a} project={nameOf(a.project_id)} onDecide={(allow) => act(() => api.respondApproval(a.id, allow))} />
+        <ApprovalCard key={a.id} approval={a} project={nameOf(a.project_id)} onDecide={(allow, remember) => act(() => api.respondApproval(a.id, allow, undefined, remember))} />
       ))}
     </div>
   );
@@ -745,7 +745,7 @@ function RequirementTree({ view, picked, onPick, running, onRunCases, headed, on
   );
 }
 
-function ApprovalCard({ approval, project, onDecide }: { approval: Approval; project: string; onDecide: (allow: boolean) => void }) {
+function ApprovalCard({ approval, project, onDecide }: { approval: Approval; project: string; onDecide: (allow: boolean, remember?: boolean) => void }) {
   return (
     <div className="apv">
       <b>{approval.role}请求执行 {approval.tool}</b>
@@ -754,6 +754,11 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
       <div className="btns">
         <button className="btn primary" onClick={() => onDecide(true)} title="允许" aria-label="允许"><StateIcon name="check" /></button>
         <button className="btn danger" onClick={() => onDecide(false)} title="拒绝" aria-label="拒绝"><StateIcon name="x" /></button>
+        {approval.remember && (
+          <button className="btn" onClick={() => onDecide(true, true)} title={`这个项目让 AI 测试时，以“${approval.remember}”开头的命令以后都不再问（只在让 AI 测试时生效）`}>
+            <StateIcon name="check-circle" /> 以后都允许「{approval.remember}」
+          </button>
+        )}
       </div>
     </div>
   );

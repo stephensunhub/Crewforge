@@ -41,6 +41,8 @@ pub struct Settings {
     pub sandbox_domains: Vec<String>,
     pub copilot_program: String,
     pub disabled_engines: Vec<String>,
+    /// 让 AI 测试时人选了“以后都允许”的命令前缀，按项目编号分开（只在让 AI 测试时生效）
+    pub ai_test_allowed: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(rename = "model")]
     pub models: Vec<Model>,
 }
@@ -71,6 +73,7 @@ impl Default for Settings {
             sandbox_domains: Vec::new(),
             copilot_program: String::new(),
             disabled_engines: Vec::new(),
+            ai_test_allowed: Default::default(),
             models: builtin_models(),
         }
     }
@@ -84,6 +87,17 @@ pub fn load(data_root: &Path) -> Result<Settings> {
         Some(text) => toml::from_str(&text).with_context(|| format!("{} 格式有误", path.display())),
         None => Ok(Settings::default()),
     }
+}
+
+/// 记住一条让 AI 测试时“以后都允许”的命令前缀（这个项目）。
+pub fn allow_for_ai_test(data_root: &Path, project_id: &str, prefix: &str) -> Result<()> {
+    let mut settings = load(data_root)?;
+    let list = settings.ai_test_allowed.entry(project_id.to_string()).or_default();
+    if !list.iter().any(|p| p == prefix) {
+        list.push(prefix.to_string());
+        save(data_root, &settings)?;
+    }
+    Ok(())
 }
 
 pub fn save(data_root: &Path, settings: &Settings) -> Result<()> {

@@ -1,6 +1,7 @@
 //! 角色与会话：一个会话只服务一个角色的一件事。
 //! 角色只是配置（职责、能写哪些文件、用哪个引擎和模型），项目知识都在仓库文件里。
 
+pub mod ai_test;
 pub mod arch;
 pub mod assess;
 pub mod cases;

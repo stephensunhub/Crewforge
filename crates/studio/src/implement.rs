@@ -701,6 +701,11 @@ pub(crate) struct Gate {
     build: String,
 }
 
+/// 单元门禁的测试命令；没接入时是 None。
+pub(crate) fn unit_command(worktree: &Path) -> Result<Option<String>> {
+    Ok(gate(worktree)?.map(|g| g.command))
+}
+
 /// 单元测试门禁；还是“待定”时返回 None。
 pub(crate) fn gate(worktree: &Path) -> Result<Option<Gate>> {
     let text = std::fs::read_to_string(worktree.join("quality-gates.json")).context("无法读取 quality-gates.json")?;

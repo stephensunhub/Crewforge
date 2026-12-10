@@ -35,11 +35,13 @@ pub struct ClaudeSpec {
     pub sandbox: Option<Vec<PathBuf>>,
     /// 沙箱里额外允许访问的域名（用户在全局设置里加的）
     pub extra_domains: Vec<String>,
+    /// 这一次要带上的 MCP 服务（`--mcp-config` 的 JSON）；None 时传空配置，屏蔽用户自己的 MCP
+    pub mcp_config: Option<String>,
 }
 
 impl ClaudeSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new() }
+        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None }
     }
 
     pub fn args(&self) -> Vec<String> {
@@ -57,9 +59,9 @@ impl ClaudeSpec {
         ]
         .map(String::from)
         .into();
-        // 传空的 --mcp-config 并配合 --strict-mcp-config：屏蔽用户自己的 MCP 服务器
+        // 只用这里给的 MCP 配置（默认空的）并配合 --strict-mcp-config：屏蔽用户自己的 MCP 服务器
         a.push("--mcp-config".into());
-        a.push(r#"{"mcpServers":{}}"#.into());
+        a.push(self.mcp_config.clone().unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()));
         if let Some(m) = self.model.as_deref().filter(|m| !m.is_empty()) {
             a.push("--model".into());
             a.push(m.into());
@@ -98,6 +100,19 @@ pub fn sandbox_writable_dirs(workdir: &std::path::Path) -> Vec<PathBuf> {
     }
     v
 }
+
+/// 让 AI 测试网页项目时带上的浏览器操作工具：Playwright 的 MCP 服务（版本固定）。
+/// 浏览器资料放在内存里（每次干净），截图等输出写到 `output_dir`；`headed` 时开窗口。
+pub fn playwright_mcp_config(output_dir: &std::path::Path, headed: bool) -> String {
+    let mut args = vec!["-y".to_string(), PLAYWRIGHT_MCP.to_string(), "--isolated".into(), "--browser".into(), "chromium".into(), "--output-dir".into(), output_dir.to_string_lossy().into_owned()];
+    if !headed {
+        args.push("--headless".into());
+    }
+    json!({"mcpServers": {"playwright": {"command": "npx", "args": args}}}).to_string()
+}
+
+/// 浏览器操作工具的包和版本
+pub const PLAYWRIGHT_MCP: &str = "@playwright/mcp@0.0.86";
 
 pub fn sandbox_settings(extra_write: &[PathBuf], extra_domains: &[String]) -> String {
     let domains: Vec<&str> = crate::sandbox::BUILTIN_DOMAINS.iter().copied().chain(extra_domains.iter().map(String::as_str)).collect();
@@ -438,6 +453,13 @@ mod tests {
         assert!(a.windows(2).any(|w| w == ["--setting-sources", ""]), "空的设置来源");
         assert!(a.contains(&"--strict-mcp-config".to_string()) && a.contains(&"--disable-slash-commands".to_string()));
         assert!(a.windows(2).any(|w| w == ["--mcp-config", r#"{"mcpServers":{}}"#]), "没有 MCP 时也要屏蔽用户的 MCP");
+        let mut with = ClaudeSpec::new("s".into(), false, String::new(), "/w".into());
+        with.mcp_config = Some(playwright_mcp_config(std::path::Path::new("/tmp/out"), false));
+        let b = with.args();
+        let config = b.windows(2).find(|w| w[0] == "--mcp-config").map(|w| w[1].clone()).unwrap();
+        assert!(config.contains("@playwright/mcp@0.0.86") && config.contains("--headless") && config.contains("--isolated"), "{config}");
+        assert!(b.contains(&"--strict-mcp-config".to_string()), "带了自己的 MCP 也照样屏蔽用户的");
+        assert!(!playwright_mcp_config(std::path::Path::new("/tmp/out"), true).contains("--headless"), "显示界面时不加 --headless");
         assert!(a.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
         assert!(a.windows(2).any(|w| w == ["--append-system-prompt", "你是 Alice"]));
         let s = ClaudeSpec::new("sid".into(), true, String::new(), ".".into());

@@ -89,6 +89,7 @@ pub fn run() {
             studio::studio_run_cases,
             studio::studio_cases,
             studio::studio_run_all_cases,
+            studio::studio_ai_test,
             studio::studio_arch_reassess,
             studio::studio_decline_prereq,
             studio::studio_revise,

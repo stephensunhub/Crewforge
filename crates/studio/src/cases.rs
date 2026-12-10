@@ -38,6 +38,19 @@ pub struct View {
     pub last_runs: Vec<LastRun>,
     /// 项目的集成测试支不支持“显示界面”（见 `implement::HEADED_ENV`）
     pub headed_supported: bool,
+    /// 最近一次“让 AI 测”的概况；没测过是 None
+    pub ai_last: Option<AiLast>,
+}
+
+/// 最近一次“让 AI 测”的概况。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AiLast {
+    pub at: i64,
+    /// “通过 5，失败 1，判断不了 2”，或“没测成：原因”
+    pub summary: String,
+    pub ok: bool,
+    /// 花了多少（美元）；不知道是 None
+    pub cost_usd: Option<f64>,
 }
 
 /// 一层最近一次运行的概况。
@@ -86,6 +99,8 @@ pub struct Item {
     pub run_at: i64,
     pub unit: LayerResult,
     pub integration: LayerResult,
+    /// 最近一次 AI 测试的判断（只作参考）
+    pub ai: crate::ai_test::Verdict,
     pub bugs: Vec<BugRef>,
 }
 
@@ -109,10 +124,20 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     let run_errors = run_errors(&runs);
     let run_at = runs.iter().rev().find(|e| e.data["error"].is_null()).map_or(0, |e| e.at);
     let last = |case: &str, layer: Layer| last_result(&runs, case, layer);
+    let ai_runs: Vec<_> = app.events()?.events.into_iter().filter(|e| e.kind == crate::ai_test::EVENT && e.project_id.as_deref() == Some(project.id.as_str())).collect();
+    let ai_last = ai_runs.last().map(|e| {
+        if let Some(why) = e.data["error"].as_str() {
+            return AiLast { at: e.at, summary: format!("没测成：{}", why.lines().next().unwrap_or_default()), ok: false, cost_usd: None };
+        }
+        let results: Vec<&str> = e.data["results"].as_object().map(|m| m.values().filter_map(|v| v["result"].as_str()).collect()).unwrap_or_default();
+        let count = |r: &str| results.iter().filter(|x| **x == r).count();
+        let (passed, failed, unsure) = (count(crate::ai_test::PASSED), count(crate::ai_test::FAILED), count(crate::ai_test::UNSURE));
+        AiLast { at: e.at, summary: format!("通过 {passed}，失败 {failed}，判断不了 {unsure}"), ok: failed == 0 && unsure == 0, cost_usd: e.data["cost_usd"].as_f64() }
+    });
     // 用例格式写坏时别让整页打不开，原因显示在页面上
     let cases = match repo.cases() {
         Ok(all) => all,
-        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), run_at, error: format!("{e:#}"), run_errors, last_runs: last_runs(&runs, &[]), headed_supported: implement::headed_supported(&project.path) }),
+        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), run_at, error: format!("{e:#}"), run_errors, last_runs: last_runs(&runs, &[]), headed_supported: implement::headed_supported(&project.path), ai_last }),
     };
     let declared: Vec<(String, Layer)> = cases.iter().map(|c| (c.id.clone(), Layer::of(c.kind))).collect();
     let last_runs = last_runs(&runs, &declared);
@@ -140,6 +165,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
                 run_at: last(&c.id, Layer::of(c.kind)).at,
                 unit: last(&c.id, Layer::Unit),
                 integration: last(&c.id, Layer::Integration),
+                ai: crate::ai_test::latest(&ai_runs, &c.id),
                 bugs: bugs
                     .iter()
                     .filter(|b| b.case.split(|ch: char| !(ch.is_alphanumeric() || ch == '-')).any(|w| w == c.id))
@@ -149,7 +175,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
             .collect();
         groups.push(Group { name, path, items });
     }
-    Ok(View { groups, requirements, run_at, error: String::new(), run_errors, last_runs, headed_supported: implement::headed_supported(&project.path) })
+    Ok(View { groups, requirements, run_at, error: String::new(), run_errors, last_runs, headed_supported: implement::headed_supported(&project.path), ai_last })
 }
 
 /// 这条用例在这一层最近一次的结果（跑一条、跑一个需求的那次只含部分用例，所以按用例找）。

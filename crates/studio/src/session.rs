@@ -125,6 +125,9 @@ pub enum Mode {
     Arch,
     /// 骨架需求：架构师亲自搭工程、配置、脚本和测试门禁（和对话里的开发一样不限文件，总体设计除外）
     Scaffold,
+    /// 让 AI 测试（见 docs/决策记录/让AI测试和程序测试并存.md）：Claude Code 式权限，不开沙箱，带浏览器操作工具；
+    /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）。`headed`：浏览器开窗口
+    Test { headed: bool },
     /// 解决合并冲突：工作区停在把主分支并进来的冲突状态。按角色之外，有冲突的文件也能改（包括测试、用例和文档）；
     /// 内容和 git 自动合并的结果一样的文件是并进来的，不算这个角色的改动。见 docs/决策记录/合并冲突交给开发解决.md
     Merge,
@@ -142,7 +145,7 @@ impl Mode {
             Mode::Arch => {
                 if path.starts_with("docs/技术设计/") || path == "docs/技术地图.md" { Access::Allowed } else { Access::Forbidden }
             }
-            Mode::ReadOnly => Access::Forbidden,
+            Mode::ReadOnly | Mode::Test { .. } => Access::Forbidden,
             Mode::Vibe | Mode::Scaffold if usual == Access::Forbidden => Access::Allowed,
             Mode::Setup if usual == Access::Forbidden && !cases_or_bugs => Access::Allowed,
             Mode::Stubs if usual == Access::Forbidden && !path.ends_with(".md") => Access::NeedsReview,
@@ -153,6 +156,14 @@ impl Mode {
 
 /// 架构会话的执行对象：项目级，有自己的工作区和分支，不属于任何需求；一个项目只有一个会话，一直续用。
 pub const ARCH: &str = "arch";
+
+/// 让 AI 测试主分支上的用例用的工作区和分支：每次测试前重置到主分支，测完清掉，不碰人的主目录。
+pub const AI_TEST: &str = "aitest";
+
+/// 让 AI 测试的临时目录（临时脚本、截图），按项目分开。
+pub fn ai_test_scratch(data_root: &Path, project_id: &str) -> PathBuf {
+    data_root.join("ai-test").join(project_id)
+}
 
 /// 升级框架副本用的工作区和分支：不经过模型，由系统把内置的新版换进去，人看过再合并。
 pub const UPGRADE: &str = "upgrade";
@@ -193,7 +204,7 @@ pub async fn run<A: Approver>(
     let read_only = mode == Mode::ReadOnly;
     let requirement = target.split('-').next().unwrap_or(target);
     // 对话（v1）和架构会话不对应需求文件
-    let chat = is_chat(target) || target == ARCH;
+    let chat = is_chat(target) || target == ARCH || target == AI_TEST;
     if !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
@@ -220,7 +231,8 @@ pub async fn run<A: Approver>(
         Some(format!("{} {}{cases}", task.id, task.title))
     };
 
-    let previous = previous_session(app, &project.id, target, role, &config.engine)?;
+    // 让 AI 测试每次都开新会话：不带着上次测试的记忆，费用也不越滚越多
+    let previous = if matches!(mode, Mode::Test { .. }) { None } else { previous_session(app, &project.id, target, role, &config.engine)? };
     // 工作区有没提交的改动时，只允许留下它的那个角色接着处理，避免算到别人头上
     // 解决合并冲突时工作区本来就停在合并中，不算遗留改动
     let merging = if mode == Mode::Merge { Some(merging(&worktree).await?) } else { None };
@@ -259,7 +271,7 @@ pub async fn run<A: Approver>(
         biased;
         // 放弃正在进行的执行：进程句柄丢掉时会被终止
         _ = signal.notified() => Err(anyhow::anyhow!(STOPPED)),
-        turn = execute(app, &log, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, read_only, &settings, approver, on_event) => turn,
+        turn = execute(app, &log, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, mode, &settings, approver, on_event) => turn,
     };
     let result = match turn {
         Ok(result) => result,
@@ -346,12 +358,16 @@ async fn execute<A: Approver>(
     resume: bool,
     system: String,
     message: &str,
-    read_only: bool,
+    mode: Mode,
     settings: &Settings,
     approver: &A,
     on_event: &(dyn Fn(&AgentEvent) + Sync),
 ) -> Result<TurnResult> {
     let model = Some(config.model.clone()).filter(|m| !m.is_empty());
+    let read_only = mode == Mode::ReadOnly;
+    if matches!(mode, Mode::Test { .. }) && config.engine == "copilot" {
+        bail!("让 AI 测试目前只支持 Claude（要用浏览器操作工具）：请在“模型”页把测试角色换成 Claude");
+    }
     let (mut process, policy) = if config.engine == "copilot" {
         let mut spec = CopilotSpec::new(session_id.into(), resume, system, worktree.into());
         if !config.program.is_empty() {
@@ -366,7 +382,14 @@ async fn execute<A: Approver>(
             spec.program = config.program.clone();
         }
         spec.model = model;
-        let policy = if read_only {
+        let policy = if let Mode::Test { headed } = mode {
+            // 让 AI 测试：不开沙箱（要起开发服务、开浏览器），按 Claude Code 的方式问人；带上浏览器操作工具
+            let scratch = ai_test_scratch(app.root(), project_id);
+            std::fs::create_dir_all(&scratch)?;
+            spec.mcp_config = Some(crewforge_engine::provider::claude::playwright_mcp_config(&scratch, headed));
+            let remembered = settings.ai_test_allowed.get(project_id).cloned().unwrap_or_default();
+            Policy::testing(worktree, scratch, remembered)
+        } else if read_only {
             // 不开沙箱，让每个写操作和命令都经过只读策略
             Policy::read_only(worktree)
         } else {
@@ -486,6 +509,7 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
     let branch = match requirement {
         ARCH => ARCH.to_string(),
         UPGRADE => UPGRADE.to_string(),
+        AI_TEST => AI_TEST.to_string(),
         chat if is_chat(chat) => format!("vibe/{}", &chat[1..]),
         number => format!("req/{number}"),
     };

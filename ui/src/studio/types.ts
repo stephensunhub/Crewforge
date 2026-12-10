@@ -1,7 +1,8 @@
 // crates/store、crates/studio 和 src-tauri/src/studio.rs 里结构的镜像
 export interface Company { id: string; name: string; description: string }
 export interface Project { id: string; company_id: string; name: string; description: string; path: string }
-export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string }
+/** remember：让 AI 测试时可以“以后都允许”的命令前缀；不能记住是空 */
+export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string; remember: string }
 export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "prereq" | "arch" | "stopped" | "chat" | "check" }
 export interface Quota { status: string; five_hour: number | null; seven_day: number | null; at: number }
 export interface Overview { companies: Company[]; projects: Project[]; approvals: Approval[]; running: [string, string][]; attention: Attention[]; quota: Quota | null }
@@ -19,11 +20,13 @@ export interface Assessment { verdict: string; text: string; error: string }
 /** 用例页：整个项目的用例，按业务功能分组（读主分支） */
 export interface CaseBug { id: string; name: string; status: string }
 /** result、run_at：声明的那一层（kind）最近一次的结果和时间；unit、integration 是两层各自的 */
-export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; run_at: number; unit: LayerResult; integration: LayerResult; bugs: CaseBug[] }
+/** AI 测试的判断（只作参考）：result 是 通过 | 失败 | 判断不了，没测过是空 */
+export interface AiVerdict { result: string; note: string; at: number }
+export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; run_at: number; unit: LayerResult; integration: LayerResult; ai: AiVerdict; bugs: CaseBug[] }
 export interface CaseGroup { name: string; path: string; items: ProjectCase[] }
 /** 一层最近一次运行的概况：summary 是“通过 30，失败 4”或“没跑起来…”；ok 是跑成了且没有失败 */
 export interface LastRun { layer: "unit" | "integration"; at: number; ok: boolean; summary: string }
-export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_errors: string[]; last_runs: LastRun[]; headed_supported: boolean }
+export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_errors: string[]; last_runs: LastRun[]; headed_supported: boolean; ai_last: { at: number; summary: string; ok: boolean; cost_usd: number | null } | null }
 export interface View {
   summary: Summary;
   requirement: Doc;

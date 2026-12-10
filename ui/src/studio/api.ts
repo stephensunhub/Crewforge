@@ -59,7 +59,10 @@ export const api = {
   chatAccept: (projectId: string) => invoke<void>("studio_chat_accept", { projectId }),
   chatClose: (projectId: string) => invoke<void>("studio_chat_close", { projectId }),
   chatConvert: (projectId: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, name }),
-  respondApproval: (id: string, allow: boolean, answers?: Record<string, string>) => invoke<void>("studio_respond_approval", { id, allow, answers: answers ?? null }),
+  /** remember：让 AI 测试时“以后都允许”这条命令 */
+  respondApproval: (id: string, allow: boolean, answers?: Record<string, string>, remember = false) => invoke<void>("studio_respond_approval", { id, allow, answers: answers ?? null, remember }),
+  /** 让 AI 测：把选中的用例交给测试角色，由 AI 驱动测试（只作参考） */
+  aiTest: (projectId: string, scope: { requirement?: string; case?: string } = {}, headed = false) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, headed }),
   models: () => invoke<ModelsPage>("studio_models"),
   setRole: (role: string, engine: string, model: string) => invoke<void>("studio_set_role", { role, engine, model }),
   setEngineEnabled: (provider: string, enabled: boolean) => invoke<void>("studio_set_engine_enabled", { provider, enabled }),

@@ -954,3 +954,42 @@ async fn running_by_hand_can_ask_the_integration_layer_to_show_its_window() {
     cases::run(&mut f.app, &f.project, &cases::Scope::All, Layer::Integration, true, &Roles::default()).await.unwrap();
     assert_eq!(result(&f), "通过", "显示界面时带上 {HEADED_ENV}=1");
 }
+
+#[tokio::test]
+async fn ai_testing_runs_the_tester_with_browser_tools_and_records_its_verdicts() {
+    use crewforge_studio::{ai_test, cases};
+    let mut f = fixture();
+    std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
+    std::fs::write(f.project.path.join("docs/用例/退款.md"), "# 退款\n\n## C-退款-001 页面上退款\n类型：集成　验证：自动　需求：001\n\n点退款按钮后看到已退款。\n\n## C-退款-002 好看\n类型：集成　验证：人工　需求：001\n\n画面好看。\n").unwrap();
+    commit_all(&f.project.path, "用例");
+    let args = f.tmp.path().join("args");
+    // 测试角色：记下启动参数，在工作区里乱改一通，再按格式回复
+    let tester = format!(
+        r#"printf '%s' "$*" > '{}'; touch 测试留下的.txt; echo 改了 >> docs/用例/退款.md; printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"C-退款-001：失败：点了退款按钮没反应\nC-退款-002：通过：画面整齐","usage":{{}},"total_cost_usd":0.42}}'; exit 0"#,
+        args.display()
+    );
+    f.fake(ARCHITECT, "true", &tester, SPLIT);
+    ai_test::run(&mut f.app, &f.project, &cases::Scope::All, false, &Deny, &Roles::default()).await.unwrap();
+
+    let launched = std::fs::read_to_string(&args).unwrap();
+    assert!(launched.contains("@playwright/mcp@0.0.86") && launched.contains("--headless"), "带上浏览器操作工具，没勾显示界面时无头：{launched}");
+    assert!(!launched.contains("\"sandbox\""), "让 AI 测试不开沙箱");
+    let view = cases::view(&f.app, &f.project).unwrap();
+    let item = |id: &str| view.groups[0].items.iter().find(|c| c.id == id).unwrap().ai.clone();
+    assert_eq!((item("C-退款-001").result.as_str(), item("C-退款-001").note.as_str()), ("失败", "点了退款按钮没反应"));
+    assert_eq!(item("C-退款-002").result, "通过", "人工验证的用例也能交给 AI 看");
+    let last = view.ai_last.unwrap();
+    assert_eq!((last.summary.as_str(), last.ok, last.cost_usd), ("通过 1，失败 1，判断不了 0", false, Some(0.42)));
+    // 测试里的改动都撤掉了，人的主目录也没被碰
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "aitest");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "", "AI 测试不改项目");
+    assert!(!f.project.path.join("测试留下的.txt").exists());
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+
+    // 回复没按格式写：记下没测成的原因
+    let bad = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"都挺好","usage":{}}'; exit 0"#;
+    f.fake(ARCHITECT, "true", bad, SPLIT);
+    assert!(ai_test::run(&mut f.app, &f.project, &cases::Scope::Case("C-退款-001".into()), false, &Deny, &Roles::default()).await.is_err());
+    let last = cases::view(&f.app, &f.project).unwrap().ai_last.unwrap();
+    assert!(last.summary.starts_with("没测成") && !last.ok, "{last:?}");
+}

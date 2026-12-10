@@ -4,7 +4,7 @@
 // 测试命令是项目自己写的一整条，跑一条也是跑一遍这一层的全部，只记这一条的结果。
 import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
-import type { CaseGroup, Cases, LastRun, LayerResult, ProjectCase } from "./types";
+import type { AiVerdict, CaseGroup, Cases, LastRun, LayerResult, ProjectCase } from "./types";
 
 export type Layer = "unit" | "integration";
 export const LAYER_NAME: Record<Layer, string> = { unit: "单元", integration: "集成" };
@@ -41,8 +41,8 @@ export function LayerCell({ layer, r }: { layer: Layer; r: LayerResult }) {
   return <span className={`nav-state ${tone}`} title={label} style={{ whiteSpace: "nowrap" }}><StateIcon name={icon} label={label} /> {LAYER_NAME[layer]}{r.at ? ` ${new Date(r.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : " 没跑过"}</span>;
 }
 
-/** 正在跑的是哪一层、从什么时候开始；没在跑是 null。单元和集成共用一个“正在执行”，同时只跑一层。 */
-export type Running = { layer: Layer; since: number } | null;
+/** 正在跑的是哪一层（或 AI 测试）、从什么时候开始；没在跑是 null。共用一个“正在执行”，同时只跑一个。 */
+export type Running = { layer: Layer | "ai"; since: number } | null;
 
 /** 从 since 起过了多少秒，每秒刷新。 */
 export function Elapsed({ since }: { since: number }) {
@@ -56,9 +56,19 @@ export function Elapsed({ since }: { since: number }) {
 
 /** 按钮上这一层的状态图标：正在跑转圈，跑过的按概况，没跑过是播放。 */
 export function LayerStatus({ layer, running, last }: { layer: Layer; running: Running; last?: LastRun }) {
+  if (running && running.layer !== layer) return <StateIcon name={last ? (last.ok ? "check-circle" : "alert") : "play"} label={last ? `上次（${when(last.at)}）：${last.summary}` : `跑${LAYER_NAME[layer]}测试`} />;
   if (running?.layer === layer) return <><StateIcon name="spinner" label={`正在跑${LAYER_NAME[layer]}测试`} spin /> <Elapsed since={running.since} /></>;
   if (!last) return <StateIcon name="play" label={`跑${LAYER_NAME[layer]}测试（还没跑过）`} />;
   return <StateIcon name={last.ok ? "check-circle" : "alert"} label={`上次（${when(last.at)}）：${last.summary}`} />;
+}
+
+/** AI 测试的判断：图标加时间，悬停看现象。 */
+function AiCell({ v }: { v: AiVerdict }) {
+  if (!v.at) return <span className="hint">没测过</span>;
+  const tone = v.result === "通过" ? "done" : v.result === "失败" ? "bad" : "attention";
+  const icon = v.result === "通过" ? "check-circle" : v.result === "失败" ? "x" : "alert";
+  const label = `AI：${v.result}（${when(v.at)}，只作参考）${v.note ? `：${v.note}` : ""}`;
+  return <span className={`nav-state ${tone}`} title={label}><StateIcon name={icon} label={label} /> {v.result}</span>;
 }
 
 /** 两个按钮：跑单元、跑集成。 */
@@ -77,7 +87,7 @@ function RunButtons({ running, lastRuns, onRun, what }: { running: Running; last
 }
 
 /** group：空是全部；业务功能名；或 BY_REQUIREMENT + 需求编号。 */
-export function CasesPage({ cases, group, running, onRun }: { cases: Cases; group: string; running: Running; onRun: (layer: Layer, scope?: Scope) => void }) {
+export function CasesPage({ cases, group, running, onRun }: { cases: Cases; group: string; running: Running; onRun: (layer: Layer | "ai", scope?: Scope) => void }) {
   const requirement = group.startsWith(BY_REQUIREMENT) ? group.slice(BY_REQUIREMENT.length) : "";
   const named = cases.requirements.find((r) => r.id === requirement);
   // 按需求看时，各业务功能里只留属于这个需求的用例
@@ -102,11 +112,19 @@ export function CasesPage({ cases, group, running, onRun }: { cases: Cases; grou
           {requirement
             ? <RunButtons running={running} lastRuns={cases.last_runs} onRun={(layer) => onRun(layer, { requirement })} what="这个需求" />
             : <RunButtons running={running} lastRuns={cases.last_runs} onRun={(layer) => onRun(layer)} what="全部" />}
+          <button className="btn" disabled={!!running} onClick={() => onRun("ai", requirement ? { requirement } : undefined)}
+            title={`把${requirement ? "这个需求" : "全部"}的用例交给测试角色，由 AI 像用户一样操作产品、跑单元测试来判断（只作参考，要花额度；命令第一次会问你）${cases.ai_last ? `。上次（${when(cases.ai_last.at)}）：${cases.ai_last.summary}` : ""}`}>
+            {running?.layer === "ai" ? <><StateIcon name="spinner" label="AI 正在测" spin /> <Elapsed since={running.since} /></> : <StateIcon name="bot" label="让 AI 测" />} {requirement ? "这个需求" : "全部"}：让 AI 测
+          </button>
         </div>
       </div>
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
-        {running && <div className="note">正在跑{LAYER_NAME[running.layer]}测试，已用 <Elapsed since={running.since} />。{running.layer === "integration" ? "集成测试要启动真实的产品（这个项目是浏览器），通常要一两分钟。" : ""}跑完这里会显示结果。</div>}
+        {running && running.layer === "ai" && <div className="note">AI 正在测，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟；它第一次执行某条命令时会来问你（“待你处理”），可以选“以后都允许”。</div>}
+        {running && running.layer !== "ai" && <div className="note">正在跑{LAYER_NAME[running.layer]}测试，已用 <Elapsed since={running.since} />。{running.layer === "integration" ? "集成测试要启动真实的产品（这个项目是浏览器），通常要一两分钟。" : ""}跑完这里会显示结果。</div>}
+        {!running && cases.ai_last && (
+          <div className={`note ${cases.ai_last.ok ? "" : "warn"}`}>AI 测试（{when(cases.ai_last.at)}，只作参考）：{cases.ai_last.summary}{cases.ai_last.cost_usd != null ? `，约 $${cases.ai_last.cost_usd.toFixed(2)}` : ""}</div>
+        )}
         {!running && cases.last_runs.length > 0 && (
           <div className="hint">最近一次：{cases.last_runs.map((r) => `${LAYER_NAME[r.layer as Layer]}（${when(r.at)}）${r.summary}`).join("；")}</div>
         )}
@@ -122,7 +140,7 @@ export function CasesPage({ cases, group, running, onRun }: { cases: Cases; grou
   );
 }
 
-function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: boolean; running: Running; onRun: (layer: Layer, id: string) => void }) {
+function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: boolean; running: Running; onRun: (layer: Layer | "ai", id: string) => void }) {
   const [open, setOpen] = useState("");
   const { passed, failed } = tally(group.items);
   return (
@@ -130,7 +148,7 @@ function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: bo
       {titled && <h3>{group.name} <span className="hint">{group.items.length} 条 · 通过 {passed}，失败 {failed} · {group.path}</span></h3>}
       {!titled && <div className="hint">{group.path}</div>}
       <table className="md-table case-table">
-        <thead><tr><th></th><th>编号</th><th>规则</th><th>声明</th><th>需求</th><th>bug</th><th>单元</th><th>集成</th></tr></thead>
+        <thead><tr><th></th><th>编号</th><th>规则</th><th>声明</th><th>需求</th><th>bug</th><th>单元</th><th>集成</th><th title="AI 测试的判断，只作参考">AI</th></tr></thead>
         <tbody>
           {group.items.map((c: ProjectCase) => {
             const s = caseState(c);
@@ -148,8 +166,12 @@ function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: bo
                 {(["unit", "integration"] as Layer[]).map((layer) => (
                   <td key={layer} style={{ whiteSpace: "nowrap" }}>{c.verify === "人工" ? <span className="hint">人工验证</span> : <>{run(layer)} <LayerCell layer={layer} r={c[layer]} /></>}</td>
                 ))}
+                <td style={{ whiteSpace: "nowrap" }}>
+                  <button className="link" disabled={!!running} onClick={(e) => { e.stopPropagation(); onRun("ai", c.id); }} title="让 AI 测这一条（只作参考，要花额度）" aria-label={`让 AI 测 ${c.id}`}><StateIcon name="bot" /></button>{" "}
+                  <AiCell v={c.ai} />
+                </td>
               </tr>,
-              open === c.id && <tr key={`${c.id}-body`}><td colSpan={8}><Md text={c.body} compact /></td></tr>,
+              open === c.id && <tr key={`${c.id}-body`}><td colSpan={9}><Md text={c.body} compact />{c.ai.note && <div className="hint">AI 看到的（{when(c.ai.at)}）：{c.ai.note}</div>}</td></tr>,
             ];
           })}
         </tbody>

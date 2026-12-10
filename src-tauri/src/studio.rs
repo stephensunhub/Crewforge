@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::ARCH;
-use crewforge_studio::{arch, assess, cases, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
+use crewforge_studio::{ai_test, arch, assess, cases, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -36,6 +36,8 @@ pub struct Approval {
     tool: String,
     input: serde_json::Value,
     reason: String,
+    /// 让 AI 测试时可以“以后都允许”的命令前缀；不能记住（不是让 AI 测试、高风险、带串联）是空
+    remember: String,
 }
 
 /// 人对一条审批的回应：允许、拒绝，或回答了提问（工具 AskUserQuestion）。
@@ -87,6 +89,8 @@ struct Host {
     handle: AppHandle,
     project_id: String,
     requirement: String,
+    /// 这次是“让 AI 测”：命令审批可以“以后都允许”
+    ai_test: bool,
 }
 
 impl Host {
@@ -148,6 +152,11 @@ impl Approver for Host {
             tool: request.tool_name.clone(),
             input: request.input.clone(),
             reason: reason.to_string(),
+            remember: if self.ai_test && request.tool_name == "Bash" {
+                request.input["command"].as_str().and_then(crewforge_engine::policy::rememberable_prefix).unwrap_or_default()
+            } else {
+                String::new()
+            },
         };
         self.studio.0.lock().unwrap().approvals.insert(approval.id.clone(), (approval, sender));
         self.notify();
@@ -171,6 +180,7 @@ enum Action {
     ArchCompact,
     RunCases(implement::Layer, bool),
     RunAllCases(cases::Scope, implement::Layer, bool),
+    AiTest(cases::Scope, bool),
     Reassess,
 }
 
@@ -210,7 +220,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             return Err("正在执行中，等它结束".into());
         }
     }
-    let host = Host { studio, handle, project_id, requirement };
+    let host = Host { studio, handle, project_id, requirement, ai_test: matches!(action, Action::AiTest(..)) };
     host.notify();
     let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
     keep_awake::set_enabled(keep_awake);
@@ -234,6 +244,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
             Action::RunCases(layer, headed) => implement::run_cases(&mut app, &target, &id, layer, headed, &host).await,
             Action::RunAllCases(scope, layer, headed) => cases::run(&mut app, &target, &scope, layer, headed, &host).await,
+            Action::AiTest(scope, headed) => ai_test::run(&mut app, &target, &scope, headed, &host, &host).await,
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
@@ -527,6 +538,18 @@ pub async fn studio_run_cases(handle: AppHandle, studio: State<'_, Studio>, proj
     start(handle, studio.inner().clone(), project_id, requirement, Action::RunCases(layer, headed.unwrap_or(false)))
 }
 
+/// 让 AI 测：把选中的用例交给测试角色，由 AI 驱动测试（只作参考）。给了 case 测这一条，给了 requirement 测这个需求的，都不给测全部。
+/// `headed`：浏览器开窗口。和程序跑测试共用一个“正在执行”（同一项目同时只跑一个）。
+#[tauri::command]
+pub async fn studio_ai_test(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>, headed: Option<bool>) -> Result<()> {
+    let scope = match (case, requirement) {
+        (Some(case), _) => cases::Scope::Case(case),
+        (None, Some(requirement)) => cases::Scope::Requirement(requirement),
+        (None, None) => cases::Scope::All,
+    };
+    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::AiTest(scope, headed.unwrap_or(false)))
+}
+
 /// 用例页：整个项目的用例，按业务功能分组（读主分支）。
 #[tauri::command]
 pub async fn studio_cases(project_id: String) -> Result<cases::View> {
@@ -574,9 +597,13 @@ pub async fn studio_revise(
 }
 
 #[tauri::command]
-pub async fn studio_respond_approval(handle: AppHandle, studio: State<'_, Studio>, id: String, allow: bool, answers: Option<serde_json::Value>) -> Result<()> {
+/// `remember`：让 AI 测试时“以后都允许”这条命令（按项目记住前缀，只在让 AI 测试时生效）。
+pub async fn studio_respond_approval(handle: AppHandle, studio: State<'_, Studio>, id: String, allow: bool, answers: Option<serde_json::Value>, remember: Option<bool>) -> Result<()> {
     let entry = studio.0.lock().unwrap().approvals.remove(&id);
-    let (_, sender) = entry.ok_or("这个审批已经处理过或失效了")?;
+    let (approval, sender) = entry.ok_or("这个审批已经处理过或失效了")?;
+    if allow && remember == Some(true) && !approval.remember.is_empty() {
+        settings::allow_for_ai_test(&data_root()?, &approval.project_id, &approval.remember).map_err(text)?;
+    }
     let reply = match (allow, answers) {
         (true, Some(answers)) => Reply::Answers(answers),
         (true, None) => Reply::Allow,
