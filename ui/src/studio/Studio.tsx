@@ -92,6 +92,9 @@ export default function Studio() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
   const [cases, setCases] = useState<Cases | null>(null);
+  /** 手动跑集成测试时显示界面（浏览器开窗口）；记住选择。流程里自动跑的不受影响 */
+  const [headed, setHeaded] = useState(() => remembered("crewforge.headed", "0") === "1");
+  useEffect(() => { remember("crewforge.headed", headed ? "1" : "0"); }, [headed]);
   /** 用例页正在跑哪一层（点的时候记下，用来只让那一层转圈、显示用时） */
   const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer; since: number } | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
@@ -276,7 +279,7 @@ export default function Studio() {
   const casesRunning: CasesRunning = running(ALL_CASES) ? { layer: casesClicked?.layer ?? "unit", since: casesClicked?.since ?? Date.now() } : null;
   const runCasesLayer = (layer: CaseLayer, scope?: { requirement?: string; case?: string }) => {
     setCasesClicked({ layer, since: Date.now() });
-    void act(() => api.runAllCases(projectId, layer, scope));
+    void act(() => api.runAllCases(projectId, layer, scope, headed));
   };
   const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
   const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
@@ -444,7 +447,7 @@ export default function Studio() {
                       <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
-                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={(layer) => act(() => api.runCases(project.id, detail.view.summary.id, layer))} />
+                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={(layer) => act(() => api.runCases(project.id, detail.view.summary.id, layer, headed))} headed={headed} onHeaded={setHeaded} />
                     )}
                   </div>
                 ))}
@@ -459,6 +462,7 @@ export default function Studio() {
                     </button>
                   );
                 })}
+                <HeadedToggle headed={headed} onChange={setHeaded} />
                 <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
                 {(() => {
                   const entry = (key: string, label: string, items: typeof cases.groups[number]["items"], title: string) => {
@@ -680,7 +684,16 @@ function TaskState({ task }: { task: Detail["view"]["tasks"][number] }) {
 }
 
 /** 当前需求下面的三样：一个设计、若干任务、若干用例。 */
-function RequirementTree({ view, picked, onPick, running, onRunCases }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: (layer: "unit" | "integration") => void }) {
+/** “集成测试运行时显示界面”的开关：项目按约定读 CREWFORGE_HEADED=1，浏览器项目会开窗口。 */
+function HeadedToggle({ headed, onChange }: { headed: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <label className="nav-item" title="手动跑集成测试时用看得见的方式运行（浏览器开窗口；桌面应用、模拟器本来就有界面）。要项目的集成测试配置支持 CREWFORGE_HEADED=1，接 e2e 门禁时会加上。流程里自动跑的测试不受影响，始终不显示">
+      <input type="checkbox" checked={headed} onChange={(e) => onChange(e.target.checked)} /> <span className="scope-name">集成测试显示界面</span>
+    </label>
+  );
+}
+
+function RequirementTree({ view, picked, onPick, running, onRunCases, headed, onHeaded }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: (layer: "unit" | "integration") => void; headed: boolean; onHeaded: (v: boolean) => void }) {
   const leaf = (part: string, label: string, state: ReactNode, tone = "") => (
     <button key={part} className={`nav-item ${picked === part ? "on" : ""}`} onClick={() => onPick(part)} title={label}>
       <span className="scope-name">{label}</span><span className={`nav-state ${tone}`}>{state}</span>
@@ -701,6 +714,7 @@ function RequirementTree({ view, picked, onPick, running, onRunCases }: { view: 
             </button>
           ))
         )}
+        {view.case_items.some((c) => c.verify === "自动") && <HeadedToggle headed={headed} onChange={onHeaded} />}
         {view.case_items.map((c) => {
           const s = caseState(c);
           return leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={s.icon} label={s.label} />, s.tone);

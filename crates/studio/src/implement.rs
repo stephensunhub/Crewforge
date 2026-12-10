@@ -291,7 +291,7 @@ impl std::error::Error for IntegrationFailed {}
 
 /// 运行这个需求的一层测试，按测试名里的用例编号记下每条用例的结果。在需求分支上跑。
 /// 不改任何文件、不改状态；测试失败不算出错，失败就是结果。
-pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, layer: Layer, observer: &dyn Observer) -> Result<()> {
+pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, layer: Layer, headed: bool, observer: &dyn Observer) -> Result<()> {
     let dir = flow::current_dir(app.root(), project, id);
     let repo = Repo::open(&dir)?;
     let requirement = repo.requirement(id)?;
@@ -299,7 +299,7 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, layer: La
     if mine.is_empty() {
         bail!("这个需求还没有要自动验证的用例");
     }
-    let run = run_layer(&dir, &mine, layer).await?;
+    let run = run_layer_with(&dir, &mine, layer, headed).await?;
     // 没跑起来时不记每条的结果，免得把上次的结果盖成“没有结果”，只记原因
     let results = if run.not_run.is_some() { Default::default() } else { run.results };
     app.append_event("case_results", Some(&project.id), json!({"requirement": id, "layer": layer.key(), "results": results, "commands": [run.command], "not_run": run.not_run}))?;
@@ -309,6 +309,11 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, layer: La
 
 /// 在 `dir` 里跑一层测试，返回 `cases` 里每条用例的结果。`cases` 只放要自动验证的用例。
 pub(crate) async fn run_layer(dir: &Path, cases: &[Case], layer: Layer) -> Result<LayerRun> {
+    run_layer_with(dir, cases, layer, false).await
+}
+
+/// 同 `run_layer`；`headed` 时集成层带上 `HEADED_ENV`（人手动运行、要看着跑的时候）。
+pub(crate) async fn run_layer_with(dir: &Path, cases: &[Case], layer: Layer, headed: bool) -> Result<LayerRun> {
     let command = match layer {
         Layer::Unit => {
             let gate = gate(dir)?.context("项目还没有接入单元测试命令（quality-gates.json 的 unit 门禁）")?;
@@ -327,7 +332,7 @@ pub(crate) async fn run_layer(dir: &Path, cases: &[Case], layer: Layer) -> Resul
             "scripts/e2e".to_string()
         }
     };
-    let (ok, output) = shell_full(dir, &command).await?;
+    let (ok, output) = shell_with(dir, &command, headed && layer == Layer::Integration).await?;
     let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
     let results = crate::results::parse(&output, &ids);
     let not_run = (!ok && results.values().all(|r| *r == crate::results::UNKNOWN)).then(|| format!("{command} 没跑起来（退出码不是 0，输出里认不出任何用例）。输出末尾：\n{}", tail(&output)));
@@ -348,14 +353,22 @@ fn tail(text: &str) -> String {
 
 /// 返回 (是否成功, 完整输出)。
 async fn shell_full(dir: &Path, command: &str) -> Result<(bool, String)> {
-    let out = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .current_dir(dir)
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .output()
-        .await
-        .with_context(|| format!("无法运行 {command}"))?;
+    shell_with(dir, command, false).await
+}
+
+/// 集成测试“显示界面”的约定：设了这个环境变量（值为 1），scripts/e2e 用看得见的方式操作产品（比如浏览器开窗口）。
+/// 只在人手动运行时传；流程里自动跑的一律不传。
+pub const HEADED_ENV: &str = "CREWFORGE_HEADED";
+
+async fn shell_with(dir: &Path, command: &str, headed: bool) -> Result<(bool, String)> {
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c").arg(command).current_dir(dir).env("PYTHONDONTWRITEBYTECODE", "1");
+    if headed {
+        cmd.env(HEADED_ENV, "1");
+    } else {
+        cmd.env_remove(HEADED_ENV);
+    }
+    let out = cmd.output().await.with_context(|| format!("无法运行 {command}"))?;
     Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)))
 }
 
@@ -706,7 +719,7 @@ async fn build_scaffold_task<A: Approver>(app: &mut AppData, work: &Work<'_>, ta
     let instruction = format!(
         "这个任务由你亲自搭：{} {}。按总体设计（docs/技术设计/总体设计.md）和这个需求的设计 {design}，建工程结构、配置和脚本。\n\
          需要单元测试的：建一个能通过的冒烟测试，把测试命令接进 scripts/check，在 quality-gates.json 把 unit 标为“已接入”，填 command、entry、count_pattern、injection（真的故意弄失败一次确认 check 非零退出；需要编译的语言另填 build_command）；在 knowledge-map.json 登记代码目录和对应文档。\n\
-         需要集成测试的：按总体设计技术栈表里“集成测试”一行写的方式（浏览器、真实的桌面应用、模拟器或真实进程），把 scripts/e2e 搭成能启动真实产品并跑一个冒烟用例，测试名或描述里带用例编号；跑得通后在 quality-gates.json 把 e2e 标为“已接入”。\n\
+         需要集成测试的：按总体设计技术栈表里“集成测试”一行写的方式（浏览器、真实的桌面应用、模拟器或真实进程），把 scripts/e2e 搭成能启动真实产品并跑一个冒烟用例，测试名或描述里带用例编号；支持环境变量 CREWFORGE_HEADED=1 时用看得见的方式运行（浏览器开窗口），没设时不显示；跑得通后在 quality-gates.json 把 e2e 标为“已接入”。\n\
          只搭骨架，不实现业务功能，不改总体设计。做完运行 scripts/check。",
         task.id, task.title
     );
@@ -756,7 +769,8 @@ async fn setup_e2e<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A
     let instruction = "这个需求有集成用例，但项目的 e2e 门禁（集成测试）还没接入。按总体设计（docs/技术设计/总体设计.md）技术栈表里“集成测试”一行写的方式（浏览器、真实的桌面应用、模拟器或真实进程）接好：\n\
         1. scripts/e2e 依次做环境检查（起不来就失败）、准备、运行项目已有的集成测试、清理；测试名或描述里带用例编号，输出逐条列出每个测试（比如 Playwright 用 list 报告）；\n\
         2. 在 quality-gates.json 把 e2e 标为“已接入”，填 command（原样出现在 entry 里）、entry、count_pattern（唯一的捕获组是执行的测试数）、injection（真的故意弄失败一个集成测试，确认 scripts/e2e 非零退出，再还原，写明日期和做法）；\n\
-        3. scripts/verify 里不再跳过 e2e，改为调用 scripts/e2e。\n\
+        3. scripts/verify 里不再跳过 e2e，改为调用 scripts/e2e；\n\
+        4. 支持环境变量 CREWFORGE_HEADED=1：设了就用看得见的方式运行（浏览器开窗口，比如 Playwright 的 headless 设为 false），没设时照常不显示（流程里自动跑的都不设）。桌面应用、模拟器本来就有界面的，可以不管这个变量。\n\
         不要实现业务功能，不改测试和用例的内容。已有的集成测试有失败的不用修（之后的“测试”步骤会处理），但要确认它们真的跑起来了。做完运行 scripts/e2e。";
     let out = execute(app, work, work.id, Role::Developer, instruction, Mode::Setup, "setup_e2e", approver, observer).await?;
     ensure_ok(&out, Role::Developer)?;

@@ -214,7 +214,8 @@ fn case_files(root: &Path) -> Result<Vec<String>> {
 
 /// 在项目主目录跑测试命令，记下范围内自动用例的结果。不改任何文件、不改状态；测试失败不算出错。
 /// 没跑成时原因也记进事件（用例页从那里读），再把错误交给调用方。
-pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, layer: Layer, observer: &dyn Observer) -> Result<()> {
+/// `headed`：集成层用看得见的方式跑（见 `implement::HEADED_ENV`），人手动运行、要看着跑时用。
+pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, layer: Layer, headed: bool, observer: &dyn Observer) -> Result<()> {
     let outcome = async {
         let auto: Vec<_> = Repo::open(&project.path)?
             .cases()?
@@ -233,7 +234,7 @@ pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, layer: Lay
                 Scope::Case(id) => bail!("用例 {id} 不在主分支上，或者是人工验证的"),
             }
         }
-        implement::run_layer(&project.path, &auto, layer).await
+        implement::run_layer_with(&project.path, &auto, layer, headed).await
     }
     .await;
     let scope = match scope {
