@@ -50,6 +50,8 @@ pub const WAITING: &str = "等前置";
 
 /// 回复以它开头表示缺前置需求，后面每行“- 名称：目标”。只在设计阶段。
 pub const PREREQ_PREFIX: &str = "缺前置需求：";
+/// 任务清单里架构师替人定下、要人确认的事项一节的标题
+pub const DECISIONS: &str = "## 待提出人决定";
 
 /// 回复以它开头表示需要先改架构，后面写原因。设计阶段是架构师说，实施阶段是开发说。
 pub const ARCH_PREFIX: &str = "需要改架构：";
@@ -147,6 +149,9 @@ pub struct MergeResolved {
 pub struct Proposal {
     pub name: String,
     pub goal: String,
+    /// 前置是已有的需求时，它的编号：不新建，只写进依赖需求。新需求是空
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub existing: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -175,6 +180,8 @@ pub struct View {
     /// 最后合并时并主分支有冲突、开发解决了：有冲突的文件，和其中要人看的测试、用例和文档。
     /// 只在解决之后、再次点“继续：合并”之前给出；没有是 None
     pub merge_resolved: Option<MergeResolved>,
+    /// 任务清单里“待提出人决定”一节的内容（Markdown）；没有是空
+    pub decisions: String,
     /// 旧流程里开发对设计的复核意见（现在由三方核对取代，老需求还能看）
     pub review: String,
     /// 最近一轮三方核对的意见；还没核对过是空
@@ -320,6 +327,10 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         arch_updated,
         assessment,
         merge_resolved,
+        decisions: {
+            let file = requirement.path.file_name().map(|f| dir.join("docs/任务").join(f));
+            file.and_then(|f| std::fs::read_to_string(f).ok()).map(|t| section_after(&t, DECISIONS)).unwrap_or_default()
+        },
         tasks: {
             let events = app.events()?.events;
             repo.tasks(id)?
@@ -356,6 +367,15 @@ fn latest_checks(app: &AppData, project: &Project, id: &str) -> Result<Vec<Check
         Some(event) => serde_json::from_value(event.data["results"].clone()).context("核对意见的记录读不出来"),
         None => Ok(Vec::new()),
     }
+}
+
+/// `heading` 那一行之后、下一个一级或二级标题之前的内容（去掉首尾空行）；没有这一节是空。
+fn section_after(text: &str, heading: &str) -> String {
+    let mut lines = text.lines().skip_while(|l| l.trim() != heading);
+    if lines.next().is_none() {
+        return String::new();
+    }
+    lines.take_while(|l| !(l.starts_with("# ") || l.starts_with("## "))).collect::<Vec<_>>().join("\n").trim().to_string()
 }
 
 fn markdown_in(root: &Path, dir: &str) -> Vec<PathBuf> {
@@ -406,7 +426,38 @@ fn clean_proposal(name: &str, goal: &str) -> Option<Proposal> {
     let name: String = name.chars().filter(|c| !"/\\`:()[]#*".contains(*c)).collect();
     let name = name.trim().trim_start_matches('.').to_string();
     let goal = goal.trim().to_string();
-    (!name.is_empty() && !goal.is_empty()).then_some(Proposal { name, goal })
+    (!name.is_empty() && !goal.is_empty()).then_some(Proposal { name, goal, existing: String::new() })
+}
+
+/// 缺前置的回复：每行“- 名称：目标”是新需求，“- 需求 004”指已有的需求（找不到这个编号的不算）。
+fn parse_prerequisites(reply: &str, all: &[Summary], id: &str) -> Vec<Proposal> {
+    reply
+        .lines()
+        .filter_map(|line| {
+            let item = line.trim().strip_prefix("- ")?;
+            if let Some(rest) = item.strip_prefix("需求") {
+                let number: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+                if !number.is_empty() {
+                    let found = all.iter().find(|s| s.id == number && s.id != id)?;
+                    return Some(Proposal { name: found.name.clone(), goal: format!("已有需求 {}（{}）", found.id, found.status), existing: found.id.clone() });
+                }
+            }
+            let (name, goal) = item.split_once(['：', ':'])?;
+            clean_proposal(name, goal)
+        })
+        .collect()
+}
+
+/// 最近一次缺前置的建议是在哪一步提的：设计（design）或拆任务（split）。
+fn prereq_stage(app: &AppData, project: &Project, id: &str) -> Result<String> {
+    Ok(app
+        .events()?
+        .events
+        .into_iter()
+        .rev()
+        .find(|e| e.kind == "prereq_suggested" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
+        .and_then(|e| e.data["stage"].as_str().map(str::to_string))
+        .unwrap_or_else(|| "design".into()))
 }
 
 /// 回复里“- 名称：目标”的各行。
@@ -488,6 +539,10 @@ pub async fn confirm_prereq(app: &mut AppData, project: &Project, id: &str, edit
         Some(items) => {
             let mut cleaned = Vec::new();
             for (n, item) in items.iter().enumerate() {
+                if !item.existing.is_empty() {
+                    cleaned.push(item.clone());
+                    continue;
+                }
                 cleaned.push(clean_proposal(&item.name, &item.goal).with_context(|| format!("第 {} 项的名称或目标是空的", n + 1))?);
             }
             if cleaned.is_empty() {
@@ -496,18 +551,41 @@ pub async fn confirm_prereq(app: &mut AppData, project: &Project, id: &str, edit
             cleaned
         }
     };
+    let all = list(app.root(), project)?;
+    if let Some(bad) = proposals.iter().find(|p| !p.existing.is_empty() && (p.existing == id || !all.iter().any(|s| s.id == p.existing))) {
+        bail!("前置里的需求 {} 不存在，或者就是这个需求", bad.existing);
+    }
     let mut made = Vec::new();
-    for p in &proposals {
+    for p in proposals.iter().filter(|p| p.existing.is_empty()) {
         made.push(create_requirement(project, &p.name, &requirement.level, &p.goal).await?);
     }
     let mut depends = requirement.depends.clone();
-    depends.extend(made.iter().map(|s| s.id.clone()));
+    for dep in made.iter().map(|s| s.id.clone()).chain(proposals.iter().map(|p| p.existing.clone()).filter(|e| !e.is_empty())) {
+        if !depends.contains(&dep) {
+            depends.push(dep);
+        }
+    }
     {
         // 依赖和状态写在需求分支上，合并时一起进主分支
         ensure_clean(&worktree).await?;
         let repo = Repo::open(&worktree)?;
         repo.set_requirement_depends(id, &depends)?;
         commit_file(&worktree, &repo.requirement(id)?.path, &format!("需求 {id}：依赖需求 {}", depends.join("、"))).await?;
+        // 拆任务时提的：前置做完后要回到设计重走，之前的批准和任务清单作废（git 历史里有）
+        if prereq_stage(app, project, id)? == "split" {
+            let path = repo.requirement(id)?.path;
+            let text = std::fs::read_to_string(&path)?;
+            let unapproved: String = text.split_inclusive('\n').filter(|l| !l.starts_with("批准：")).collect();
+            if unapproved != text {
+                std::fs::write(&path, unapproved)?;
+                commit_file(&worktree, &path, &format!("需求 {id}：等前置，取消批准")).await?;
+            }
+            let tasks = worktree.join("docs/任务").join(path.file_name().context("需求文件名无效")?);
+            if tasks.is_file() {
+                std::fs::remove_file(&tasks)?;
+                commit_file(&worktree, &tasks, &format!("需求 {id}：等前置，任务清单作废")).await?;
+            }
+        }
     }
     set_status(&worktree, id, WAITING).await?;
     let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
@@ -522,8 +600,10 @@ pub async fn decline_prereq(app: &mut AppData, project: &Project, id: &str) -> R
     if status != CONFIRM_PREREQ {
         bail!("现在的状态是“{status}”，没有要确认的前置需求");
     }
-    app.append_event("prereq_declined", Some(&project.id), json!({"requirement": id}))?;
-    set_status(&worktree, id, DESIGN).await
+    // 拆任务时提的：不补就回到拆任务，按现有的拆
+    let stage = prereq_stage(app, project, id)?;
+    app.append_event("prereq_declined", Some(&project.id), json!({"requirement": id, "stage": stage}))?;
+    set_status(&worktree, id, if stage == "split" { SPLIT } else { DESIGN }).await
 }
 
 /// 实施中架构师说不改架构就得改设计：人确认后退回设计。去掉批准、删掉任务清单（git 历史里有），
@@ -798,7 +878,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason, "by": Role::Architect.name()}))?;
                 set_status(&worktree, id, CONFIRM_ARCH).await?;
             } else if !scaffold && !prereq_declined && out.result.text.trim_start().starts_with(PREREQ_PREFIX) {
-                let items = parse_proposals(&out.result.text);
+                let items = parse_prerequisites(&out.result.text, &list(app.root(), project)?, id);
                 if items.is_empty() {
                     bail!("架构师说缺前置需求，但没有按“- 名称：目标”列出。它的回复：{}", out.result.text);
                 }
@@ -874,6 +954,8 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         SPLIT => {
             // 点“继续”走到这里，就是人通过了设计、用例和测试：记下批准，再拆任务。红着的测试不合进主分支，一直留在需求分支上
             ensure_clean(&worktree).await?;
+            // 先并主分支：写设计之后别的需求可能已经合进去了，拆任务要看现在的代码（冲突时停下，列出文件）
+            crate::implement::sync_with_base(&crate::implement::Work::open(app, project, id).await?).await?;
             check_structure(&worktree).await?;
             if !std::fs::read_to_string(&requirement.path)?.lines().any(|l| l.starts_with("批准：")) {
                 let today = std::process::Command::new("date").arg("+%F").output()?;
@@ -893,13 +975,36 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     Some(missing) if !repo.tasks(id)?.is_empty() => format!("设计、用例和测试已经通过，docs/任务/{file} 里的任务清单没有覆盖用例 {missing}。改这份清单（格式不变），把需求拆成任务，让每个用例至少被一个任务覆盖，括号里写上它。不要改设计、用例和测试。"),
                     _ => format!("设计、用例和测试已经通过。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过（没有用例的需求，括号不写），没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个用例至少被一个任务覆盖。不要改设计、用例和测试。"),
                 };
-                let instruction = if reopened(app, project, id)?.is_some() {
+                let mut instruction = if reopened(app, project, id)?.is_some() {
                     format!("{instruction}\n\n这个需求在实施时退回过设计，分支上已经有退回前的一部分实现（看代码）。按改后的设计，只列还要做或要改的任务；已经做好、不用改的不要再列，但它的用例仍要写进某个任务的括号里（实现时确认它通过）。")
                 } else {
                     instruction
                 };
+                instruction.push_str(&format!("\n\n替提出人定下、要他确认的事项，写在任务清单最后的 `{DECISIONS}` 一节（每项一行；没有就不写这一节），开始实施前会单独列给他看。"));
+                let all = list(app.root(), project)?;
+                let declined_here = app.events()?.events.iter().any(|e| e.kind == "prereq_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id && e.data["stage"] == "split");
+                if declined_here {
+                    instruction.push_str("\n\n提出人已经决定不补前置，按现有的拆任务，不要再提缺前置需求。");
+                } else {
+                    let others: Vec<String> = all.iter().filter(|s| s.id != id && !finished(&s.status)).map(|s| format!("- 需求 {} {}（{}）", s.id, s.name, s.status)).collect();
+                    let others = if others.is_empty() { "（没有）".to_string() } else { others.join("\n") };
+                    instruction.push_str(&format!(
+                        "\n\n动笔前先核对前提：分支已经并进了主分支的最新代码，已完成的需求看 docs/需求/ 和代码。其他未完成的需求：\n{others}\n\
+                         如果设计里写的前提（依赖的需求、停止条件）和现在的代码对不上，或者要做的事属于别的需求、不在这个需求的设计范围里，不要塞进任务清单，什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置单独一行：已有的需求写“- 需求 004”，要新建的写“- 名称：业务目标”。"
+                    ));
+                }
                 let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
                 ensure_committed(&out, Role::Architect)?;
+                if !declined_here && out.result.text.trim_start().starts_with(PREREQ_PREFIX) {
+                    let items = parse_prerequisites(&out.result.text, &all, id);
+                    if items.is_empty() {
+                        bail!("架构师说缺前置需求，但没有按“- 需求 004”或“- 名称：目标”列出。它的回复：{}", out.result.text);
+                    }
+                    app.append_event("prereq_suggested", Some(&project.id), json!({"requirement": id, "items": items, "text": out.result.text, "stage": "split"}))?;
+                    set_status(&worktree, id, CONFIRM_PREREQ).await?;
+                    observer.changed();
+                    return Ok(());
+                }
                 if repo.tasks(id)?.is_empty() {
                     bail!("架构师没有写出可识别的任务清单。它的回复：{}", out.result.text);
                 }

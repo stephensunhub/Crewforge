@@ -445,7 +445,7 @@ async fn the_split_can_be_edited_before_confirming() {
     f.fake(SUGGEST, "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "待确认拆分", "{}", f.view().error);
-    let item = |name: &str, goal: &str| flow::Proposal { name: name.into(), goal: goal.into() };
+    let item = |name: &str, goal: &str| flow::Proposal { name: name.into(), goal: goal.into(), existing: String::new() };
 
     // 不合格的改法都拒绝，而且什么都没建
     let rejected = [
@@ -616,7 +616,7 @@ async fn when_the_prerequisites_are_done_the_design_is_checked_against_what_they
     flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
     f.fake(PREREQ, "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
-    flow::confirm_prereq(&mut f.app, &f.project, "001", Some(vec![Proposal { name: "支付平台".into(), goal: "能下单和支付".into() }])).await.unwrap();
+    flow::confirm_prereq(&mut f.app, &f.project, "001", Some(vec![Proposal { name: "支付平台".into(), goal: "能下单和支付".into(), existing: String::new() }])).await.unwrap();
     assert_eq!(f.view().waiting_on, ["002"], "改过后只留一项");
 
     // 前置在主分支上完成
@@ -646,7 +646,7 @@ async fn declining_the_prerequisite_writes_the_design_and_prerequisites_need_at_
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "待确认前置");
     assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", Some(vec![])).await.is_err(), "一个都不留不行");
-    assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", Some(vec![Proposal { name: " ".into(), goal: "x".into() }])).await.is_err(), "名称为空不行");
+    assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", Some(vec![Proposal { name: " ".into(), goal: "x".into(), existing: String::new() }])).await.is_err(), "名称为空不行");
     assert_eq!(f.view().summary.status, "待确认前置");
 
     flow::decline_prereq(&mut f.app, &f.project, "001").await.unwrap();
@@ -804,4 +804,69 @@ async fn the_tester_can_ask_for_an_architecture_change_and_declining_sends_the_r
     assert!(f.messages().contains("你之前对这个提案的评估") && f.messages().contains("现有的数据库表"), "改设计时带着评估的方案");
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
+}
+
+/// 拆任务时架构师说：前提不成立，要等已有的需求 002。
+const SPLIT_NEEDS_002: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"缺前置需求：\n- 需求 002","usage":{}}'; exit 0"#;
+
+/// 走到“拆任务”：写设计、写用例。
+async fn to_split(f: &mut Fixture, seen: &Roles) {
+    for _ in 0..2 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, seen).await.unwrap();
+    }
+    assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
+}
+
+#[tokio::test]
+async fn splitting_sees_main_and_can_wait_for_an_existing_requirement() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    flow::create_requirement(&f.project, "支付", "M", "能下单和支付").await.unwrap();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT_NEEDS_002);
+    to_split(&mut f, &seen).await;
+    // 写完设计之后，别的需求合进了主分支
+    std::fs::write(f.project.path.join("平台.md"), "# 平台\n").unwrap();
+    commit_all(&f.project.path, "别的需求合进来");
+
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    assert!(worktree.join("平台.md").is_file(), "拆任务前并了主分支");
+    assert!(f.messages().contains("其他未完成的需求") && f.messages().contains("需求 002 支付"), "拆任务时列出其他需求");
+    let view = f.view();
+    assert_eq!(view.summary.status, "待确认前置", "{}", view.error);
+    assert_eq!(view.proposals.iter().map(|p| (p.name.as_str(), p.existing.as_str())).collect::<Vec<_>>(), [("支付", "002")]);
+
+    // 确认：不新建，只依赖已有的 002；之前的批准作废，任务清单没写
+    let made = flow::confirm_prereq(&mut f.app, &f.project, "001", None).await.unwrap();
+    assert!(made.is_empty(), "已有的需求不新建");
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap().len(), 2);
+    let view = f.view();
+    assert_eq!(view.summary.status, "等前置");
+    assert_eq!(view.waiting_on, ["002"]);
+    assert!(!view.requirement.content.contains("批准："), "前置做完要重走设计，批准作废");
+    assert!(view.tasks.is_empty());
+}
+
+#[tokio::test]
+async fn declining_a_prerequisite_raised_while_splitting_goes_back_to_splitting() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    flow::create_requirement(&f.project, "支付", "M", "能下单和支付").await.unwrap();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT_NEEDS_002);
+    to_split(&mut f, &seen).await;
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待确认前置");
+
+    flow::decline_prereq(&mut f.app, &f.project, "001").await.unwrap();
+    assert_eq!(f.view().summary.status, "拆任务", "不补就回到拆任务，不回设计");
+    let decided = "mkdir -p docs/任务; printf '# 001 退款 任务\\n\\n- [ ] 001-1 实现（C-退款-001）\\n\\n## 进度\\n\\n## 待提出人决定\\n\\n- 支付先用假的接口\\n' > docs/任务/001-退款.md";
+    f.fake(ARCHITECT, "true", TESTER, decided);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "核对", "{}", view.error);
+    assert!(f.messages().contains("不要再提缺前置需求"));
+    assert_eq!(view.decisions, "- 支付先用假的接口", "待提出人决定单独给出");
+    assert!(f.messages().contains("## 待提出人决定"), "拆任务提示里写了这一节的格式");
 }

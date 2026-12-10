@@ -287,6 +287,8 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
     let requirement = work.requirement()?;
     match requirement.status.as_str() {
         READY => {
+            // 开始实施前再并一次主分支：拆任务之后别的需求可能又合进去了（冲突时停下，列出文件）
+            sync_with_base(&work).await?;
             flow::set_status(&work.worktree, id, BUILDING).await?;
             observer.changed();
         }

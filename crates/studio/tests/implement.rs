@@ -693,3 +693,12 @@ async fn files_git_merged_by_itself_are_not_counted_as_the_developers_changes() 
     let smoke = std::fs::read_to_string(worktree(&f).join("tests/test_smoke.py")).unwrap();
     assert!(smoke.contains("主分支加的") && smoke.contains("需求分支加的"), "两边的改动都在");
 }
+
+#[tokio::test]
+async fn starting_implementation_merges_main_first() {
+    let mut f = fixture("M", true).await;
+    commit_main(&f, &[("docs/别的需求.md", "# 别的需求先合进来了\n")]);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert!(worktree(&f).join("docs/别的需求.md").is_file(), "开始实施前并了主分支");
+}

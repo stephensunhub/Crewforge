@@ -230,10 +230,12 @@ function SplitEditor({ proposals, onConfirm, onDecline, min = 2, confirmLabel = 
         {items.map((p, i) => (
           <div key={i} className="studio-split-item">
             <div className="row">
-              <input value={p.name} onChange={(e) => change(i, { name: e.target.value })} aria-label={`第 ${i + 1} 个需求的名称`} />
+              {p.existing
+                ? <span title="已有的需求，不新建，只登记为依赖"><StateIcon name="layers" /> 已有需求 {p.existing} {p.name}</span>
+                : <input value={p.name} onChange={(e) => change(i, { name: e.target.value })} aria-label={`第 ${i + 1} 个需求的名称`} />}
               {items.length > min && <button className="link" onClick={() => setItems((old) => old.filter((_, n) => n !== i))} title="去掉" aria-label="去掉"><StateIcon name="trash" /></button>}
             </div>
-            <textarea value={p.goal} rows={2} onChange={(e) => change(i, { goal: e.target.value })} aria-label={`第 ${i + 1} 个需求的目标`} />
+            {p.existing ? <div className="hint">{p.goal}</div> : <textarea value={p.goal} rows={2} onChange={(e) => change(i, { goal: e.target.value })} aria-label={`第 ${i + 1} 个需求的目标`} />}
           </div>
         ))}
       </div>
@@ -359,7 +361,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         <div>核对发现了问题，详细看中间的“核对意见”。在下面写意见交给架构师（设计、任务）或测试（用例、测试），核对意见会一起带上，改完回到核对再看一轮；觉得不用改，点继续进入任务就绪。</div>
         {view.checks.map((c) => <div key={c.role} className={`note ${c.ok ? "" : "warn"}`}><b>{c.role}：{c.ok ? "核对通过" : "有问题"}</b>{!c.ok && <Md text={c.text} compact />}</div>)}
       </>, act("不用改，进入任务就绪", onAdvance)]
-    : status === "待实施" ? ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)]
+    : status === "待实施" ? (view.decisions
+      ? [<><div>任务清单就绪。架构师替你定下了这些事，开始实施前请看过，点继续就等于认可。</div><div className="note warn"><b>待提出人决定</b><Md text={view.decisions} compact /></div></>, act("看过待决定事项，继续：执行全部任务", onImplement)]
+      : ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)])
     : status === "测试" ? [view.merge_resolved
         ? <>把主分支并进来时有冲突，开发已按“主分支为准”解决（{view.merge_resolved.files.join("、")}）。下一步：跑全部测试，不过就让开发改，之后再请你看一次。</>
         : "任务都实现了，没有合并。下一步：跑全部测试，不过就让开发改。", act("继续：跑测试", onImplement)]

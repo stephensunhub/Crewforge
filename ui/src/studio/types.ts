@@ -9,7 +9,8 @@ export interface Summary { id: string; name: string; level: string; status: stri
 export interface Doc { path: string; content: string }
 export interface TaskItem { id: string; title: string; state: string; cases: string[]; depends: string[]; phase: string; blocked: string }
 export interface CaseItem { id: string; title: string; verify: string; path: string; body: string; result: string }
-export interface Proposal { name: string; goal: string }
+/** 建议拆出或补的需求。existing：前置是已有的需求时它的编号（不新建，只登记依赖） */
+export interface Proposal { name: string; goal: string; existing?: string }
 /** 架构师对提案的评估。verdict：要改架构时是 改架构 | 改设计 | 换做法，测试有误时是 改测试 | 改用例 | 改实现 | 改设计；认不出来是空。error 非空表示评估没做成 */
 export interface Assessment { verdict: string; text: string; error: string }
 /** 用例页：整个项目的用例，按业务功能分组（读主分支） */
@@ -35,6 +36,8 @@ export interface View {
   assessment: Assessment | null;
   /** 最后合并时并主分支有冲突、开发已解决：有冲突的文件，和其中要人看的测试、用例和文档；再次点“继续：合并”后为 null */
   merge_resolved: { files: string[]; reviewed: string[] } | null;
+  /** 任务清单里“待提出人决定”一节（Markdown）；没有是空 */
+  decisions: string;
   review: string;
   /** 最近一轮三方核对的意见 */
   checks: { role: string; ok: boolean; text: string }[];
