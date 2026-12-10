@@ -270,8 +270,8 @@ export default function Studio() {
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
-  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
-  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
+  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
+  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";

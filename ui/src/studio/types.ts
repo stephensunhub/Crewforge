@@ -2,7 +2,7 @@
 export interface Company { id: string; name: string; description: string }
 export interface Project { id: string; company_id: string; name: string; description: string; path: string }
 export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string }
-export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "prereq" | "arch" | "stopped" | "chat" }
+export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "prereq" | "arch" | "stopped" | "chat" | "check" }
 export interface Quota { status: string; five_hour: number | null; seven_day: number | null; at: number }
 export interface Overview { companies: Company[]; projects: Project[]; approvals: Approval[]; running: [string, string][]; attention: Attention[]; quota: Quota | null }
 export interface Summary { id: string; name: string; level: string; status: string; tasks_done: number; tasks_total: number }
@@ -36,6 +36,8 @@ export interface View {
   /** 最后合并时并主分支有冲突、开发已解决：有冲突的文件，和其中要人看的测试、用例和文档；再次点“继续：合并”后为 null */
   merge_resolved: { files: string[]; reviewed: string[] } | null;
   review: string;
+  /** 最近一轮三方核对的意见 */
+  checks: { role: string; ok: boolean; text: string }[];
   error: string;
   branch: string;
   diff: string;

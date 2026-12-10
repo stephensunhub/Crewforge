@@ -6,29 +6,29 @@ import { Transcript } from "./Transcript";
 import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
 /** 每一步停下等你点“继续”：点继续就等于认可了上一步。 */
-export const STEPS = ["设计", "用例", "复核", "拆任务", "待实施", "实施中", "测试", "完成"];
-export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 用例: "写用例+测试", 复核: "开发复核", 拆任务: "拆任务", 待实施: "任务就绪", 实施中: "实现", 测试: "测试", 待审: "待合并", 完成: "完成", 待批准: "拆任务", 待确认拆分: "确认拆分", 待确认前置: "确认前置", 等前置: "等前置", 待确认架构: "确认架构", 已拆分: "已拆分" };
+export const STEPS = ["设计", "用例", "拆任务", "核对", "待实施", "实施中", "测试", "完成"];
+export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 用例: "写用例+测试", 复核: "拆任务", 拆任务: "拆任务", 核对: "三方核对", 核对有问题: "核对有问题", 待实施: "任务就绪", 实施中: "实现", 测试: "测试", 待审: "待合并", 完成: "完成", 待批准: "拆任务", 待确认拆分: "确认拆分", 待确认前置: "确认前置", 等前置: "等前置", 待确认架构: "确认架构", 已拆分: "已拆分" };
 /** 不会再往下走的状态 */
 export const finished = (status: string) => status === "完成" || status === "已拆分";
 
-type Tab = "需求" | "复核意见" | "改动";
-const TABS: Tab[] = ["需求", "复核意见", "改动"];
-const TAB_ICON: Record<Tab, string> = { 需求: "doc", 复核意见: "search", 改动: "diff" };
+type Tab = "需求" | "核对意见" | "改动";
+const TABS: Tab[] = ["需求", "核对意见", "改动"];
+const TAB_ICON: Record<Tab, string> = { 需求: "doc", 核对意见: "search", 改动: "diff" };
 
 export function Diff({ text }: { text: string }) {
   return <pre className="diff">{text.split("\n").map((line, i) => <div key={i} className={line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith("@@") ? "hunk" : ""}>{line || " "}</div>)}</pre>;
 }
 
-/** 当前在第几步：骨架需求的需求和任务都是架构师的，没有开发复核和测试写用例。 */
+/** 当前在第几步：骨架需求的需求和任务都是架构师的，没有测试写用例和三方核对。 */
 export function stepOf(status: string, level: string) {
-  const steps = level === "架构" ? STEPS.filter((s) => s !== "复核" && s !== "用例" && s !== "测试") : STEPS;
-  const step = steps.indexOf(status === "待审" ? (level === "架构" ? "实施中" : "测试") : status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" ? "设计" : status === "待批准" ? "拆任务" : status);
+  const steps = level === "架构" ? STEPS.filter((s) => s !== "核对" && s !== "用例" && s !== "测试") : STEPS;
+  const step = steps.indexOf(status === "待审" ? (level === "架构" ? "实施中" : "测试") : status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" ? "设计" : status === "待批准" || status === "复核" ? "拆任务" : status === "核对有问题" ? "核对" : status);
   return { steps, step };
 }
 
 function Progress({ status, level }: { status: string; level: string }) {
   const { steps, step } = stepOf(status, level);
-  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构") ? status : s];
+  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" || status === "核对有问题") ? status : s];
   return (
     <ol className="progress" aria-label="进度">
       {steps.map((s, i) => (
@@ -104,8 +104,13 @@ export function RequirementView({ detail, item, onPick, onImplementTask }: { det
         <Md text={found.body} />
       </div>
     );
-  } else if (tab === "复核意见") {
-    body = view.review ? <Md text={view.review} /> : <div className="hint">开发还没复核。</div>;
+  } else if (tab === "核对意见") {
+    body = view.checks.length > 0 ? view.checks.map((c) => (
+      <section key={c.role} className="studio-doc">
+        <h3><StateIcon name={c.ok ? "check-circle" : "alert"} label={c.ok ? "核对通过" : "有问题"} /> {c.role}</h3>
+        <Md text={c.text} />
+      </section>
+    )) : view.review ? <><div className="hint">旧流程的开发复核意见</div><Md text={view.review} /></> : <div className="hint">拆完任务后，架构师、测试、开发会一起核对，意见在这里。</div>;
   } else {
     body = view.diff ? <>
       {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
@@ -194,7 +199,7 @@ export function NewRequirement({ onCreate }: { onCreate: (name: string, level: s
       <Stream version="new">
         <div className="chat-intro">
           <b>新需求</b>
-          <div className="hint">说一句要做什么。每一步做完都停下，看过点“继续”才进入下一步：架构师写设计 → 测试写用例和测试 → 开发复核 → 拆任务 → 实现 → 测试 → 完成。会消耗模型额度。</div>
+          <div className="hint">说一句要做什么。每一步做完都停下，看过点“继续”才进入下一步：架构师写设计 → 测试写用例和测试 → 拆任务 → 三方核对 → 实现 → 测试 → 完成。会消耗模型额度。</div>
           <div className="hint">小改动用上面的 Vibe，不用建需求。</div>
         </div>
       </Stream>
@@ -285,7 +290,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const about = subject.startsWith("用例") ? "测试" : subject === "设计" ? "架构师" : "";
   useEffect(() => { if (about) setRole(about); }, [about]);
   // 拆任务之前（还没有任务）设计、用例都能改；点了继续进入下一步就等于认可
-  const early = ["设计", "用例", "复核", "拆任务", "待批准"].includes(status) && view.tasks.length === 0;
+  // 拆完任务后核对阶段也能改，改完再核对一轮
+  const early = (["设计", "用例", "复核", "拆任务", "待批准"].includes(status) && view.tasks.length === 0) || status === "核对" || status === "核对有问题";
   const writing = !running && (blocked !== undefined || early);
   // 每个状态点“继续”做什么
   const next = (): (() => void) | null => status === "待审" ? onAccept
@@ -347,8 +353,12 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "已拆分" ? ["已经拆成其他需求，这个到此为止。", null]
     : status === "设计" ? ["需求建好了。下一步：架构师写设计。", act("继续：写设计", onAdvance)]
     : status === "用例" ? ["设计写好了，在左边看。点继续就等于认可设计，下一步：测试写用例和测试代码（先让它们失败）。想改设计，直接在下面说。", act("继续：写用例和测试", onAdvance)]
-    : status === "复核" ? ["用例和测试写好了。点继续就等于认可它们，下一步：开发复核设计、用例和测试。", act("继续：开发复核", onAdvance)]
-    : status === "拆任务" || status === "待批准" ? ["开发复核完了，看看中间的“复核意见”。点继续就等于认可设计、用例和测试（之后不能再改），下一步：拆任务。", act("继续：拆任务", onAdvance)]
+    : status === "拆任务" || status === "待批准" || status === "复核" ? ["用例和测试写好了，在左边看。点继续就等于认可设计、用例和测试，下一步：架构师拆任务，拆完三方核对。想改，直接在下面说。", act("继续：拆任务", onAdvance)]
+    : status === "核对" ? ["任务拆好了，在左边看。下一步：架构师、测试、开发一起核对总体设计、需求、设计、任务和用例（只看不改），都通过就进入任务就绪。想先改，直接在下面说。", act("继续：三方核对", onAdvance)]
+    : status === "核对有问题" ? [<>
+        <div>核对发现了问题，详细看中间的“核对意见”。在下面写意见交给架构师（设计、任务）或测试（用例、测试），核对意见会一起带上，改完回到核对再看一轮；觉得不用改，点继续进入任务就绪。</div>
+        {view.checks.map((c) => <div key={c.role} className={`note ${c.ok ? "" : "warn"}`}><b>{c.role}：{c.ok ? "核对通过" : "有问题"}</b>{!c.ok && <Md text={c.text} compact />}</div>)}
+      </>, act("不用改，进入任务就绪", onAdvance)]
     : status === "待实施" ? ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)]
     : status === "测试" ? [view.merge_resolved
         ? <>把主分支并进来时有冲突，开发已按“主分支为准”解决（{view.merge_resolved.files.join("、")}）。下一步：跑全部测试，不过就让开发改，之后再请你看一次。</>
@@ -366,7 +376,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         { verdict: "改用例", node: choice("交给测试：改用例", "pencil", () => onUnblock("测试", `你已确认按架构师的评估改用例（业务规则）和对应的测试：\n${assessment?.text ?? ""}`), "评估作为意见交给测试，改用例和测试", !assessment || !!assessment.error) },
         { verdict: "改实现", node: choice("交给开发：改实现", "code", () => onUnblock("开发", `测试和用例没错，按架构师的评估改实现：\n${assessment?.text ?? ""}`), "评估作为意见交给开发", !assessment || !!assessment.error) },
         { verdict: "改设计", node: choice("退回设计", "undo", onReopenDesign, "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走") },
-      ])] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、复核、批准、拆任务；也可以在下面写意见交给开发或测试。`,
+      ])] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、批准、拆任务、核对；也可以在下面写意见交给开发或测试。`,
         act("退回设计", onReopenDesign)]
       : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
@@ -386,7 +396,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     <>
       <Stream version={`${status}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.error}`}>
         {goal && <Bubble from="你"><Md text={goal} compact /></Bubble>}
-        {/* 旧需求没有执行记录时，仍给出复核意见 */}
+        {/* 旧需求没有执行记录时，仍给出旧流程的复核意见 */}
         {entries.length === 0 && view.review && (
           <details className="chat-fold">
             <summary>开发的复核意见</summary>
@@ -536,7 +546,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="需求名称" aria-label="需求名称" />
             <button className="btn primary" disabled={!name.trim()} onClick={() => onConvert(name)} title="转成需求" aria-label="转成需求"><StateIcon name="forward" /> 转成需求</button>
           </div>
-          <div className="hint">转成需求后走设计、用例、复核、拆任务，每步点继续；这里改过的代码不带过去。</div>
+          <div className="hint">转成需求后走设计、用例、拆任务、核对，每步点继续；这里改过的代码不带过去。</div>
         </div>
       )}
       <Composer value={message} onChange={setMessage} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>

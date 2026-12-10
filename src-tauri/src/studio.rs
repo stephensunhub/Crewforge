@@ -339,7 +339,8 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
             let kind = match r.status.as_str() {
                 flow::MERGE_REVIEW => "review",
                 // 每一步做完都停下等人点“继续”
-                flow::CASES | flow::REVIEW | flow::SPLIT | flow::READY | flow::BUILDING | flow::TEST => "next",
+                flow::CASES | flow::SPLIT | flow::CHECK | flow::READY | flow::BUILDING | flow::TEST => "next",
+                flow::CHECK_ISSUES => "check",
                 flow::CONFIRM_SPLIT => "split",
                 flow::CONFIRM_PREREQ => "prereq",
                 // 前置都完成了才轮到人点“继续”；还在等的不用人处理

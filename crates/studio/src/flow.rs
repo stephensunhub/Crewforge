@@ -1,4 +1,4 @@
-//! spec 流程（设计第 5.1 节的 1～4 步）：架构师写设计 → 开发复核 → 测试写用例 → 人批准 → 架构师拆任务。
+//! spec 流程（设计第 5.1 节的 1～4 步）：架构师写设计 → 测试写用例和测试 → 人认可后架构师拆任务 → 三方核对。
 //!
 //! 一个需求只有一个设计（`docs/设计/` 下与需求同名）；`docs/技术设计/` 是按主题维护的现行设计，做完需求才并进去。
 //! 架构师认为需求里有几件能各自上线的事时不写设计，列出建议的需求等人确认。
@@ -18,11 +18,18 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 pub const DESIGN: &str = "设计";
-pub const REVIEW: &str = "复核";
+/// 旧流程里“开发复核”的状态；现在没有这一步，读到时有用例当作“拆任务”，没有当作“用例”
+pub(crate) const LEGACY_REVIEW: &str = "复核";
 pub const CASES: &str = "用例";
 /// 旧流程里“等人批准”的状态；现在没有这一步，读到时当作“拆任务”
 pub(crate) const LEGACY_APPROVAL: &str = "待批准";
 pub const SPLIT: &str = "拆任务";
+/// 任务拆好了，下一步架构师、测试、开发一起核对（只看不改）
+pub const CHECK: &str = "核对";
+/// 核对有人提出问题，等人决定交给谁改，或不改继续
+pub const CHECK_ISSUES: &str = "核对有问题";
+/// 核对时角色回复的第一行：没有问题
+pub const CHECK_PASS: &str = "核对通过";
 pub const READY: &str = "待实施";
 pub const BUILDING: &str = "实施中";
 /// 所有任务做完，下一步跑完整的测试
@@ -119,6 +126,15 @@ pub struct CaseItem {
     pub result: String,
 }
 
+/// 三方核对里一个角色的意见。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckItem {
+    pub role: String,
+    /// 回复第一行是“核对通过”
+    pub ok: bool,
+    pub text: String,
+}
+
 /// 合并冲突是怎么解决的。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MergeResolved {
@@ -159,8 +175,10 @@ pub struct View {
     /// 最后合并时并主分支有冲突、开发解决了：有冲突的文件，和其中要人看的测试、用例和文档。
     /// 只在解决之后、再次点“继续：合并”之前给出；没有是 None
     pub merge_resolved: Option<MergeResolved>,
-    /// 开发对设计的复核意见
+    /// 旧流程里开发对设计的复核意见（现在由三方核对取代，老需求还能看）
     pub review: String,
+    /// 最近一轮三方核对的意见；还没核对过是空
+    pub checks: Vec<CheckItem>,
     /// 最近一次停下的原因；之后又开始执行就清掉
     pub error: String,
     pub branch: String,
@@ -257,6 +275,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         .find(|e| e.kind == "review" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
         .and_then(|e| e.data["text"].as_str().map(str::to_string))
         .unwrap_or_default();
+    let checks = latest_checks(app, project, id)?;
     let error = stopped_because(app, project, id)?.or(broken).unwrap_or_default();
     let proposals = match requirement.status.as_str() {
         CONFIRM_SPLIT => proposed(app, project, id, "split_suggested")?,
@@ -316,6 +335,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
                 .collect()
         },
         review,
+        checks,
         error,
         branch: format!("req/{id}"),
         diff: String::new(),
@@ -327,6 +347,15 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
             .filter_map(|e| e.data["text"].as_str().map(str::to_string))
             .collect(),
     })
+}
+
+/// 最近一轮三方核对的意见。
+fn latest_checks(app: &AppData, project: &Project, id: &str) -> Result<Vec<CheckItem>> {
+    let found = app.events()?.events.into_iter().rev().find(|e| e.kind == "check" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+    match found {
+        Some(event) => serde_json::from_value(event.data["results"].clone()).context("核对意见的记录读不出来"),
+        None => Ok(Vec::new()),
+    }
 }
 
 fn markdown_in(root: &Path, dir: &str) -> Vec<PathBuf> {
@@ -498,7 +527,7 @@ pub async fn decline_prereq(app: &mut AppData, project: &Project, id: &str) -> R
 }
 
 /// 实施中架构师说不改架构就得改设计：人确认后退回设计。去掉批准、删掉任务清单（git 历史里有），
-/// 分支上已有的实现保留；之后设计、用例和测试、复核、批准、拆任务重走一遍。
+/// 分支上已有的实现保留；之后设计、用例和测试、批准、拆任务、核对重走一遍。
 pub async fn reopen_design(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
     let work = crate::implement::Work::open(app, project, id).await?;
     let requirement = work.requirement()?;
@@ -623,7 +652,7 @@ pub async fn advance<A: Approver>(app: &mut AppData, project: &Project, id: &str
     record(app, project, id, result, observer)
 }
 
-/// 按人的意见让架构师或测试修改。拆任务之前可用。
+/// 按人的意见让架构师或测试修改。拆任务之前可用；拆完任务后在核对阶段也可用，改完回到“核对”再核对一轮。
 pub async fn revise<A: Approver>(
     app: &mut AppData,
     project: &Project,
@@ -635,20 +664,37 @@ pub async fn revise<A: Approver>(
 ) -> Result<()> {
     let result = async {
         if role == Role::Developer {
-            bail!("拆任务之前只能让架构师或测试修改");
+            bail!("这里只能让架构师或测试修改");
         }
         let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
         let repo = Repo::open(&worktree)?;
         let status = repo.requirement(id)?.status;
-        if ![DESIGN, CASES, REVIEW, SPLIT, LEGACY_APPROVAL].contains(&status.as_str()) || !repo.tasks(id)?.is_empty() {
-            bail!("现在的状态是“{status}”，拆任务之后不能在这里修改设计、用例和测试");
+        let checking = [CHECK, CHECK_ISSUES].contains(&status.as_str());
+        if !checking && (![DESIGN, CASES, LEGACY_REVIEW, SPLIT, LEGACY_APPROVAL].contains(&status.as_str()) || !repo.tasks(id)?.is_empty()) {
+            bail!("现在的状态是“{status}”，拆任务之后只有核对时能在这里修改设计、任务、用例和测试");
         }
         let design = design_path(&repo.requirement(id)?)?;
-        let instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档（测试角色还包括按用例写的测试），并说明改了什么。这个需求的设计是 {design}。不要改状态。");
+        let mut instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档（测试角色还包括按用例写的测试），并说明改了什么。这个需求的设计是 {design}。不要改状态。");
+        if checking {
+            let file = repo.requirement(id)?.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
+            instruction.push_str(&format!("\n\n任务已经拆好（docs/任务/{file}）。改了设计或用例时，架构师要同时改任务清单（格式不变，每个用例至少被一个任务覆盖）。"));
+            let issues: Vec<String> = latest_checks(app, project, id)?.into_iter().filter(|c| !c.ok).map(|c| format!("【{}】\n{}", c.role, c.text)).collect();
+            if !issues.is_empty() {
+                instruction.push_str(&format!("\n\n三方核对提出的问题（供参考，以提出人的意见为准）：\n{}", issues.join("\n\n")));
+            }
+        }
         let out = step(app, project, id, role, &instruction, "revise", approver, observer).await?;
         ensure_committed(&out, role)?;
         if status != DESIGN {
             record_changes(project, &worktree, id).await?;
+        }
+        // 写完测试之后测试又改了：以改后的为准，实现时不能再改
+        if role == Role::Tester && status != DESIGN && status != CASES {
+            let commit = git(&worktree, &["rev-parse", "HEAD"]).await?;
+            app.append_event("tests_ready", Some(&project.id), json!({"requirement": id, "commit": commit, "by": "revise"}))?;
+        }
+        if checking {
+            set_status(&worktree, id, CHECK).await?;
         }
         Ok(())
     }
@@ -682,9 +728,9 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
     let repo = Repo::open(&worktree)?;
     let mut requirement = repo.requirement(id)?;
     // 旧流程留下的状态：待批准 = 设计、复核、用例都做完了，对应现在的“拆任务”；
-    // 旧顺序是先复核后写用例，复核时还没有用例的先去写用例和测试
-    if requirement.status == LEGACY_APPROVAL || (requirement.status == REVIEW && !has_cases(&repo, &requirement, id)) {
-        let next = if requirement.status == REVIEW { CASES } else { SPLIT };
+    // 复核这一步已经去掉：有用例的直接到拆任务，没有用例的（更早的顺序是先复核后写用例）先去写用例和测试
+    if requirement.status == LEGACY_APPROVAL || requirement.status == LEGACY_REVIEW {
+        let next = if requirement.status == LEGACY_REVIEW && !has_cases(&repo, &requirement, id) { CASES } else { SPLIT };
         set_status(&worktree, id, next).await?;
         requirement = repo.requirement(id)?;
     }
@@ -768,7 +814,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             } else {
                 ensure_one_design(project, &branch, &design, &out).await?;
                 if scaffold {
-                    // 需求和任务都是架构师的：不写用例和测试，不经开发复核，设计写完直接等“继续”去拆任务
+                    // 需求和任务都是架构师的：不写用例和测试，不经三方核对，设计写完直接等“继续”去拆任务
                     record_changes(project, &worktree, id).await?;
                     set_status(&worktree, id, SPLIT).await?;
                 } else {
@@ -823,13 +869,6 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             record_changes(project, &worktree, id).await?;
             let commit = git(&worktree, &["rev-parse", "HEAD"]).await?;
             app.append_event("tests_ready", Some(&project.id), json!({"requirement": id, "commit": commit}))?;
-            set_status(&worktree, id, REVIEW).await?;
-        }
-        REVIEW => {
-            let instruction = format!("复核这个需求的设计 {}、用例（docs/用例/）和按用例写的测试：设计能不能实现、和现行设计有没有矛盾、测试是不是真的覆盖了用例、有没有遗漏。只看不改。逐条列出问题并说明严重程度；没有问题就直接说没有。", design_path(&requirement)?);
-            let out = step(app, project, id, Role::Developer, &instruction, "review", approver, observer).await?;
-            ensure_committed(&out, Role::Developer)?;
-            app.append_event("review", Some(&project.id), json!({"requirement": id, "text": out.result.text}))?;
             set_status(&worktree, id, SPLIT).await?;
         }
         SPLIT => {
@@ -868,6 +907,48 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             if let Some(missing) = uncovered(&repo)? {
                 bail!("架构师改过任务清单，仍然没有覆盖用例 {missing}");
             }
+            // 骨架没有测试和开发参与，不做三方核对
+            set_status(&worktree, id, if requirement.level == ARCH_LEVEL { READY } else { CHECK }).await?;
+        }
+        CHECK => {
+            ensure_clean(&worktree).await?;
+            check_structure(&worktree).await?;
+            let covered: Vec<String> = repo.tasks(id)?.into_iter().flat_map(|t| t.cases).collect();
+            if repo.tasks(id)?.is_empty() {
+                bail!("没有任务清单，不能核对。请让架构师补上");
+            }
+            if let Some(missing) = requirement.cases.iter().find(|c| !covered.contains(c)) {
+                bail!("任务清单没有覆盖用例 {missing}，请让架构师改任务清单");
+            }
+            let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
+            let design = design_path(&requirement)?;
+            let common = format!(
+                "任务已经拆好，开始实现之前，架构师、测试、开发一起核对一遍。核对的内容：总体设计（docs/技术设计/总体设计.md，没有就跳过）、需求文件、这个需求的设计 {design}、任务清单 docs/任务/{file}、用例（docs/用例/ 里“需求”是 {id} 的）和按用例写的测试。只看不改。\n\
+                 回复第一行只写“{CHECK_PASS}”或“有问题”。有问题时之后逐条列出：问题在哪份文档、是什么、严重程度、建议谁改（架构师改设计或任务，测试改用例或测试）。不是问题的建议不要列。"
+            );
+            let focus = [
+                (Role::Architect, "你重点看：需求、设计和总体设计是否一致；任务是否覆盖设计里的全部改动，和设计对得上。"),
+                (Role::Tester, "你重点看：用例是否覆盖需求的停止条件和业务规则；每个用例有没有任务覆盖；测试是否对得上用例。"),
+                (Role::Developer, "你重点看：设计和任务能不能实现；任务的依赖顺序和粒度是否合适；测试能不能跑通，有没有写错或无法满足的地方。"),
+            ];
+            let mut results = Vec::new();
+            for (role, what) in focus {
+                let out = step(app, project, id, role, &format!("{common}\n\n{what}"), "check", approver, observer).await?;
+                // 核对只看不改，改了的都撤掉：三个角色轮流核对，留着会挡住下一次从架构师开始的核对
+                discard(&worktree, &out.forbidden).await?;
+                ensure_committed(&out, role)?;
+                let text = out.result.text.trim().to_string();
+                // 第一行不是“核对通过”的都当有问题，交给人看
+                let ok = text.lines().next().is_some_and(|l| l.trim().trim_end_matches(['。', '.']) == CHECK_PASS);
+                results.push(CheckItem { role: role.name().into(), ok, text });
+            }
+            let passed = results.iter().all(|c| c.ok);
+            app.append_event("check", Some(&project.id), json!({"requirement": id, "results": results}))?;
+            set_status(&worktree, id, if passed { READY } else { CHECK_ISSUES }).await?;
+        }
+        CHECK_ISSUES => {
+            // 人看过核对意见，决定不改：进入任务就绪
+            app.append_event("check_accepted", Some(&project.id), json!({"requirement": id}))?;
             set_status(&worktree, id, READY).await?;
         }
         _ => {}
@@ -893,10 +974,9 @@ async fn step<A: Approver>(
         Some(why) => format!("{instruction}\n\n上一次停下的原因，请一并处理：\n{why}"),
         None => instruction.to_string(),
     };
-    // 复核只看不改
-    // 复核只看不改；写用例和测试时测试角色可以加让它能编译的空实现
+    // 核对只看不改；写用例和测试时测试角色可以加让它能编译的空实现
     let mode = match purpose {
-        "review" => Mode::ReadOnly,
+        "check" => Mode::ReadOnly,
         "cases" => Mode::Stubs,
         _ => Mode::Normal,
     };
@@ -910,6 +990,18 @@ pub(crate) fn record(app: &mut AppData, project: &Project, id: &str, result: Res
     }
     observer.changed();
     result
+}
+
+/// 撤掉这次执行没有提交的改动（会话已经退回到执行前的提交）：原来有的文件恢复，新建的删掉。
+async fn discard(worktree: &Path, paths: &[String]) -> Result<()> {
+    for path in paths {
+        if git(worktree, &["cat-file", "-e", &format!("HEAD:{path}")]).await.is_ok() {
+            git(worktree, &["checkout", "-q", "HEAD", "--", path]).await?;
+        } else if worktree.join(path).is_file() {
+            std::fs::remove_file(worktree.join(path)).with_context(|| format!("无法删除 {path}"))?;
+        }
+    }
+    Ok(())
 }
 
 fn ensure_committed(out: &Outcome, role: Role) -> Result<()> {

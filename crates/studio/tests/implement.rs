@@ -548,20 +548,21 @@ async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_a
     assert!(worktree.join("src/a.py").is_file(), "已有实现保留");
     assert!(flow::reopen_design(&mut f.app, &f.project, "001").await.is_err(), "不在实施中不能再退回");
 
-    // 重走：架构师改设计 → 测试改用例（已有实现，测试通过也合格）→ 开发复核 → 批准并重新拆任务
+    // 重走：架构师改设计 → 测试改用例（已有实现，测试通过也合格）→ 批准并重新拆任务 → 三方核对
     let t = f.tmp.path().display();
     let script = format!(
         "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{t}/lines'\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
          case \"$*\" in\n\
          *你是架构师*) case \"$line\" in *拆成任务*) printf '# 001 退款 任务\\n\\n- [ ] 001-1 调整时限（C-退款-001）\\n\\n## 进度\\n' > docs/任务/001-退款.md ;; *) mkdir -p docs/设计; echo '# 退款：改成进程内缓存' > docs/设计/001-退款.md ;; esac ;;\n\
-         *你是测试*) echo '时限改为会话内。' >> docs/用例/退款.md ;;\n\
+         *你是测试*) case \"$line\" in *一起核对*) ;; *) echo '时限改为会话内。' >> docs/用例/退款.md ;; esac ;;\n\
          esac\n\
          echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"完成\",\"usage\":{{}}}}'\n"
     );
     let path = f.tmp.path().join("fake");
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for expected in ["用例", "复核", "拆任务", "待实施"] {
+    // 核对的回复第一行不是“核对通过”，都当有问题停下；人点继续进入任务就绪
+    for expected in ["用例", "拆任务", "核对", "核对有问题", "待实施"] {
         flow::advance(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
         assert_eq!(f.view().summary.status, expected, "{}", f.view().error);
     }

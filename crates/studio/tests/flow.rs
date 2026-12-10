@@ -1,4 +1,4 @@
-//! 假 CLI 走完 spec 流程：一句需求 → 设计 → 复核 → 用例 → 批准 → 任务清单。git 和项目检查用真的。
+//! 假 CLI 走完 spec 流程：一句需求 → 设计 → 用例和测试 → 批准并拆任务 → 三方核对。git 和项目检查用真的。
 
 use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
@@ -44,6 +44,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 const ARCHITECT: &str = "mkdir -p docs/设计; echo '# 退款' > docs/设计/001-退款.md";
 const TESTER: &str = "mkdir -p docs/用例 tests; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动　需求：001\\n\\n应当允许。\\n' > docs/用例/退款.md; printf '# C-退款-001\\n' > tests/test_refund.py";
+/// 开发核对时提出问题（自己给出回复；macOS 的 sh 里 echo 会把 \\n 变成换行，所以用 printf）
+const PROBLEM: &str = "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"有问题\\n测试的期望值写反了，建议测试改\",\"usage\":{}}'; exit 0";
 const SPLIT: &str = "mkdir -p docs/任务; printf '# 001 退款 任务\\n\\n- [ ] 001-1 实现（C-退款-001）\\n\\n## 进度\\n' > docs/任务/001-退款.md";
 
 fn fixture() -> Fixture {
@@ -60,7 +62,7 @@ impl Fixture {
         let script = format!(
             "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{log}'\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
              case \"$*\" in\n*你是架构师*) case \"$line\" in *拆成任务*) {split} ;; *) {architect} ;; esac ;;\n*你是测试*) {tester} ;;\n*你是开发*) {developer} ;;\nesac\n\
-             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"复核：没有问题\",\"usage\":{{}}}}'\n",
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"核对通过\",\"usage\":{{}}}}'\n",
             log = self.tmp.path().join("messages").display()
         );
         let path = self.tmp.path().join("fake");
@@ -68,6 +70,17 @@ impl Fixture {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), path.display())).collect();
         std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    /// 在需求分支上直接改状态，模拟停在某一步（含旧流程的状态）。
+    fn set_status(&self, from: &str, to: &str) {
+        let worktree = crewforge_engine::workspace::WorkspaceManager::new(self.app.root()).worktree_path(&self.project.path, "001");
+        let path = std::fs::read_dir(worktree.join("docs/需求")).unwrap().next().unwrap().unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&format!("状态：{from}")), "{text}");
+        std::fs::write(&path, text.replace(&format!("状态：{from}"), &format!("状态：{to}"))).unwrap();
+        git(&worktree, &["add", "-A"]);
+        git(&worktree, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "模拟状态"]);
     }
 
     fn messages(&self) -> String {
@@ -103,7 +116,7 @@ async fn every_step_stops_and_waits_for_the_next_continue() {
     // 写用例+测试：测试；停下
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let view = f.view();
-    assert_eq!(view.summary.status, "复核", "{}", view.error);
+    assert_eq!(view.summary.status, "拆任务", "{}", view.error);
     assert_eq!(roles(&seen), ["架构师", "测试"]);
     assert_eq!(view.cases[0].path, "docs/用例/退款.md");
     assert!(view.requirement.content.contains("改动设计：[001-退款](../设计/001-退款.md)"), "{}", view.requirement.content);
@@ -111,18 +124,20 @@ async fn every_step_stops_and_waits_for_the_next_continue() {
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
     assert!(worktree.join("tests/test_refund.py").is_file(), "测试也写了");
 
-    // 开发复核：开发；停下
+    // 拆任务：点继续就是通过了设计、用例和测试；架构师拆任务；停在核对
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let view = f.view();
-    assert_eq!(view.summary.status, "拆任务", "{}", view.error);
-    assert_eq!(roles(&seen), ["架构师", "测试", "开发"]);
-    assert_eq!(view.review, "复核：没有问题");
+    assert_eq!(view.summary.status, "核对", "{}", view.error);
+    assert_eq!(roles(&seen), ["架构师", "测试", "架构师"]);
+    assert!(view.checks.is_empty());
 
-    // 拆任务：点继续就是通过了设计、用例和测试；架构师拆任务；停在任务就绪
+    // 三方核对：架构师、测试、开发都只看不改，都通过就任务就绪
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let view = f.view();
     assert_eq!(view.summary.status, "待实施", "{}", view.error);
-    assert_eq!(roles(&seen), ["架构师", "测试", "开发", "架构师"]);
+    assert_eq!(roles(&seen), ["架构师", "测试", "架构师", "架构师", "测试", "开发"]);
+    assert_eq!(view.checks.iter().map(|c| (c.role.as_str(), c.ok)).collect::<Vec<_>>(), [("架构师", true), ("测试", true), ("开发", true)]);
+    assert!(f.messages().contains("任务清单 docs/任务/001-退款.md"), "核对时看任务清单");
     assert_eq!(view.tasks.len(), 1);
     assert_eq!(view.tasks[0].cases, ["C-退款-001"]);
     assert!(view.requirement.content.contains("\n批准：20"));
@@ -132,10 +147,10 @@ async fn every_step_stops_and_waits_for_the_next_continue() {
         assert!(worktree.join(path).is_file(), "分支上缺少 {path}");
     }
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
-    // 任务就绪后再点“继续”不会重做拆任务
+    // 任务就绪后再点“继续”不会重做拆任务和核对
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "待实施");
-    assert_eq!(roles(&seen).len(), 4);
+    assert_eq!(roles(&seen).len(), 6);
 }
 
 #[tokio::test]
@@ -145,18 +160,61 @@ async fn an_old_requirement_waiting_for_approval_continues_as_splitting_tasks() 
     f.fake(ARCHITECT, "true", TESTER, SPLIT);
     let seen = Roles::default();
     flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    for _ in 0..2 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    for old in ["待批准", "复核"] {
+        // 旧流程停在“复核”、已经写了用例的需求：复核这一步没有了，也从“拆任务”接着做
+        f.set_status("拆任务", old);
+        assert_eq!(f.view().summary.status, old);
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+        assert_eq!(f.view().summary.status, "核对", "{}", f.view().error);
+        // 回到拆任务前再试另一个旧状态
+        f.set_status("核对", "拆任务");
+    }
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "待实施", "{}", f.view().error);
+}
+
+#[tokio::test]
+async fn check_problems_stop_for_the_person_and_a_revision_is_checked_again() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    f.fake(ARCHITECT, PROBLEM, TESTER, SPLIT);
     for _ in 0..3 {
         flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     }
+    assert_eq!(f.view().summary.status, "核对", "{}", f.view().error);
+
+    // 开发提出问题：停下等人，不进任务就绪
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "核对有问题", "{}", view.error);
+    assert_eq!(view.checks.iter().map(|c| (c.role.as_str(), c.ok)).collect::<Vec<_>>(), [("架构师", true), ("测试", true), ("开发", false)]);
+    assert!(view.checks[2].text.contains("测试的期望值写反了"));
+
+    // 交给测试改：核对意见一起带上；改完回到核对，测试的提交重新记下
+    let before = f.app.events().unwrap().events.iter().filter(|e| e.kind == "tests_ready").count();
+    f.fake(ARCHITECT, "true", "printf '# C-退款-001 改过\n' > tests/test_refund.py", SPLIT);
+    flow::revise(&mut f.app, &f.project, "001", Role::Tester, "按开发说的改测试", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "核对", "{}", f.view().error);
+    assert!(f.messages().contains("三方核对提出的问题") && f.messages().contains("测试的期望值写反了"), "改的人看得到核对意见");
+    let events = f.app.events().unwrap().events;
+    let ready: Vec<_> = events.iter().filter(|e| e.kind == "tests_ready").collect();
+    assert_eq!(ready.len(), before + 1, "改过的测试以改后的为准");
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
-    let path = std::fs::read_dir(worktree.join("docs/需求")).unwrap().next().unwrap().unwrap().path();
-    let text = std::fs::read_to_string(&path).unwrap().replace("状态：拆任务", "状态：待批准");
-    std::fs::write(&path, text).unwrap();
-    git(&worktree, &["add", "-A"]);
-    git(&worktree, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "模拟旧状态"]);
-    assert_eq!(f.view().summary.status, "待批准");
+    assert_eq!(ready.last().unwrap().data["commit"], git(&worktree, &["rev-parse", "HEAD~1"]), "记的是测试改完的提交（之后只改了状态）");
+
+    // 再核对一轮：还是有问题，人决定不改，点继续进入任务就绪
+    f.fake(ARCHITECT, PROBLEM, "true", SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "核对有问题");
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "待实施", "{}", f.view().error);
+    // 任务就绪后不能再改
+    assert!(flow::revise(&mut f.app, &f.project, "001", Role::Architect, "太晚了", &Deny, &seen).await.is_err());
 }
 
 #[tokio::test]
@@ -173,19 +231,23 @@ async fn failures_stop_the_flow_and_can_be_continued() {
     assert!(view.error.contains("没有写设计"), "{}", view.error);
     assert!(!f.messages().contains("上一次停下的原因"));
 
-    // 设计好了、用例和测试也写了，到了复核：复核的开发动了文件：不提交，停在复核
-    f.fake(ARCHITECT, "echo x > 乱改.py", TESTER, SPLIT);
-    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
-    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
-    assert_eq!(f.view().summary.status, "复核");
+    // 设计、用例和测试、任务都好了，到了核对：核对的开发动了文件：不提交、撤掉，停在核对
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    for _ in 0..3 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    f.fake(ARCHITECT, "echo x > 乱改.py; echo 改 >> docs/设计/001-退款.md", "true", SPLIT);
+    assert_eq!(f.view().summary.status, "核对");
     assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
-    assert_eq!(f.view().summary.status, "复核");
+    assert_eq!(f.view().summary.status, "核对");
     assert!(f.messages().contains("上一次停下的原因"), "继续时告诉角色上次为什么停下");
 
-    // 同一角色返工清掉后继续
-    f.fake(ARCHITECT, "rm -f 乱改.py", TESTER, SPLIT);
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "", "核对时的改动撤掉了，下一次从架构师开始也不会被挡住");
+
+    f.fake(ARCHITECT, "true", "true", SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
-    assert_eq!((f.view().summary.status.as_str(), f.view().error.as_str()), ("拆任务", ""));
+    assert_eq!((f.view().summary.status.as_str(), f.view().error.as_str()), ("待实施", ""));
 }
 
 #[tokio::test]
@@ -219,7 +281,7 @@ async fn revise_before_splitting_and_refuse_to_continue_when_checks_fail() {
     let seen = Roles::default();
     f.fake(ARCHITECT, "true", TESTER, SPLIT);
     flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
-    for _ in 0..3 {
+    for _ in 0..2 {
         flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     }
     assert_eq!(f.view().summary.status, "拆任务");
@@ -240,8 +302,10 @@ async fn revise_before_splitting_and_refuse_to_continue_when_checks_fail() {
 
     f.fake(ARCHITECT, "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "核对");
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "待实施");
-    // 任务拆好之后不能再改设计、用例和测试
+    // 任务就绪之后不能再改设计、用例和测试
     assert!(flow::revise(&mut f.app, &f.project, "001", Role::Tester, "太晚了", &Deny, &seen).await.is_err());
 }
 
@@ -367,7 +431,7 @@ async fn a_requirement_has_exactly_one_design_and_lists_only_its_own_documents()
     assert_eq!(f.view().summary.status, "用例", "{}", f.view().error);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let view = f.view();
-    assert_eq!(view.summary.status, "复核", "{}", view.error);
+    assert_eq!(view.summary.status, "拆任务", "{}", view.error);
     assert_eq!(view.designs.iter().map(|d| d.path.as_str()).collect::<Vec<_>>(), ["docs/设计/001-退款.md"]);
     assert_eq!(view.case_items.iter().map(|c| (c.id.as_str(), c.verify.as_str(), c.path.as_str())).collect::<Vec<_>>(), [("C-退款-001", "自动", "docs/用例/退款.md")]);
     assert_eq!(view.cases.len(), 1);
@@ -424,7 +488,7 @@ async fn a_scaffold_requirement_goes_straight_to_approval_with_only_the_architec
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let view = f.view();
     assert_eq!(view.summary.status, "拆任务", "{}", view.error);
-    // 需求和设计都是架构师的：没有开发复核，也没有测试写用例；也不会建议拆分
+    // 需求和设计都是架构师的：没有测试写用例，也没有三方核对；也不会建议拆分
     assert_eq!(*seen.0.lock().unwrap(), ["架构师"]);
     assert!(view.review.is_empty() && view.cases.is_empty());
     assert!(view.requirement.content.contains("改动设计：[001-项目骨架](../设计/001-项目骨架.md)"), "{}", view.requirement.content);
@@ -618,7 +682,7 @@ async fn a_task_list_missing_a_case_goes_back_to_the_architect_on_continue() {
     let bad = "mkdir -p docs/任务; printf '# 001 退款 任务\\n\\n- [ ] 001-1 实现\\n\\n## 进度\\n' > docs/任务/001-退款.md";
     f.fake(ARCHITECT, "true", TESTER, bad);
     flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
-    for _ in 0..3 {
+    for _ in 0..2 {
         flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     }
     assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
@@ -627,7 +691,7 @@ async fn a_task_list_missing_a_case_goes_back_to_the_architect_on_continue() {
 
     f.fake(ARCHITECT, "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
-    assert_eq!(f.view().summary.status, "待实施", "{}", f.view().error);
+    assert_eq!(f.view().summary.status, "核对", "{}", f.view().error);
     assert!(f.messages().contains("没有覆盖用例 C-退款-001"), "要告诉架构师漏了哪条");
 }
 
@@ -739,5 +803,5 @@ async fn the_tester_can_ask_for_an_architecture_change_and_declining_sends_the_r
     assert!(f.messages().contains("测试写用例时提出要改架构：要引入 Redis"), "架构师知道测试为什么提");
     assert!(f.messages().contains("你之前对这个提案的评估") && f.messages().contains("现有的数据库表"), "改设计时带着评估的方案");
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
-    assert_eq!(f.view().summary.status, "复核", "{}", f.view().error);
+    assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
 }
