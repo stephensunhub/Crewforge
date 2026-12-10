@@ -12,7 +12,7 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
-import { CasesPage, caseState, tally } from "./Cases";
+import { BY_REQUIREMENT, CasesPage, caseState, tally } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
@@ -445,15 +445,26 @@ export default function Studio() {
                   <span className="scope-name">运行全部测试</span><span className="nav-state">{running(ALL_CASES) ? <StateIcon name="spinner" label="正在运行" spin /> : <StateIcon name="play" label="运行全部测试" />}</span>
                 </button>
                 <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
-                {cases.groups.map((g) => {
-                  const { passed, failed } = tally(g.items);
-                  return (
-                    <button key={g.name} className={`nav-item ${!page && casPicked === g.name ? "on" : ""}`} onClick={() => show(CAS + g.name)} title={g.path}>
-                      <span className="scope-name">{g.name}</span>
-                      <span className={`nav-state ${failed ? "bad" : passed === g.items.length && passed > 0 ? "done" : ""}`}>{failed ? <><StateIcon name="x" label={`失败 ${failed} 条`} />{failed}</> : `${passed}/${g.items.length}`}</span>
-                    </button>
-                  );
-                })}
+                {(() => {
+                  const entry = (key: string, label: string, items: typeof cases.groups[number]["items"], title: string) => {
+                    const { passed, failed } = tally(items);
+                    return (
+                      <button key={key} className={`nav-item ${!page && casPicked === key ? "on" : ""}`} onClick={() => show(CAS + key)} title={title}>
+                        <span className="scope-name">{label}</span>
+                        <span className={`nav-state ${failed ? "bad" : passed === items.length && passed > 0 ? "done" : ""}`}>{failed ? <><StateIcon name="x" label={`失败 ${failed} 条`} />{failed}</> : `${passed}/${items.length}`}</span>
+                      </button>
+                    );
+                  };
+                  const all = cases.groups.flatMap((g) => g.items);
+                  return <>
+                    <details className="nav-group" open><summary>按业务功能<span className="nav-state">{cases.groups.length}</span></summary>
+                      {cases.groups.map((g) => entry(g.name, g.name, g.items, g.path))}
+                    </details>
+                    {cases.requirements.length > 0 && <details className="nav-group" open><summary>按需求<span className="nav-state">{cases.requirements.length}</span></summary>
+                      {cases.requirements.map((r) => entry(BY_REQUIREMENT + r.id, `${r.id} ${r.name}`, all.filter((c) => c.requirements.includes(r.id)), `需求 ${r.id} 的用例`))}
+                    </details>}
+                  </>;
+                })()}
               </> : <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>)
               : tab === "文档" ? <>
                 <button className={`nav-item ${!page && docPicked === "" ? "on" : ""}`} onClick={() => show(DOC)}><span className="scope-name">整个项目（导图）</span></button>
@@ -508,7 +519,7 @@ export default function Studio() {
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
-            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={running(ALL_CASES)} onRun={() => act(() => api.runAllCases(project.id))} />
+            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={running(ALL_CASES)} onRun={(scope) => act(() => api.runAllCases(project.id, scope))} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (

@@ -15,9 +15,10 @@ export interface Proposal { name: string; goal: string; existing?: string }
 export interface Assessment { verdict: string; text: string; error: string }
 /** 用例页：整个项目的用例，按业务功能分组（读主分支） */
 export interface CaseBug { id: string; name: string; status: string }
-export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; bugs: CaseBug[] }
+/** result：最近一次跑到这条的结果（通过 | 失败 | 没有结果），没跑过是空；run_at 是那次的时间，没跑过是 0 */
+export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; run_at: number; bugs: CaseBug[] }
 export interface CaseGroup { name: string; path: string; items: ProjectCase[] }
-export interface Cases { groups: CaseGroup[]; run_at: number; error: string; run_error: string }
+export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_error: string }
 export interface View {
   summary: Summary;
   requirement: Doc;

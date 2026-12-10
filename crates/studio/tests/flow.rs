@@ -729,7 +729,7 @@ async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests
     use crewforge_studio::cases;
     let mut f = fixture();
     assert!(cases::view(&f.app, &f.project).unwrap().groups.is_empty(), "还没有用例");
-    assert!(cases::run(&mut f.app, &f.project, &Roles::default()).await.is_err(), "没有用例不能运行");
+    assert!(cases::run(&mut f.app, &f.project, &cases::Scope::All, &Roles::default()).await.is_err(), "没有用例不能运行");
     assert!(cases::view(&f.app, &f.project).unwrap().run_error.contains("还没有要自动验证的用例"), "没跑成的原因显示在页面上");
 
     std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
@@ -754,7 +754,7 @@ async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests
     // 没有 scripts/e2e 时只跑单元命令；测试失败不算出错
     let gates = r#"{"gates":{"unit":{"status":"已接入","command":"printf 'test C_退款_001_可退款 ... ok\ntest C_订单_001 ... FAILED\n'; exit 1"}}}"#;
     std::fs::write(f.project.path.join("quality-gates.json"), gates).unwrap();
-    cases::run(&mut f.app, &f.project, &Roles::default()).await.unwrap();
+    cases::run(&mut f.app, &f.project, &cases::Scope::All, &Roles::default()).await.unwrap();
     let view = cases::view(&f.app, &f.project).unwrap();
     assert!(view.run_at > 0);
     assert_eq!(view.run_error, "", "跑成了就不再显示上次的原因");
@@ -764,6 +764,31 @@ async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests
     assert_eq!(result("C-退款-002"), "没有结果", "输出里没有的不能算通过");
     assert_eq!(result("C-订单-002"), "", "人工用例不运行");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]).lines().filter(|l| !l.contains("docs/") && !l.contains("quality-gates")).count(), 0, "不改任何文件");
+
+    // 每条用例记下跑过没有、什么时候
+    let first = view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-退款-001").unwrap().run_at;
+    assert!(first > 0);
+    assert_eq!(view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-订单-002").unwrap().run_at, 0, "人工用例没跑过");
+    assert_eq!(view.requirements.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["001", "002"], "可以按需求看");
+
+    // 只跑一条：只记这一条，其他用例保留上次的结果和时间
+    let gates = r#"{"gates":{"unit":{"status":"已接入","command":"printf 'test C_订单_001 ... ok\ntest C_退款_001_可退款 ... FAILED\n'; exit 1"}}}"#;
+    std::fs::write(f.project.path.join("quality-gates.json"), gates).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    cases::run(&mut f.app, &f.project, &cases::Scope::Case("C-订单-001".into()), &Roles::default()).await.unwrap();
+    let view = cases::view(&f.app, &f.project).unwrap();
+    let item = |id: &str| view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().clone();
+    assert_eq!(item("C-订单-001").result, "通过", "这一条更新了");
+    assert!(item("C-订单-001").run_at > first);
+    assert_eq!((item("C-退款-001").result.as_str(), item("C-退款-001").run_at), ("通过", first), "别的用例不受这次影响");
+
+    // 跑一个需求：只记“需求”里有它的用例
+    cases::run(&mut f.app, &f.project, &cases::Scope::Requirement("002".into()), &Roles::default()).await.unwrap();
+    let view = cases::view(&f.app, &f.project).unwrap();
+    let item = |id: &str| view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().clone();
+    assert_eq!(item("C-退款-002").result, "没有结果", "C-退款-002 属于需求 002，这次也跑了");
+    assert_eq!(item("C-退款-001").result, "通过", "C-退款-001 只属于需求 001，没跑");
+    assert!(cases::run(&mut f.app, &f.project, &cases::Scope::Case("C-订单-002".into()), &Roles::default()).await.is_err(), "人工用例不能跑");
 
     // 用例格式写坏时整页照样打开，显示原因
     std::fs::write(f.project.path.join("docs/用例/重复.md"), "# 重复\n\n## C-订单-001 又一个\n类型：单元　验证：自动　需求：002\n\n重复。\n").unwrap();

@@ -170,7 +170,7 @@ enum Action {
     ArchAccept,
     ArchCompact,
     RunCases,
-    RunAllCases,
+    RunAllCases(cases::Scope),
     Reassess,
 }
 
@@ -233,7 +233,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
             Action::RunCases => implement::run_cases(&mut app, &target, &id, &host).await,
-            Action::RunAllCases => cases::run(&mut app, &target, &host).await,
+            Action::RunAllCases(scope) => cases::run(&mut app, &target, &scope, &host).await,
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
@@ -533,10 +533,16 @@ pub async fn studio_cases(project_id: String) -> Result<cases::View> {
     cases::view(&app, &project(&app, &project_id)?).map_err(text)
 }
 
-/// 在主目录运行全部测试，记下每条用例的结果。占用“正在执行”的键是 ALL_CASES。
+/// 在主目录运行测试，记下用例的结果：给了 case 只记这一条，给了 requirement 记这个需求的，都不给是全部。
+/// 占用“正在执行”的键是 ALL_CASES（同一项目同时只跑一次）。
 #[tauri::command]
-pub async fn studio_run_all_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
-    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::RunAllCases)
+pub async fn studio_run_all_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>) -> Result<()> {
+    let scope = match (case, requirement) {
+        (Some(case), _) => cases::Scope::Case(case),
+        (None, Some(requirement)) => cases::Scope::Requirement(requirement),
+        (None, None) => cases::Scope::All,
+    };
+    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::RunAllCases(scope))
 }
 
 #[tauri::command]

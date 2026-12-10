@@ -17,7 +17,8 @@ export const api = {
   confirmSplit: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_split", { projectId, requirement, proposals: proposals ?? null }),
   runCases: (projectId: string, requirement: string) => invoke<void>("studio_run_cases", { projectId, requirement }),
   cases: (projectId: string) => invoke<Cases>("studio_cases", { projectId }),
-  runAllCases: (projectId: string) => invoke<void>("studio_run_all_cases", { projectId }),
+  /** 在主目录跑测试：给 case 只记这一条，给 requirement 记这个需求的，都不给是全部 */
+  runAllCases: (projectId: string, scope: { requirement?: string; case?: string } = {}) => invoke<void>("studio_run_all_cases", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null }),
   confirmPrereq: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_prereq", { projectId, requirement, proposals: proposals ?? null }),
   declinePrereq: (projectId: string, requirement: string) => invoke<void>("studio_decline_prereq", { projectId, requirement }),
   declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),
