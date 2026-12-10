@@ -702,3 +702,17 @@ async fn starting_implementation_merges_main_first() {
     f.run().await.unwrap();
     assert!(worktree(&f).join("docs/别的需求.md").is_file(), "开始实施前并了主分支");
 }
+
+#[tokio::test]
+async fn a_long_block_reason_is_shown_in_full_while_the_task_file_keeps_a_short_line() {
+    let mut f = fixture("M", true).await;
+    let long = "原因很长".repeat(120);
+    f.fake(WRITE_TEST, IMPLEMENT, &format!("测试有误：{long}结尾"));
+    assert!(f.run().await.is_err());
+    let task = f.view().tasks[0].clone();
+    assert_eq!(task.state, "阻塞");
+    assert!(task.blocked.ends_with("结尾") && task.blocked.contains(&long), "界面拿到完整原因");
+    let file = std::fs::read_to_string(worktree(&f).join("docs/任务/001-退款.md")).unwrap();
+    let line = file.lines().find(|l| l.contains("001-1")).unwrap();
+    assert!(!line.contains("结尾") && line.chars().count() < 400, "任务文件里只留前 300 字：{line}");
+}

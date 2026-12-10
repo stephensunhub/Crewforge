@@ -760,7 +760,7 @@ async fn implement<A: Approver>(
             // 记下提出的时间：之后架构会话合并过改动，“架构已更新，继续”才能点
             app.append_event("arch_needed", Some(&work.project.id), json!({"requirement": work.id, "reason": why, "by": Role::Developer.name(), "task": task.id}))?;
             // block 总是返回“任务阻塞”的错误（停下的信号），先留着，评估完再交出去
-            let stopped = block(work, &task.id, &format!("{}{why}", flow::ARCH_PREFIX)).await;
+            let stopped = block(app, work, &task.id, &format!("{}{why}", flow::ARCH_PREFIX)).await;
             observer.changed();
             // 人决定之前先让架构师评估
             let proposal = crate::assess::Proposal { id: work.id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: why, kind: crate::assess::Kind::Arch };
@@ -771,7 +771,7 @@ async fn implement<A: Approver>(
             let why = why.trim_start_matches(['：', ':']).trim();
             app.append_event(crate::assess::TEST_DISPUTED, Some(&work.project.id), json!({"requirement": work.id, "reason": why, "task": task.id}))?;
             // block 总是返回“任务阻塞”的错误（停下的信号），先留着，评估完再交出去
-            let stopped = block(work, &task.id, &format!("{}{why}", crate::assess::TEST_DISPUTE_PREFIX)).await;
+            let stopped = block(app, work, &task.id, &format!("{}{why}", crate::assess::TEST_DISPUTE_PREFIX)).await;
             observer.changed();
             // 人决定之前先让架构师评估谁对
             let proposal = crate::assess::Proposal { id: work.id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: why, kind: crate::assess::Kind::TestDispute };
@@ -784,12 +784,12 @@ async fn implement<A: Approver>(
             let touched: Vec<String> = work.changed_since(test_commit).await?.into_iter().filter(|p| role::is_test(p) || p.starts_with("docs/用例/")).collect();
             if !touched.is_empty() {
                 reason = format!("测试或用例在写完后被改过：{}", touched.join("、"));
-                return block(work, &task.id, &reason).await.map(|_| ());
+                return block(app, work, &task.id, &reason).await.map(|_| ());
             }
         }
         return Ok(());
     }
-    block(work, &task.id, &format!("开发改了 {ATTEMPTS} 次仍改动了不能改的文件：{reason}")).await.map(|_| ())
+    block(app, work, &task.id, &format!("开发改了 {ATTEMPTS} 次仍改动了不能改的文件：{reason}")).await.map(|_| ())
 }
 
 async fn restore(work: &Work<'_>, from: &str, path: &str) -> Result<()> {
@@ -856,14 +856,20 @@ pub(crate) async fn note_waivers(app: &mut AppData, work: &Work<'_>, out: &Outco
 }
 
 /// 标为阻塞并停下。工作区里没提交的改动先存一个提交，之后换角色处理时不丢也不挡路。
-async fn block(work: &Work<'_>, task: &str, reason: &str) -> Result<String> {
+/// 任务文件里只写压成一行的前 300 字（清单要好读），完整原因记 `task_blocked` 事件，界面从那里读。
+async fn block(app: &mut AppData, work: &Work<'_>, task: &str, reason: &str) -> Result<String> {
     if !git(&work.worktree, &["status", "--porcelain"]).await?.is_empty() {
         git(&work.worktree, &["add", "-A"]).await?;
         git(&work.worktree, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "-m", &format!("任务 {task}：阻塞时的改动")]).await?;
     }
-    let line: String = reason.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
-    work.set_task(task, TaskState::Blocked, Some(&line)).await?;
+    work.set_task(task, TaskState::Blocked, Some(&short_reason(reason))).await?;
+    app.append_event("task_blocked", Some(&work.project.id), json!({"requirement": work.id, "task": task, "reason": reason}))?;
     bail!("任务 {task} 阻塞：{reason}")
+}
+
+/// 写进任务文件的阻塞原因：压成一行，最多 300 字。
+pub(crate) fn short_reason(reason: &str) -> String {
+    reason.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect()
 }
 
 fn last_phase(app: &AppData, project: &Project, task: &str) -> Result<Option<Value>> {

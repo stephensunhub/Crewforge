@@ -110,7 +110,7 @@ pub struct TaskItem {
     pub depends: Vec<String>,
     /// 进行中时：写测试 | 实现
     pub phase: String,
-    /// 阻塞原因
+    /// 阻塞原因（完整的；任务文件里只存前 300 字）
     pub blocked: String,
 }
 
@@ -336,12 +336,17 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
             repo.tasks(id)?
                 .into_iter()
                 .map(|t| {
-                    let phase = events
-                        .iter()
-                        .rev()
-                        .find(|e| e.kind == "task_phase" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["task"] == t.id.as_str())
-                        .and_then(|e| e.data["phase"].as_str());
-                    task_item(t, phase)
+                    let mine = |e: &&crewforge_store::app::Event| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["task"] == t.id.as_str();
+                    let phase = events.iter().rev().filter(mine).find(|e| e.kind == "task_phase").and_then(|e| e.data["phase"].as_str());
+                    // 任务文件里的阻塞原因截到了 300 字：和它对得上的最近一次完整原因换上去
+                    let full = t.blocked.as_deref().and_then(|line| {
+                        events.iter().rev().filter(mine).filter(|e| e.kind == "task_blocked").filter_map(|e| e.data["reason"].as_str()).find(|r| crate::implement::short_reason(r) == line)
+                    });
+                    let mut item = task_item(t, phase);
+                    if let Some(full) = full {
+                        item.blocked = full.to_string();
+                    }
+                    item
                 })
                 .collect()
         },

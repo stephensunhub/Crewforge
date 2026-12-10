@@ -80,7 +80,7 @@ export function RequirementView({ detail, item, onPick, onImplementTask }: { det
     body = !task ? <div className="hint">这个任务已经不在了。</div> : (
       <div className="studio-item">
         <h3><span className="badge state-badge"><StateIcon name={task.state === "完成" ? "check-circle" : task.state === "阻塞" ? "alert" : task.state === "取消" ? "x" : task.state === "进行中" ? "spinner" : "circle"} label={task.phase || task.state} /></span> {task.id} {task.title}</h3>
-        {task.blocked && <div className="note bad">{task.blocked}</div>}
+        {task.blocked && <div className="note bad"><Md text={task.blocked} compact /></div>}
         {task.cases.length > 0 && <div className="studio-refs"><span className="hint">要通过的用例</span>{links("case", task.cases, (x) => view.case_items.some((c) => c.id === x))}</div>}
         {task.depends.length > 0 && <div className="studio-refs"><span className="hint">依赖</span>{links("task", task.depends, (x) => view.tasks.some((t) => t.id === x))}</div>}
         {(() => {
@@ -382,7 +382,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         { verdict: "改设计", node: choice("退回设计", "undo", onReopenDesign, "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走") },
       ])] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、批准、拆任务、核对；也可以在下面写意见交给开发或测试。`,
         act("退回设计", onReopenDesign)]
-      : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
+      : [<><div>任务 {blocked.id} 阻塞了：</div><Md text={blocked.blocked} compact /></>, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
 
