@@ -2913,3 +2913,12 @@ QA 的测试经验可以被全栈工程师检索。
 - 前端：`Composer` 改收 `useDraft()`（文字 + 附件），四个对话框都改用它；文本框按内容加高，上限 40vh。
 - 验证：前端类型检查、桌面端编译、附件文件名处理的单元测试；JXA 读剪贴板文件路径在命令行实测可用。
 - 没验证：在应用里实际粘贴截图 / Finder 文件、拖入、Option+Enter 和中文输入法回车的表现（交给用户在 `npm run tauri dev` 里试）；`attachments/` 不会自动清理；发出去的消息里附件显示为路径文字，不是卡片。
+
+### 20.173 会话出错时说清原因（登录失效）
+
+用户看到“架构师的会话以错误结束（success）”，不知道怎么回事。实际是 `claude` 命令行的登录过期、不能续期（CLI 原话 “Failed to authenticate: this login reached its time limit and cannot be renewed”）。CLI 这时 `is_error` 为真但 `subtype` 仍是 `success`，十处报错都只显示 subtype。
+
+- `engine`：`TurnResult::error_reason()`：登录失效（Failed to authenticate、authentication_error、OAuth token has expired、Invalid API key、Not logged in 等）说“Claude 命令行的登录已失效，在终端运行 claude auth login 重新登录后再继续”，附 CLI 原话；其余用 CLI 结果文字的第一行，没有文字才用 subtype。
+- `studio`、`cli`：所有“以错误结束”的报错改用它；执行记录 `run_end` 出错时写上 `error`，界面里那条“这次执行以错误结束”显示原因。
+- 验证：`error_reason` 有测试；全工作区测试、桌面端编译通过。
+- 没验证：Copilot 登录失效时的原话没收进识别列表（走第一行文字）；旧的执行记录没有 `error`，仍显示“这次执行以错误结束”。

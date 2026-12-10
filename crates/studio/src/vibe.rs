@@ -170,7 +170,7 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, chat: &str, mes
         let request = Request { project, target: chat, role: Role::Developer, instruction: &instruction, mode: Mode::Vibe, purpose: "vibe" };
         let out = session::run(app, &request, approver, &|event| observer.event(Role::Developer, event)).await?;
         if out.result.is_error {
-            bail!("开发的会话以错误结束（{}）", out.result.subtype);
+            bail!("开发的会话以错误结束：{}", out.result.error_reason());
         }
         say(app, project, chat, "开发", &out.result.text)?;
         observer.changed();

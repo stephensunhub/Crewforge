@@ -125,7 +125,7 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, message: &str, 
             bail!("架构师改了不该改的文件，没有提交：{}", out.forbidden.join("、"));
         }
         if out.result.is_error {
-            bail!("架构师的会话以错误结束（{}）", out.result.subtype);
+            bail!("架构师的会话以错误结束：{}", out.result.error_reason());
         }
         say(app, project, "架构师", &out.result.text)?;
         // 每一轮结束都明说改了什么：只看架构师的回复，看不出它有没有动文件

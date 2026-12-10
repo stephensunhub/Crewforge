@@ -176,6 +176,33 @@ pub struct TurnResult {
     pub nano_aiu: Option<u64>,
 }
 
+impl TurnResult {
+    /// 出错时给人看的原因：登录失效直接说怎么办；其余用 CLI 给的结果文字（第一行），没有文字才用 subtype。
+    /// CLI 登录失效时 subtype 仍是 success，只看 subtype 会显示成“以错误结束（success）”。
+    pub fn error_reason(&self) -> String {
+        let text = self.text.trim();
+        if is_auth_failure(text) {
+            return format!("Claude 命令行的登录已失效，在终端运行 claude auth login 重新登录后再继续。CLI 原话：{}", first_line(text));
+        }
+        if !text.is_empty() {
+            return first_line(text);
+        }
+        if self.subtype.is_empty() { "没有给出原因".into() } else { self.subtype.clone() }
+    }
+}
+
+/// CLI 报的登录失败（令牌过期、不能续期、没登录、密钥无效）。
+fn is_auth_failure(text: &str) -> bool {
+    const PATTERNS: &[&str] = &["failed to authenticate", "authentication_error", "oauth token has expired", "invalid api key", "please run /login", "not logged in", "claude auth login"];
+    let t = text.to_lowercase();
+    PATTERNS.iter().any(|p| t.contains(p))
+}
+
+fn first_line(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    if line.chars().count() > 300 { format!("{}…", line.chars().take(300).collect::<String>()) } else { line.to_string() }
+}
+
 /// 一个模型在本轮里的用量与费用。
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct ModelUse {
@@ -566,5 +593,17 @@ mod tests {
         assert_eq!(permission_body(&req, &Decision::AllowWith(answered.clone())), json!({"behavior": "allow", "updatedInput": answered}));
         assert_eq!(permission_body(&req, &Decision::Deny("不".into())), json!({"behavior": "deny", "message": "不"}));
         assert!(Decision::AllowWith(json!({})).is_allow() && Decision::Allow.is_allow() && !Decision::Deny(String::new()).is_allow());
+    }
+
+    #[test]
+    fn 出错原因_登录失效说清怎么办() {
+        let auth = TurnResult { is_error: true, subtype: "success".into(), text: "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again".into(), ..Default::default() };
+        let r = auth.error_reason();
+        assert!(r.starts_with("Claude 命令行的登录已失效，在终端运行 claude auth login"), "{r}");
+        assert!(!r.contains("（success）"));
+        let other = TurnResult { is_error: true, subtype: "success".into(), text: "API Error: 500 overloaded\n详情".into(), ..Default::default() };
+        assert_eq!(other.error_reason(), "API Error: 500 overloaded");
+        let bare = TurnResult { is_error: true, subtype: "error_max_turns".into(), ..Default::default() };
+        assert_eq!(bare.error_reason(), "error_max_turns");
     }
 }

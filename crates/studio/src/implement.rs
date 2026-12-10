@@ -400,7 +400,7 @@ async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A
         );
         let out = execute(app, work, work.id, Role::Developer, &instruction, Mode::Normal, "implement", approver, observer).await?;
         if out.result.is_error {
-            bail!("开发的会话以错误结束（{}）", out.result.subtype);
+            bail!("开发的会话以错误结束：{}", out.result.error_reason());
         }
         if let Some(why) = out.result.text.trim_start().strip_prefix("测试有误") {
             let why = why.trim_start_matches(['：', ':']).trim();
@@ -529,7 +529,7 @@ async fn resolve_conflicts<A: Approver>(app: &mut AppData, work: &Work<'_>, befo
     let outcome = execute(app, work, work.id, Role::Developer, &instruction, Mode::Merge, "merge", approver, observer).await;
     let problem = match &outcome {
         Err(e) => Some(format!("{e:#}")),
-        Ok(out) if out.result.is_error => Some(format!("开发的会话以错误结束（{}）", out.result.subtype)),
+        Ok(out) if out.result.is_error => Some(format!("开发的会话以错误结束：{}", out.result.error_reason())),
         Ok(out) if out.result.text.trim_start().starts_with(MERGE_HUMAN_PREFIX) => Some(format!("开发认为{}", out.result.text.trim())),
         Ok(out) if !out.forbidden.is_empty() => Some(format!("开发解决冲突时改了不能改的文件：{}", out.forbidden.join("、"))),
         Ok(_) => unresolved(work, &theirs, files).await?,
@@ -783,7 +783,7 @@ async fn implement<A: Approver>(
     for _ in 0..ATTEMPTS {
         let out = execute(app, work, &task.id, Role::Developer, &instruction, Mode::Normal, "implement", approver, observer).await?;
         if out.result.is_error {
-            bail!("开发的会话以错误结束（{}）", out.result.subtype);
+            bail!("开发的会话以错误结束：{}", out.result.error_reason());
         }
         if !out.forbidden.is_empty() && !test_commit.is_empty() {
             // 拦下：把不该改的文件还原到写完测试时的样子，其余改动保留
@@ -931,7 +931,7 @@ fn ensure_ok(out: &Outcome, role: Role) -> Result<()> {
         bail!("{}改了不该改的文件，没有提交：{}", role.name(), out.forbidden.join("、"));
     }
     if out.result.is_error {
-        bail!("{}的会话以错误结束（{}）", role.name(), out.result.subtype);
+        bail!("{}的会话以错误结束：{}", role.name(), out.result.error_reason());
     }
     Ok(())
 }

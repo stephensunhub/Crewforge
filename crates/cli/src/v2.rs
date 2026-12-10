@@ -102,7 +102,7 @@ pub async fn main(args: &[String]) -> Result<()> {
                 None if !out.forbidden.is_empty() => {
                     bail!("这些文件不该由{}修改，本次没有提交：{}", role.name(), out.forbidden.join("、"))
                 }
-                None if out.result.is_error => bail!("会话以错误结束（{}），没有提交", out.result.subtype),
+                None if out.result.is_error => bail!("会话以错误结束：{}，没有提交", out.result.error_reason()),
                 None => println!("没有改动，没有提交"),
             }
         }

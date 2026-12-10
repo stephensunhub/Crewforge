@@ -1134,7 +1134,7 @@ fn ensure_committed(out: &Outcome, role: Role) -> Result<()> {
         bail!("{}改了不该改的文件，没有提交：{}", role.name(), out.forbidden.join("、"));
     }
     if out.result.is_error {
-        bail!("{}的会话以错误结束（{}）", role.name(), out.result.subtype);
+        bail!("{}的会话以错误结束：{}", role.name(), out.result.error_reason());
     }
     Ok(())
 }

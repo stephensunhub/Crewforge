@@ -284,6 +284,8 @@ pub async fn run<A: Approver>(
     log.add("run_end", json!({
         "is_error": result.is_error, "duration_ms": started.elapsed().as_millis() as u64, "cost_usd": result.cost_usd,
         "output_tokens": result.output_tokens, "premium_requests": result.premium_requests,
+        // 出错时写上原因，执行记录里直接看得到（如登录失效）
+        "error": if result.is_error { Some(result.error_reason()) } else { None },
     }))?;
 
     let changed = changed_files(&worktree, &base).await?;

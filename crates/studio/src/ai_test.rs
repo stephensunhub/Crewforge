@@ -73,7 +73,7 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, 
     reset(&worktree, &base).await?;
     let out = out?;
     if out.result.is_error {
-        bail!("测试角色的会话以错误结束（{}）", out.result.subtype);
+        bail!("测试角色的会话以错误结束：{}", out.result.error_reason());
     }
     let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
     let verdicts = parse(&out.result.text, &ids);

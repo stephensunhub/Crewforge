@@ -75,7 +75,7 @@ pub(crate) async fn run<A: Approver>(app: &mut AppData, project: &Project, propo
     let outcome = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await;
     let failed = match &outcome {
         Err(e) => Some(format!("{e:#}")),
-        Ok(out) if out.result.is_error => Some(format!("架构师的会话以错误结束（{}）", out.result.subtype)),
+        Ok(out) if out.result.is_error => Some(format!("架构师的会话以错误结束：{}", out.result.error_reason())),
         Ok(out) if !out.forbidden.is_empty() => Some(format!("架构师改了文件（评估只看不改）：{}", out.forbidden.join("、"))),
         Ok(_) => None,
     };
