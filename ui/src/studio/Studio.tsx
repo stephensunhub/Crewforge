@@ -323,6 +323,12 @@ export default function Studio() {
       ))}
     </div>
   );
+  /** 一次允许所有审批：先列出要放行的操作给你确认。提问要选答案，不在里面；已经失效的跳过 */
+  const approveAll = () => {
+    const list = plain.map((a) => `· ${a.role}（${nameOf(a.project_id)}）${a.tool}：${formatApprovalInput(a.tool, a.input).split("\n")[0].slice(0, 80)}`);
+    if (!window.confirm(`全部通过这 ${plain.length} 个审批？\n\n${list.join("\n")}`)) return;
+    void act(() => Promise.allSettled(plain.map((a) => api.respondApproval(a.id, true))));
+  };
   /** 模型的提问：选项按钮卡片，放在对话输入框上方（样式里用 order 排在输入框前） */
   const questions = asks.length > 0 && (
     <div className="questions">
@@ -363,7 +369,10 @@ export default function Studio() {
         </div>
         {inbox && (
           <div className="inbox">
-            <b>待你处理</b>
+            <div className="inbox-head">
+              <b>待你处理</b>
+              {plain.length > 0 && <button className="btn primary" onClick={approveAll} title={`全部通过：允许这 ${plain.length} 个审批（提问不算，要你自己选）`} aria-label="全部通过"><StateIcon name="check" /> 全部通过</button>}
+            </div>
             {waiting === 0 && <div className="hint" style={{ padding: "10px 0" }}>现在没有需要你处理的事项。</div>}
             {overview.approvals.map((a) => (
               <div className="inbox-item" key={a.id}>

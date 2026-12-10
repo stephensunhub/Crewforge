@@ -306,6 +306,8 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .apv pre { margin: 8px 0; padding: 8px 10px; background: var(--panel); border-radius: var(--radius); max-height: 130px; overflow: auto; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
 .apv .btns, .inbox-item .btns { display: flex; gap: 8px; }
 .inbox { position: absolute; right: 12px; top: calc(100% + 4px); z-index: 20; width: 380px; max-height: 70vh; overflow: auto; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); padding: 12px 14px; box-shadow: 0 12px 32px rgba(0,0,0,.28); }
+.inbox-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.inbox-head .btn { padding: 3px 10px; }
 .inbox-item { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; display: grid; gap: 6px; }
 
 /* 弹窗与表单 */
