@@ -317,7 +317,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "待审" ? [view.summary.level === "高风险" ? "测试全过了。高风险的需求要你看过“改动”页再合并。" : "测试全过了（或检查配置有改动）。看过“改动”页，点继续就合并进主分支。", act("继续：合并", onAccept)]
     : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。要改就去架构会话（总体设计只能在那里改），改好后点“架构已更新，继续”；不改就由架构师按现有架构给出做法，交给开发。`, <>
         {act("去架构会话处理", () => onGoArch(blocked.blocked.replace("需要改架构：", "")))}
-        <button className="btn" onClick={onResumeTaskArch} title="把新的总体设计并进来，测试核对后再实现"><StateIcon name="play" /> 架构已更新，继续</button>
+        <button className="btn" disabled={!view.arch_updated} onClick={onResumeTaskArch} title={view.arch_updated ? "把新的总体设计并进来，测试核对后再实现" : "架构会话里还没有合并新的改动"}><StateIcon name="play" /> 架构已更新，继续</button>
         <button className="btn" onClick={onDeclineTaskArch} title="架构师按现有总体设计给出做法，交给开发"><StateIcon name="next" /> 不改架构</button>
       </>] : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]

@@ -226,11 +226,16 @@ async fn a_task_that_needs_an_architecture_change_is_blocked_and_resumes_with_th
     let blocked = f.view().tasks.iter().find(|t| t.state == "阻塞").map(|t| t.blocked.clone()).unwrap_or_default();
     assert!(blocked.starts_with("需要改架构：") && blocked.contains("Redis"), "{blocked}");
     assert!(!f.main_has("src/a.py"), "没有合并");
+    let view = f.view();
+    assert_eq!((view.arch_by.as_str(), view.arch_reason.as_str()), ("开发", "这个任务要用 Redis，总体设计里没有"));
+    assert!(!view.arch_updated, "架构会话还没合并改动，不能点“架构已更新”");
 
     // 架构会话改好总体设计并合进主分支；点“架构已更新”：先把它并进需求分支，再让测试按最新的重新确认，然后实现
     write(&f.project.path, "src/cache.py", "# Redis 缓存\n");
     git(&f.project.path, &["add", "-A"]);
     git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "架构会话：加 Redis"]);
+    f.app.append_event("arch_merged", Some(&f.project.id), serde_json::json!({"files": ["src/cache.py"]})).unwrap();
+    assert!(f.view().arch_updated, "提出之后架构会话合并过改动");
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
     implement::resume_task_after_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
@@ -436,4 +441,16 @@ async fn waivers_with_unknown_names_do_not_block_the_task() {
     f.fake(WRITE_TEST, IMPLEMENT, "文档无需更新（代码）：只是内部实现，行为没变");
     f.finish().await.unwrap();
     assert_eq!(f.view().waivers, ["文档无需更新（代码）：只是内部实现，行为没变"]);
+}
+
+#[tokio::test]
+async fn a_task_blocked_for_architecture_before_the_record_existed_is_not_stuck() {
+    // 早先阻塞的任务没有“提出要改架构”的记录，不知道什么时候提的：按已更新算，不把它卡住
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis");
+    assert!(f.run().await.is_err());
+    let events = f.app.root().join("events.jsonl");
+    let kept: String = std::fs::read_to_string(&events).unwrap().lines().filter(|l| !l.contains("\"arch_needed\"")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(&events, kept).unwrap();
+    assert!(f.view().arch_updated);
 }

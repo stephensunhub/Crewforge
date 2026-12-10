@@ -666,6 +666,8 @@ async fn implement<A: Approver>(
         // 做这个任务要改总体设计：不是实现的事，也不是测试的事，送去架构会话
         if let Some(why) = out.result.text.trim_start().strip_prefix("需要改架构") {
             let why = why.trim_start_matches(['：', ':']).trim();
+            // 记下提出的时间：之后架构会话合并过改动，“架构已更新，继续”才能点
+            app.append_event("arch_needed", Some(&work.project.id), json!({"requirement": work.id, "reason": why, "by": Role::Developer.name(), "task": task.id}))?;
             return block(work, &task.id, &format!("{}{why}", flow::ARCH_PREFIX)).await.map(|_| ());
         }
         if let Some(why) = out.result.text.trim_start().strip_prefix("测试有误") {

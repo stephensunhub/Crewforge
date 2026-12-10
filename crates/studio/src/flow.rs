@@ -140,9 +140,9 @@ pub struct View {
     pub proposals: Vec<Proposal>,
     /// 这个需求依赖的、还没完成的需求编号
     pub waiting_on: Vec<String>,
-    /// 要先改架构的原因；只在待确认架构时有
+    /// 要先改架构的原因；只在待确认架构、或有任务因要改架构而阻塞时有
     pub arch_reason: String,
-    /// 谁提出要改架构：架构师（写设计时）或测试（写用例时）；只在待确认架构时有
+    /// 谁提出要改架构：架构师（写设计时）、测试（写用例时）或开发（做任务时）
     pub arch_by: String,
     /// 提出之后，架构会话里已经有改动合进了主分支
     pub arch_updated: bool,
@@ -251,7 +251,14 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         _ => Vec::new(),
     };
     let waiting_on = unmet(&project.path, &requirement)?;
-    let (arch_reason, arch_by, arch_updated) = if requirement.status == CONFIRM_ARCH { arch_needed(app, project, id)? } else { (String::new(), String::new(), false) };
+    let arch_task = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(ARCH_PREFIX)));
+    let (arch_reason, arch_by, arch_updated) = if requirement.status == CONFIRM_ARCH {
+        arch_needed(app, project, id)?
+    } else if let Some(task) = arch_task {
+        task_arch_needed(app, project, id, &task)?
+    } else {
+        (String::new(), String::new(), false)
+    };
     Ok(View {
         summary: summary(&requirement),
         requirement: doc(&requirement.path)?,
@@ -309,6 +316,17 @@ fn arch_needed(app: &AppData, project: &Project, id: &str) -> Result<(String, St
     // 旧记录没有 by，都是写设计时架构师提的
     let by = asked.data["by"].as_str().unwrap_or(Role::Architect.name()).to_string();
     Ok((asked.data["reason"].as_str().unwrap_or_default().to_string(), by, updated))
+}
+
+/// 开发做任务时提出要改架构：原因、谁提的、之后架构会话有没有合并过改动。
+/// 这个功能之前就阻塞的任务没有提出的记录，不知道什么时候提的，按已更新算，不把它卡住。
+fn task_arch_needed(app: &AppData, project: &Project, id: &str, task: &Task) -> Result<(String, String, bool)> {
+    let events = app.events()?.events;
+    let mine = |e: &&crewforge_store::app::Event| e.project_id.as_deref() == Some(project.id.as_str());
+    let reason = task.blocked.as_deref().unwrap_or_default().trim_start_matches(ARCH_PREFIX).to_string();
+    let asked = events.iter().filter(mine).rev().find(|e| e.kind == "arch_needed" && e.data["requirement"] == id && e.data["task"] == task.id.as_str());
+    let updated = asked.is_none_or(|asked| events.iter().filter(mine).any(|e| e.kind == "arch_merged" && e.at > asked.at));
+    Ok((reason, Role::Developer.name().to_string(), updated))
 }
 
 fn proposed(app: &AppData, project: &Project, id: &str, kind: &str) -> Result<Vec<Proposal>> {

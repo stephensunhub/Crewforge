@@ -21,7 +21,7 @@ export interface View {
   proposals: Proposal[];
   waiting_on: string[];
   arch_reason: string;
-  /** 谁提出要改架构：架构师或测试 */
+  /** 谁提出要改架构：架构师、测试或开发 */
   arch_by: string;
   arch_updated: boolean;
   review: string;
