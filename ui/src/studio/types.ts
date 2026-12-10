@@ -8,24 +8,27 @@ export interface Overview { companies: Company[]; projects: Project[]; approvals
 export interface Summary { id: string; name: string; level: string; status: string; tasks_done: number; tasks_total: number }
 export interface Doc { path: string; content: string }
 export interface TaskItem { id: string; title: string; state: string; cases: string[]; depends: string[]; phase: string; blocked: string }
-/** 一层（单元 / 集成）最近一次的结果；没跑过 result 是空、at 是 0 */
+/** 单元测试最近一次的结果；没跑过 result 是空、at 是 0 */
 export interface LayerResult { result: string; at: number }
-/** result：声明的那一层（kind）最近一次的结果 */
-export interface CaseItem { id: string; title: string; kind: string; verify: string; path: string; body: string; result: string; unit: LayerResult; integration: LayerResult }
+/** result：最近一次单元测试的结果（集成用例由 AI 在用例页测，这里是空） */
+export interface CaseItem { id: string; title: string; kind: string; verify: string; path: string; body: string; result: string }
 /** 建议拆出或补的需求。existing：前置是已有的需求时它的编号（不新建，只登记依赖） */
 export interface Proposal { name: string; goal: string; existing?: string }
 /** 架构师对提案的评估。verdict：要改架构时是 改架构 | 改设计 | 换做法，测试有误时是 改测试 | 改用例 | 改实现 | 改设计；认不出来是空。error 非空表示评估没做成 */
 export interface Assessment { verdict: string; text: string; error: string }
 /** 用例页：整个项目的用例，按业务功能分组（读主分支） */
 export interface CaseBug { id: string; name: string; status: string }
-/** result、run_at：声明的那一层（kind）最近一次的结果和时间；unit、integration 是两层各自的 */
-/** AI 测试的判断（只作参考）：result 是 通过 | 失败 | 判断不了，没测过是空 */
+/** AI 集成测试的判断：result 是 通过 | 失败 | 判断不了，没测过是空 */
 export interface AiVerdict { result: string; note: string; at: number }
-export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; run_at: number; unit: LayerResult; integration: LayerResult; ai: AiVerdict; bugs: CaseBug[] }
+/** result：单元用例是单元测试的结果，集成用例是 AI 的判断；unit 是单元测试，ai 是 AI 集成测试 */
+export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; unit: LayerResult; ai: AiVerdict; bugs: CaseBug[] }
 export interface CaseGroup { name: string; path: string; items: ProjectCase[] }
-/** 一层最近一次运行的概况：summary 是“通过 30，失败 4”或“没跑起来…”；ok 是跑成了且没有失败 */
-export interface LastRun { layer: "unit" | "integration"; at: number; ok: boolean; summary: string }
-export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; run_at: number; error: string; run_errors: string[]; last_runs: LastRun[]; headed_supported: boolean; ai_last: { at: number; summary: string; ok: boolean; cost_usd: number | null } | null }
+/** 最近一次运行的概况：summary 是“通过 30，失败 4”或“没跑起来…”；ok 是跑成了且没有失败 */
+export interface LastRun { at: number; ok: boolean; summary: string; cost_usd: number | null }
+/** unit_last：单元测试（程序跑）；ai_last：集成测试（AI 跑） */
+export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; error: string; unit_last: LastRun | null; ai_last: LastRun | null }
+/** bug：AI 集成测试发现和用例不一致时提的。status：未修复 | 修复中 | 待验证 | 已关闭 */
+export interface BugItem { id: string; name: string; case: string; status: string; path: string; body: string }
 export interface View {
   summary: Summary;
   requirement: Doc;
@@ -33,10 +36,8 @@ export interface View {
   cases: Doc[];
   case_items: CaseItem[];
   case_run_at: number;
-  /** 每一层最近一次没跑成或没跑起来的原因（“单元：…”“集成：…”） */
-  case_run_errors: string[];
-  /** 需求分支上的集成测试支不支持“显示界面”（CREWFORGE_HEADED） */
-  headed_supported: boolean;
+  /** 最近一次单元测试没跑成或没跑起来的原因；跑成了是空 */
+  case_run_error: string;
   tasks: TaskItem[];
   proposals: Proposal[];
   waiting_on: string[];

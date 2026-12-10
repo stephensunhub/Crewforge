@@ -159,7 +159,7 @@ async fn unhandled_docs_block_the_merge() {
     assert!(f.send("再试试").await.is_err(), "需升级时不能继续对话");
 
     // 丢弃后开新对话
-    vibe::close(&mut f.app, &f.project).unwrap();
+    vibe::close(&mut f.app, &f.project).await.unwrap();
     assert_eq!(f.view().id, "");
     // 第一次没过、第二次改对了，照常合并
     f.fake(&format!("if [ -e \"$T/second\" ]; then rm -rf lib; {CHANGE}; else touch \"$T/second\"; {UNMAPPED}; fi"), "完成");
@@ -226,4 +226,42 @@ async fn needs_a_test_command_first() {
     assert!(!f.view().ready);
     assert!(f.send("改").await.is_err());
     assert_eq!((f.view().id.as_str(), f.runs()), ("", 0));
+}
+
+#[tokio::test]
+async fn fixing_a_bug_hands_it_to_the_developer_and_moves_its_status() {
+    use crewforge_studio::bugs;
+    let mut f = fixture(true);
+    let dir = f.project.path.clone();
+    write(&dir, "docs/用例/退款.md", "# 退款\n\n## C-退款-001 页面上退款\n类型：集成　验证：自动　需求：001\n\n点退款按钮后看到已退款。\n");
+    write(&dir, "docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n点了退款按钮没反应\n");
+    write(&dir, "docs/bug/B002-金额不对.md", "# B002 金额不对\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n金额少了一分\n");
+    commit(&dir, "用例和 bug");
+    let status = |id: &str| bugs::view(&f.project).unwrap().into_iter().find(|b| b.id == id).unwrap().status;
+
+    // 修复：交给开发，带着用例原文和现象；检查通过合并后是待验证
+    let prompt = f.tmp.path().join("prompt");
+    f.fake(&format!("printf '%s' \"$line\" > '{}'; {CHANGE}", prompt.display()), "改好了");
+    vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.unwrap();
+    let sent = std::fs::read_to_string(&prompt).unwrap();
+    assert!(sent.contains("修复 B001") && sent.contains("点退款按钮后看到已退款") && sent.contains("点了退款按钮没反应"), "{sent}");
+    assert!(f.main_has("src/a.py"), "检查通过照常合并");
+    assert_eq!(status("B001"), bugs::VERIFY);
+    assert!(std::fs::read_to_string(dir.join("docs/bug/B001-退款没反应.md")).unwrap().contains("修改已合并"));
+    assert!(vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.is_err(), "待验证的不能再交");
+    vibe::close(&mut f.app, &f.project).await.unwrap();
+    assert_eq!(status("B001"), bugs::VERIFY, "合并过的，关对话不退回");
+
+    // 另一个：开发没改好、对话被关掉，退回未修复
+    f.fake(UNMAPPED, "完成");
+    vibe::fix_bug(&mut f.app, &f.project, "B002", &Deny, &Quiet).await.unwrap();
+    assert_eq!(status("B002"), bugs::FIXING);
+    vibe::close(&mut f.app, &f.project).await.unwrap();
+    assert_eq!(status("B002"), bugs::OPEN);
+
+    // 人手动关闭
+    bugs::close(&f.project, "B002").await.unwrap();
+    assert_eq!(status("B002"), bugs::CLOSED);
+    assert_eq!(bugs::view(&f.project).unwrap().last().unwrap().id, "B002", "关了的排在后面");
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "", "bug 的状态改动都提交了");
 }

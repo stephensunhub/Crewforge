@@ -495,10 +495,8 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
   );
 }
 
-export function VibeChat({ detail, prefill, entries, live, onStop, onSend, onAccept, onClose, onConvert }: {
+export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onClose, onConvert }: {
   detail: ChatDetail;
-  /** 预先填进输入框的话（key 变了才填），由你确认后发送 */
-  prefill: { key: number; text: string };
   entries: Entry[];
   live: Live;
   onStop: () => void;
@@ -508,8 +506,7 @@ export function VibeChat({ detail, prefill, entries, live, onStop, onSend, onAcc
   onConvert: (name: string) => void;
 }) {
   const { view, running } = detail;
-  const [message, setMessage] = useState(prefill.text);
-  useEffect(() => { if (prefill.key > 0) setMessage(prefill.text); }, [prefill.key]);
+  const [message, setMessage] = useState("");
   const [name, setName] = useState("");
   const escalated = view.status === "需升级";
 

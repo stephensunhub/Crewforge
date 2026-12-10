@@ -1,10 +1,11 @@
-//! 让 AI 测试：人点了才跑，把选中的用例交给测试角色，由 AI 驱动测试，结果只作参考，不当门禁。
-//! 见 docs/决策记录/让AI测试和程序测试并存.md。
+//! 集成测试（AI 驱动，唯一的集成测试方式）：人点了才跑，把选中的用例交给测试角色逐条测，判断失败的提 bug。
+//! 见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md。
 //!
 //! - 在专用工作区（分支 `aitest`）里测：每次先重置到主分支，测完把改动撤掉，不碰人的主目录。
 //! - 测试角色用自动模式（`Mode::Test`，和 Claude Code 的 auto 一样不问人）：不开沙箱、带浏览器操作工具，危险操作直接拦下。
 //! - 集成用例：像用户一样操作真实的产品；单元用例：跑单元测试命令并读结果；人工验证的用例：看了再判断。
-//! - 回复里每条用例一行“C-编号：通过 / 失败 / 判断不了：看到的现象”，解析后记 `ai_case_results`。
+//! - 回复里每条用例一行“C-编号：通过 / 失败 / 判断不了：看到的现象”，解析后记 `ai_case_results`；
+//!   失败的提 bug（已有没关闭的就补记录），通过的把这条用例没关闭的 bug 关掉（`bugs::record_findings`）。
 
 use crate::cases::Scope;
 use crate::flow::Observer;
@@ -33,23 +34,19 @@ pub struct Verdict {
     pub at: i64,
 }
 
-pub async fn run<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, headed: bool, approver: &A, observer: &dyn Observer) -> Result<()> {
-    let outcome = test(app, project, scope, headed, approver, observer).await;
-    let scope_json = match scope {
-        Scope::All => json!({"kind": "all"}),
-        Scope::Requirement(id) => json!({"kind": "requirement", "id": id}),
-        Scope::Case(id) => json!({"kind": "case", "id": id}),
-    };
+pub async fn run<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let outcome = test(app, project, scope, approver, observer).await;
     let data = match &outcome {
-        Ok((results, cost)) => json!({"scope": scope_json, "results": results, "cost_usd": cost}),
-        Err(e) => json!({"scope": scope_json, "error": format!("{e:#}")}),
+        Ok((results, cost, bugs)) => json!({"scope": scope.to_json(), "results": results, "cost_usd": cost, "bugs": bugs}),
+        Err(e) => json!({"scope": scope.to_json(), "error": format!("{e:#}")}),
     };
     app.append_event(EVENT, Some(&project.id), data)?;
     observer.changed();
     outcome.map(|_| ())
 }
 
-async fn test<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, headed: bool, approver: &A, observer: &dyn Observer) -> Result<(BTreeMap<String, serde_json::Value>, Option<f64>)> {
+/// 返回（每条的结论，花了多少，提或改了的 bug）。
+async fn test<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, approver: &A, observer: &dyn Observer) -> Result<(BTreeMap<String, serde_json::Value>, Option<f64>, Vec<String>)> {
     let (worktree, _) = prepare_worktree(app.root(), &project.path, AI_TEST).await?;
     let base = git(&project.path, &["branch", "--show-current"]).await?;
     // 每次从主分支的最新代码开始；这个工作区只给 AI 测试用，上次留下的都不要
@@ -57,11 +54,7 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, 
     let cases: Vec<Case> = Repo::open(&worktree)?
         .cases()?
         .into_iter()
-        .filter(|c| match scope {
-            Scope::All => true,
-            Scope::Requirement(id) => c.requirements.contains(id),
-            Scope::Case(id) => &c.id == id,
-        })
+        .filter(|c| scope.includes(c))
         .collect();
     if cases.is_empty() {
         bail!("主分支上没有要测的用例");
@@ -74,7 +67,7 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, 
     std::fs::create_dir_all(&scratch)?;
     let unit_command = crate::implement::unit_command(&worktree)?;
     let instruction = instruction(&cases, unit_command.as_deref(), &scratch);
-    let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test { headed }, purpose: "ai_test" };
+    let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test, purpose: "ai_test" };
     let out = session::run(app, &request, approver, &|event| observer.event(Role::Tester, event)).await;
     // 测试中对工作区的任何改动都撤掉（AI 测试不改项目）
     reset(&worktree, &base).await?;
@@ -87,8 +80,17 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, 
     if verdicts.is_empty() {
         bail!("AI 的回复里没有按“C-编号：通过 / 失败 / 判断不了：现象”写出任何一条结果。它的回复：{}", out.result.text);
     }
+    // 和用例不一致的提 bug，通过的关掉这条用例没关闭的 bug
+    let findings: Vec<crate::bugs::Finding> = verdicts
+        .iter()
+        .filter_map(|(id, (result, note))| {
+            let case = cases.iter().find(|c| &c.id == id)?;
+            Some(crate::bugs::Finding { case: &case.id, title: &case.title, result, note })
+        })
+        .collect();
+    let bugs = crate::bugs::record_findings(project, &findings, &scratch.to_string_lossy()).await?;
     let results = verdicts.into_iter().map(|(id, (result, note))| (id, json!({"result": result, "note": note}))).collect();
-    Ok((results, out.result.cost_usd))
+    Ok((results, out.result.cost_usd, bugs))
 }
 
 async fn reset(worktree: &std::path::Path, base: &str) -> Result<()> {
@@ -109,7 +111,7 @@ fn instruction(cases: &[Case], unit_command: Option<&str>, scratch: &std::path::
         .join("\n");
     let unit = unit_command.map_or("项目还没有接入单元测试命令，单元用例看代码判断，写明没法运行".to_string(), |c| format!("单元测试命令是 `{c}`"));
     format!(
-        "你是测试，这次由你亲自测试下面这些用例，逐条判断产品现在是否符合。人会看你的结果，结果只作参考，不改任何状态。\n\n\
+        "你是测试，这次由你亲自测试下面这些用例，逐条判断产品现在是否符合。系统按你的结果给判断失败的用例提 bug，所以失败要写清楚看到了什么、和用例哪里不一致；你不改任何文件和状态。\n\n\
          怎么测：\n\
          - 类型是“集成”的：像用户一样操作真实的产品。怎么操作看总体设计（docs/技术设计/总体设计.md）技术栈表里“集成测试”一行；怎么启动看技术地图的命令一节和 scripts/e2e。网页产品用浏览器操作工具（playwright 开头的工具）打开页面、点击、输入、截图看结果。\n\
          - 类型是“单元”的：{unit}，跑它、读输出，判断这条用例对应的测试过没过，没对应测试的看代码判断。\n\

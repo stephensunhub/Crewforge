@@ -3,6 +3,7 @@
 
 pub mod ai_test;
 pub mod arch;
+pub mod bugs;
 pub mod assess;
 pub mod cases;
 pub mod docs;

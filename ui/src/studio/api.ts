@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases } from "./types";
+import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -15,12 +15,11 @@ export const api = {
     invoke<Summary>("studio_create_requirement", { projectId, name, level, goal }),
   advance: (projectId: string, requirement: string) => invoke<void>("studio_advance", { projectId, requirement }),
   confirmSplit: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_split", { projectId, requirement, proposals: proposals ?? null }),
-  /** 在需求分支上跑一层测试：layer 是 unit（单元）或 integration（集成，scripts/e2e） */
-  runCases: (projectId: string, requirement: string, layer: "unit" | "integration", headed = false) => invoke<void>("studio_run_cases", { projectId, requirement, layer, headed }),
+  /** 在需求分支上跑单元测试（程序跑，单元门禁的命令） */
+  runCases: (projectId: string, requirement: string) => invoke<void>("studio_run_cases", { projectId, requirement }),
   cases: (projectId: string) => invoke<Cases>("studio_cases", { projectId }),
-  /** 在主目录跑测试：给 case 只记这一条，给 requirement 记这个需求的，都不给是全部 */
-  /** headed：集成测试用看得见的方式跑（浏览器开窗口；项目按 CREWFORGE_HEADED=1 的约定支持） */
-  runAllCases: (projectId: string, layer: "unit" | "integration", scope: { requirement?: string; case?: string } = {}, headed = false) => invoke<void>("studio_run_all_cases", { projectId, layer, requirement: scope.requirement ?? null, case: scope.case ?? null, headed }),
+  /** 在主目录跑单元测试：给 case 只记这一条，给 requirement 记这个需求的，都不给是全部 */
+  runAllCases: (projectId: string, scope: { requirement?: string; case?: string } = {}) => invoke<void>("studio_run_all_cases", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null }),
   confirmPrereq: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_prereq", { projectId, requirement, proposals: proposals ?? null }),
   declinePrereq: (projectId: string, requirement: string) => invoke<void>("studio_decline_prereq", { projectId, requirement }),
   declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),
@@ -60,8 +59,12 @@ export const api = {
   chatClose: (projectId: string) => invoke<void>("studio_chat_close", { projectId }),
   chatConvert: (projectId: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, name }),
   respondApproval: (id: string, allow: boolean, answers?: Record<string, string>) => invoke<void>("studio_respond_approval", { id, allow, answers: answers ?? null }),
-  /** 让 AI 测：把选中的用例交给测试角色，由 AI 驱动测试（只作参考） */
-  aiTest: (projectId: string, scope: { requirement?: string; case?: string } = {}, headed = false) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, headed }),
+  /** 跑集成测试：把选中的集成用例交给测试角色，由 AI 逐条操作产品；和用例不一致就提 bug */
+  aiTest: (projectId: string, scope: { requirement?: string; case?: string } = {}) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null }),
+  bugs: (projectId: string) => invoke<BugItem[]>("studio_bugs", { projectId }),
+  /** 修复：把 bug 交给开发（对话模式），状态改成修复中 */
+  bugFix: (projectId: string, bug: string) => invoke<void>("studio_bug_fix", { projectId, bug }),
+  bugClose: (projectId: string, bug: string) => invoke<void>("studio_bug_close", { projectId, bug }),
   models: () => invoke<ModelsPage>("studio_models"),
   setRole: (role: string, engine: string, model: string) => invoke<void>("studio_set_role", { role, engine, model }),
   setEngineEnabled: (provider: string, enabled: boolean) => invoke<void>("studio_set_engine_enabled", { provider, enabled }),

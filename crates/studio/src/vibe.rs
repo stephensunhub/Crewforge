@@ -237,9 +237,30 @@ pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observe
 }
 
 /// 结束当前对话。没合并的改动留在分支 `vibe/<n>` 上，不进主分支。
-pub fn close(app: &mut AppData, project: &Project) -> Result<()> {
+pub async fn close(app: &mut AppData, project: &Project) -> Result<()> {
     let chat = current(&events_of(app, project)?).context("没有进行中的对话")?;
-    app.append_event("vibe_closed", Some(&project.id), json!({"chat": chat}))
+    app.append_event("vibe_closed", Some(&project.id), json!({"chat": chat}))?;
+    // 这个对话是在修 bug 但一次都没合并：退回未修复（合并过的已是待验证，不动）
+    crate::bugs::chat_finished(app, project, &chat, false).await
+}
+
+/// 下一句话会进哪个对话：有进行中的就是它，没有就是新开的那个编号（修 bug 时记下交给了哪个对话）。
+pub(crate) fn next_chat(app: &AppData, project: &Project) -> Result<String> {
+    let events = events_of(app, project)?;
+    Ok(match current(&events) {
+        Some(chat) => chat,
+        None => format!("v{}", events.iter().filter_map(|e| e.data["chat"].as_str()).map(number).max().unwrap_or(0) + 1),
+    })
+}
+
+/// 点 bug 的“修复”：bug 改为修复中，把 bug 交给开发（发进对话）。
+pub async fn fix_bug<A: Approver>(app: &mut AppData, project: &Project, bug: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    if implement::gate(&project.path)?.is_none() {
+        bail!("项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好");
+    }
+    let chat = next_chat(app, project)?;
+    let message = crate::bugs::start_fix(app, project, bug, &chat).await?;
+    send(app, project, &message, approver, observer).await
 }
 
 /// 用对话内容建一个需求走 spec 流程。对话里改过的代码不带过去：spec 要求测试先失败。
@@ -307,5 +328,7 @@ async fn merge(app: &mut AppData, project: &Project, work: &Work<'_>, chat: &str
     flow::merge(project, &work.branch, &format!("对话修改：{title}")).await?;
     app.append_event("vibe_merged", Some(&project.id), json!({"chat": chat, "files": files}))?;
     say(app, project, chat, "系统", &format!("检查通过，已合进主分支：{}", files.join("、")))?;
+    // 这个对话是在修 bug：合并了就改为待验证
+    crate::bugs::chat_finished(app, project, chat, true).await?;
     set_state(app, project, chat, OPEN, "", json!({}))
 }

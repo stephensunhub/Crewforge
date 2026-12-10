@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::ARCH;
-use crewforge_studio::{ai_test, arch, assess, cases, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
+use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -169,9 +169,10 @@ enum Action {
     ArchSend(String),
     ArchAccept,
     ArchCompact,
-    RunCases(implement::Layer, bool),
-    RunAllCases(cases::Scope, implement::Layer, bool),
-    AiTest(cases::Scope, bool),
+    RunCases,
+    RunAllCases(cases::Scope),
+    AiTest(cases::Scope),
+    FixBug(String),
     Reassess,
 }
 
@@ -233,9 +234,10 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchSend(message) => arch::send(&mut app, &target, &message, &host, &host).await,
             Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
-            Action::RunCases(layer, headed) => implement::run_cases(&mut app, &target, &id, layer, headed, &host).await,
-            Action::RunAllCases(scope, layer, headed) => cases::run(&mut app, &target, &scope, layer, headed, &host).await,
-            Action::AiTest(scope, headed) => ai_test::run(&mut app, &target, &scope, headed, &host, &host).await,
+            Action::RunCases => implement::run_cases(&mut app, &target, &id, &host).await,
+            Action::RunAllCases(scope) => cases::run(&mut app, &target, &scope, &host).await,
+            Action::AiTest(scope) => ai_test::run(&mut app, &target, &scope, &host, &host).await,
+            Action::FixBug(bug) => vibe::fix_bug(&mut app, &target, &bug, &host, &host).await,
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
@@ -524,21 +526,35 @@ pub async fn studio_decline_prereq(handle: AppHandle, studio: State<'_, Studio>,
 
 /// 运行测试，按用例编号记下每条用例的结果（不改文件、不改状态）。
 #[tauri::command]
-pub async fn studio_run_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, layer: String, headed: Option<bool>) -> Result<()> {
-    let layer = implement::Layer::from_key(&layer).map_err(text)?;
-    start(handle, studio.inner().clone(), project_id, requirement, Action::RunCases(layer, headed.unwrap_or(false)))
+pub async fn studio_run_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::RunCases)
 }
 
-/// 让 AI 测：把选中的用例交给测试角色，由 AI 驱动测试（只作参考）。给了 case 测这一条，给了 requirement 测这个需求的，都不给测全部。
-/// `headed`：浏览器开窗口。和程序跑测试共用一个“正在执行”（同一项目同时只跑一个）。
+/// 集成测试：把选中的用例交给测试角色，由 AI 驱动逐条测，和用例不一致的提 bug。给了 case 测这一条，给了 requirement 测这个需求的，都不给测全部。
+/// 和单元测试共用一个“正在执行”（同一项目同时只跑一个）。
 #[tauri::command]
-pub async fn studio_ai_test(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>, headed: Option<bool>) -> Result<()> {
-    let scope = match (case, requirement) {
-        (Some(case), _) => cases::Scope::Case(case),
-        (None, Some(requirement)) => cases::Scope::Requirement(requirement),
-        (None, None) => cases::Scope::All,
-    };
-    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::AiTest(scope, headed.unwrap_or(false)))
+pub async fn studio_ai_test(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::AiTest(scope_of(requirement, case)))
+}
+
+/// bug 页：主分支上的全部 bug，没关闭的在前。
+#[tauri::command]
+pub async fn studio_bugs(project_id: String) -> Result<Vec<bugs::BugItem>> {
+    let app = data()?;
+    bugs::view(&project(&app, &project_id)?).map_err(text)
+}
+
+/// 修复 bug：改为修复中，交给开发在对话里改（和对话共用“正在执行”）。
+#[tauri::command]
+pub async fn studio_bug_fix(handle: AppHandle, studio: State<'_, Studio>, project_id: String, bug: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::FixBug(bug))
+}
+
+/// 人关掉一个 bug（比如 AI 误报）。
+#[tauri::command]
+pub async fn studio_bug_close(project_id: String, bug: String) -> Result<()> {
+    let app = data()?;
+    bugs::close(&project(&app, &project_id)?, &bug).await.map_err(text)
 }
 
 /// 用例页：整个项目的用例，按业务功能分组（读主分支）。
@@ -548,18 +564,19 @@ pub async fn studio_cases(project_id: String) -> Result<cases::View> {
     cases::view(&app, &project(&app, &project_id)?).map_err(text)
 }
 
-/// 在主目录运行测试，记下用例的结果：给了 case 只记这一条，给了 requirement 记这个需求的，都不给是全部。
-/// 占用“正在执行”的键是 ALL_CASES（同一项目同时只跑一次）。
+/// 在主目录跑单元测试，记下用例的结果：给了 case 只记这一条，给了 requirement 记这个需求的，都不给是全部。
+/// 占用“正在执行”的键是 ALL_CASES（同一项目同时只跑一个）。
 #[tauri::command]
-/// `headed`：集成测试用看得见的方式跑（浏览器开窗口），见 `implement::HEADED_ENV`。
-pub async fn studio_run_all_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String, layer: String, requirement: Option<String>, case: Option<String>, headed: Option<bool>) -> Result<()> {
-    let layer = implement::Layer::from_key(&layer).map_err(text)?;
-    let scope = match (case, requirement) {
+pub async fn studio_run_all_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::RunAllCases(scope_of(requirement, case)))
+}
+
+fn scope_of(requirement: Option<String>, case: Option<String>) -> cases::Scope {
+    match (case, requirement) {
         (Some(case), _) => cases::Scope::Case(case),
         (None, Some(requirement)) => cases::Scope::Requirement(requirement),
         (None, None) => cases::Scope::All,
-    };
-    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::RunAllCases(scope, layer, headed.unwrap_or(false)))
+    }
 }
 
 #[tauri::command]
@@ -979,7 +996,7 @@ pub async fn studio_chat_close(studio: State<'_, Studio>, project_id: String) ->
     chat_idle(studio.inner(), &project_id)?;
     let mut app = data()?;
     let target = project(&app, &project_id)?;
-    vibe::close(&mut app, &target).map_err(text)
+    vibe::close(&mut app, &target).await.map_err(text)
 }
 
 /// 把对话转成需求并立刻开始走流程。

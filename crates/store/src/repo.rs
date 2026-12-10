@@ -260,6 +260,12 @@ impl Repo {
             .collect()
     }
 
+    /// 改 bug 的状态（文件头“状态”一行）。bug 的状态只由系统改（AI 集成测试、修复、关闭）。
+    pub fn set_bug_status(&self, id: &str, status: &str) -> Result<()> {
+        let bug = self.bug(id)?;
+        self.set_header(&bug.path, "状态", status)
+    }
+
     pub fn bug(&self, id: &str) -> Result<Bug> {
         self.bugs()?.into_iter().find(|b| b.id == id).with_context(|| format!("bug 不存在：{id}"))
     }

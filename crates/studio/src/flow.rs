@@ -126,10 +126,8 @@ pub struct CaseItem {
     pub body: String,
     /// 集成 | 单元（用例声明的类型）
     pub kind: String,
-    /// 声明的那一层最近一次运行的结果：通过 | 失败 | 没有结果；还没运行过是空
+    /// 最近一次单元测试的结果：通过 | 失败 | 没有结果；还没运行过是空（集成用例由 AI 在用例页测）
     pub result: String,
-    pub unit: crate::cases::LayerResult,
-    pub integration: crate::cases::LayerResult,
 }
 
 /// 三方核对里一个角色的意见。
@@ -167,10 +165,8 @@ pub struct View {
     pub case_items: Vec<CaseItem>,
     /// 上次运行测试的时间（Unix 毫秒），没运行过是 0
     pub case_run_at: i64,
-    /// 每一层最近一次没跑成或没跑起来的原因（“单元：…”“集成：…”）
-    pub case_run_errors: Vec<String>,
-    /// 需求分支上的集成测试支不支持“显示界面”（见 `implement::HEADED_ENV`）
-    pub headed_supported: bool,
+    /// 最近一次单元测试没跑成或没跑起来的原因；跑成了是空
+    pub case_run_error: String,
     pub tasks: Vec<TaskItem>,
     /// 建议拆成的需求（待确认拆分）或建议补的前置需求（待确认前置）；其他状态是空
     pub proposals: Vec<Proposal>,
@@ -268,18 +264,15 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
     let mine: Vec<_> = all_cases.into_iter().filter(|c| c.requirements.iter().any(|r| r == id) || requirement.cases.contains(&c.id)).collect();
     let case_files = markdown_in(&dir, "docs/用例").into_iter().map(|p| doc(&p)).collect::<Result<Vec<_>>>()?;
     let heading = |content: &str, case: &str| content.lines().any(|l| l.strip_prefix("## ").is_some_and(|h| h.split_whitespace().next() == Some(case)));
-    // 需求分支上按层跑的记录；没有层的旧记录（两层混着跑的）不用
-    let runs: Vec<_> = app.events()?.events.into_iter().filter(|e| e.kind == "case_results" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id && e.data["layer"].is_string()).collect();
+    // 需求分支上的单元测试记录；没有层的旧记录（两层混着跑的）、集成层的旧记录不用
+    let runs: Vec<_> = app.events()?.events.into_iter().filter(|e| e.kind == "case_results" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id && e.data["layer"] == "unit").collect();
     let case_run_at = runs.last().map_or(0, |e| e.at);
-    let case_run_errors = crate::cases::run_errors(&runs);
-    let last = |case: &str, layer: crate::implement::Layer| crate::cases::last_result(&runs, case, layer);
+    let case_run_error = runs.last().and_then(|e| e.data["error"].as_str().or_else(|| e.data["not_run"].as_str())).unwrap_or_default().to_string();
     let case_items: Vec<CaseItem> = mine
         .into_iter()
         .map(|c| CaseItem {
             kind: if c.kind == crewforge_store::repo::CaseKind::Integration { "集成" } else { "单元" }.into(),
-            result: last(&c.id, crate::implement::Layer::of(c.kind)).result,
-            unit: last(&c.id, crate::implement::Layer::Unit),
-            integration: last(&c.id, crate::implement::Layer::Integration),
+            result: crate::cases::last_result(&runs, &c.id).result,
             path: case_files.iter().find(|d| heading(&d.content, &c.id)).map(|d| d.path.clone()).unwrap_or_default(),
             verify: if c.verify == Verify::Manual { "人工" } else { "自动" }.into(),
             id: c.id,
@@ -334,8 +327,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         cases,
         case_items,
         case_run_at,
-        case_run_errors,
-        headed_supported: crate::implement::headed_supported(&dir),
+        case_run_error,
         proposals,
         waiting_on,
         arch_reason,
@@ -927,9 +919,9 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             let design = design_path(&requirement)?;
             let mut instruction = format!(
                 "按需求和它的设计 {design}，做两件事：\n\
-                 1. 在 docs/用例/ 下写或修改集成用例（业务规则），每条的“需求”写 {id}。写不出用例的地方说明原因。\n\
-                 2. 按这些用例写自动测试，测试名或描述里带用例编号（要人工验证的用例不用写测试）。测试分两层：类型是“单元”的写单元测试（单元门禁的命令里跑）；\
-                 类型是“集成”的写集成测试，像用户一样操作真实的产品，按总体设计技术栈表里“集成测试”一行写的方式（浏览器、真实的桌面应用、模拟器或真实进程），放进 scripts/e2e 会跑的测试里。实现还不存在，现在运行测试应当失败。\
+                 1. 在 docs/用例/ 下写或修改用例（业务规则），每条的“需求”写 {id}。写不出用例的地方说明原因。\n\
+                 2. 给类型是“单元”的自动验证用例写单元测试（单元门禁的命令里跑），测试名或描述里带用例编号。实现还不存在，现在运行测试应当失败。\
+                 类型是“集成”的用例只写用例文档，不写测试代码：集成测试由 AI 测试员对照用例操作真实的产品来测；要人工验证的用例也不用写测试。\
                  如果因为缺少函数或类型而编译不过，可以加最小的空实现让它能编译（不写任何业务逻辑）。不要实现功能。\n\n\
                  如果按这个设计写用例和测试，发现要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改。"
             );
@@ -953,7 +945,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     return crate::assess::run(app, project, &proposal, approver, observer).await;
                 }
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
-                let cases = crate::implement::auto_cases(&work, id)?;
+                let cases = crate::implement::unit_cases(&work, id)?;
                 match crate::implement::check_red(&work, &cases, reopened).await? {
                     None => {
                         reason.clear();

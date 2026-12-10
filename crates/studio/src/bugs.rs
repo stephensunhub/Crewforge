@@ -1,0 +1,186 @@
+//! bug 管理（见 docs/决策记录/集成测试只由AI驱动.md）：`docs/bug/B编号-名称.md`，文件头“用例”“状态”，正文是现象和记录。
+//! 状态只由系统改：未修复 → 修复中（点“修复”交给开发）→ 待验证（对话里的修改合并了）→ 已关闭（集成测试通过，或人关掉）。
+//! 集成测试判断失败的用例提 bug；同一条用例已有没关闭的 bug 时不重复建，只补一条记录。都写在主分支上并提交。
+
+use crate::flow::commit_file;
+use anyhow::{Context, Result, bail};
+use crewforge_store::app::{AppData, Project};
+use crewforge_store::repo::Repo;
+use serde::Serialize;
+use serde_json::json;
+use std::path::Path;
+
+pub const OPEN: &str = "未修复";
+pub const FIXING: &str = "修复中";
+pub const VERIFY: &str = "待验证";
+pub const CLOSED: &str = "已关闭";
+
+/// 记“点了修复、交给哪个对话”的事件
+const FIXING_EVENT: &str = "bug_fixing";
+
+/// bug 文件头“用例”里有没有这条用例（可能写成链接或带标题）。
+pub fn mentions_case(header: &str, case: &str) -> bool {
+    header.split(|ch: char| !(ch.is_alphanumeric() || ch == '-')).any(|w| w == case)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BugItem {
+    pub id: String,
+    pub name: String,
+    /// 挂的用例编号
+    pub case: String,
+    pub status: String,
+    /// 仓库内相对路径
+    pub path: String,
+    /// 标题和文件头之后的正文（现象、记录）
+    pub body: String,
+}
+
+/// 主分支上的全部 bug，没关闭的在前。
+pub fn view(project: &Project) -> Result<Vec<BugItem>> {
+    let repo = Repo::open(&project.path)?;
+    let mut items: Vec<BugItem> = repo
+        .bugs()?
+        .into_iter()
+        .map(|b| {
+            let text = std::fs::read_to_string(&b.path).unwrap_or_default();
+            let body = text.lines().skip_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n").trim().to_string();
+            BugItem { path: b.path.strip_prefix(&project.path).unwrap_or(&b.path).to_string_lossy().into_owned(), id: b.id, name: b.name, case: b.case, status: b.status, body }
+        })
+        .collect();
+    items.sort_by_key(|b| (b.status == CLOSED, std::cmp::Reverse(b.id.clone())));
+    Ok(items)
+}
+
+async fn now() -> String {
+    let out = tokio::process::Command::new("date").arg("+%F %H:%M").output().await;
+    out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
+
+/// 在 bug 末尾的“记录”一节补一行。
+fn append_record(path: &Path, line: &str) -> Result<()> {
+    let mut text = std::fs::read_to_string(path)?;
+    if !text.contains("\n## 记录") {
+        text = format!("{}\n\n## 记录\n", text.trim_end());
+    }
+    text = format!("{}\n- {line}\n", text.trim_end());
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+fn file_name_part(title: &str) -> String {
+    let name: String = title.chars().filter(|c| !"/\\:*?\"<>|`#".contains(*c)).map(|c| if c.is_whitespace() { '-' } else { c }).take(30).collect();
+    if name.is_empty() { "缺陷".into() } else { name }
+}
+
+/// 一条用例的 AI 集成测试结果。
+pub struct Finding<'a> {
+    pub case: &'a str,
+    pub title: &'a str,
+    /// 通过 | 失败 | 判断不了
+    pub result: &'a str,
+    pub note: &'a str,
+}
+
+/// 按 AI 集成测试的结果提 bug、关 bug（主分支，逐个提交）：失败的提 bug 或在已有的没关闭的 bug 上补记录（待验证的退回未修复）；
+/// 通过的把这条用例没关闭的 bug 关掉；判断不了的不动。返回新建或改动了的 bug 编号。
+pub async fn record_findings(project: &Project, findings: &[Finding<'_>], evidence: &str) -> Result<Vec<String>> {
+    let repo = Repo::open(&project.path)?;
+    let when = now().await;
+    let mut touched = Vec::new();
+    for f in findings {
+        let open: Vec<_> = repo.bugs()?.into_iter().filter(|b| b.status != CLOSED && mentions_case(&b.case, f.case)).collect();
+        match f.result {
+            crate::ai_test::FAILED => {
+                if let Some(bug) = open.first() {
+                    if bug.status == VERIFY {
+                        repo.set_bug_status(&bug.id, OPEN)?;
+                    }
+                    append_record(&bug.path, &format!("{when} 集成测试（AI）：仍然失败：{}", f.note))?;
+                    commit_file(&project.path, &bug.path, &format!("{} 集成测试仍然失败", bug.id)).await?;
+                    touched.push(bug.id.clone());
+                } else {
+                    let number = repo.bugs()?.iter().filter_map(|b| b.id.trim_start_matches('B').parse::<u32>().ok()).max().unwrap_or(0) + 1;
+                    let id = format!("B{number:03}");
+                    let path = project.path.join("docs/bug").join(format!("{id}-{}.md", file_name_part(f.title)));
+                    std::fs::create_dir_all(path.parent().context("bug 路径无效")?)?;
+                    let text = format!(
+                        "# {id} {title}\n用例：{case}\n状态：{OPEN}\n\n## 现象\n\n{note}\n\n## 记录\n\n- {when} 集成测试（AI）发现：{note}（截图和日志：{evidence}）\n",
+                        title = f.title,
+                        case = f.case,
+                        note = f.note
+                    );
+                    std::fs::write(&path, text)?;
+                    commit_file(&project.path, &path, &format!("{id} 集成测试发现：{} 不符合用例", f.case)).await?;
+                    touched.push(id);
+                }
+            }
+            crate::ai_test::PASSED => {
+                for bug in open {
+                    repo.set_bug_status(&bug.id, CLOSED)?;
+                    append_record(&bug.path, &format!("{when} 集成测试（AI）通过，关闭"))?;
+                    commit_file(&project.path, &bug.path, &format!("{} 集成测试通过，关闭", bug.id)).await?;
+                    touched.push(bug.id);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(touched)
+}
+
+/// 点“修复”：bug 改为修复中，记下交给哪个对话，返回发给开发的话（带用例原文和现象）。
+pub async fn start_fix(app: &mut AppData, project: &Project, id: &str, chat: &str) -> Result<String> {
+    let repo = Repo::open(&project.path)?;
+    let bug = repo.bug(id)?;
+    if bug.status != OPEN {
+        bail!("{id} 现在是“{}”，只有未修复的才能交给开发", bug.status);
+    }
+    let case = repo.cases()?.into_iter().find(|c| mentions_case(&bug.case, &c.id));
+    let text = std::fs::read_to_string(&bug.path)?;
+    repo.set_bug_status(id, FIXING)?;
+    append_record(&bug.path, &format!("{} 交给开发修复（对话 {chat}）", now().await))?;
+    commit_file(&project.path, &bug.path, &format!("{id} 交给开发修复")).await?;
+    app.append_event(FIXING_EVENT, Some(&project.id), json!({"bug": id, "chat": chat}))?;
+    let rule = case.map(|c| format!("用例 {} {}：\n{}\n\n", c.id, c.title, c.body.trim())).unwrap_or_default();
+    Ok(format!(
+        "修复 {id} {}。这是集成测试（AI 像用户一样操作产品）发现的、和用例不一致的地方。\n\n{rule}bug 原文：\n{}\n\n按用例把实现改对；不改用例、测试和 docs/bug/ 下的文件（bug 的状态由系统改）。改完说明改了什么、怎么确认的。",
+        bug.name,
+        text.trim()
+    ))
+}
+
+/// 人关掉一个 bug（比如 AI 误报）。
+pub async fn close(project: &Project, id: &str) -> Result<()> {
+    let repo = Repo::open(&project.path)?;
+    let bug = repo.bug(id)?;
+    if bug.status == CLOSED {
+        return Ok(());
+    }
+    repo.set_bug_status(id, CLOSED)?;
+    append_record(&bug.path, &format!("{} 人工关闭", now().await))?;
+    commit_file(&project.path, &bug.path, &format!("{id} 人工关闭")).await
+}
+
+/// 修复它的对话结束了：合并了就改为待验证，没合并就退回未修复。
+pub(crate) async fn chat_finished(app: &AppData, project: &Project, chat: &str, merged: bool) -> Result<()> {
+    let ids: Vec<String> = app
+        .events()?
+        .events
+        .into_iter()
+        .filter(|e| e.kind == FIXING_EVENT && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["chat"] == chat)
+        .filter_map(|e| e.data["bug"].as_str().map(str::to_string))
+        .collect();
+    let repo = Repo::open(&project.path)?;
+    for id in ids {
+        let Ok(bug) = repo.bug(&id) else { continue };
+        if bug.status != FIXING {
+            continue;
+        }
+        let (status, line) = if merged { (VERIFY, "修改已合并，等集成测试验证") } else { (OPEN, "对话结束，没有合并，退回未修复") };
+        repo.set_bug_status(&id, status)?;
+        append_record(&bug.path, &format!("{} {line}", now().await))?;
+        commit_file(&project.path, &bug.path, &format!("{id} {status}")).await?;
+    }
+    Ok(())
+}

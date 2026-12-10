@@ -12,11 +12,11 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
-import { BY_REQUIREMENT, CasesPage, LAYER_NAME, LayerStatus, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
+import { BY_REQUIREMENT, BugsPage, CasesPage, LAYER_NAME, LayerStatus, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
-import type { AgentSession, Approval, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
+import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -31,6 +31,7 @@ const STD = "std:";
 const OVR = "ovr:";
 const SES = "ses:";
 const CAS = "cas:";
+const BUG = "bug:";
 
 type Tab = "总体设计" | "需求" | "用例" | "文档" | "目录" | "规范" | "会话";
 type Mode = "spec" | "vibe";
@@ -92,11 +93,9 @@ export default function Studio() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
   const [cases, setCases] = useState<Cases | null>(null);
-  /** 手动跑集成测试时显示界面（浏览器开窗口）；记住选择。流程里自动跑的不受影响 */
-  const [headed, setHeaded] = useState(() => remembered("crewforge.headed", "0") === "1");
-  useEffect(() => { remember("crewforge.headed", headed ? "1" : "0"); }, [headed]);
-  /** 用例页正在跑哪一层（点的时候记下，用来只让那一层转圈、显示用时） */
-  const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer | "ai"; since: number } | null>(null);
+  const [bugs, setBugs] = useState<BugItem[] | null>(null);
+  /** 用例页正在跑单元还是集成测试（点的时候记下，用来只让那个按钮转圈、显示用时） */
+  const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer; since: number } | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
   const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
   const [content, setContent] = useState<FileContent | null>(null);
@@ -150,6 +149,7 @@ export default function Studio() {
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
       const upgrading = rules ? await api.upgrade(at.projectId) : null;
       const caseView = at.tab === "用例" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
+      const bugList = at.tab === "用例" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
       const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
       const thread = at.tab === "总体设计" ? ARCH : at.mode === "vibe" ? talk?.view.id ?? "" : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
@@ -160,6 +160,7 @@ export default function Studio() {
       if (upgrading) setUpgrade(upgrading);
       if (agents) setAgentSessions(agents);
       if (caseView) setCases(caseView);
+      if (bugList) setBugs(bugList);
       setRequirements(list);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setArchDetail(architect); setContent(file);
@@ -214,7 +215,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setCases(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setCases(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -275,12 +276,14 @@ export default function Studio() {
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
-  // 用例页的“正在执行”：后端只知道在跑，跑哪一层由点的时候记下（不知道时按单元算）
+  // 用例页的“正在执行”：后端只知道在跑，跑的是单元还是集成由点的时候记下（不知道时按单元算）
   const casesRunning: CasesRunning = running(ALL_CASES) ? { layer: casesClicked?.layer ?? "unit", since: casesClicked?.since ?? Date.now() } : null;
-  const runCasesLayer = (layer: CaseLayer | "ai", scope?: { requirement?: string; case?: string }) => {
+  const runCasesLayer = (layer: CaseLayer, scope?: { requirement?: string; case?: string }) => {
     setCasesClicked({ layer, since: Date.now() });
-    void act(() => (layer === "ai" ? api.aiTest(projectId, scope, headed) : api.runAllCases(projectId, layer, scope, headed)));
+    void act(() => (layer === "ai" ? api.aiTest(projectId, scope) : api.runAllCases(projectId, scope)));
   };
+  /** 修复 bug：交给开发（对话模式），切过去看它修 */
+  const fixBug = (bug: string) => { void act(() => api.bugFix(projectId, bug)); openChat(); };
   const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
   const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
@@ -288,7 +291,8 @@ export default function Studio() {
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
   const stdPicked = shown.startsWith(STD) ? shown.slice(STD.length) : null;
   const casPicked = shown.startsWith(CAS) ? shown.slice(CAS.length) : null;
-  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && !shown.startsWith(OVR) && !shown.startsWith(SES);
+  const bugPicked = shown.startsWith(BUG) ? shown.slice(BUG.length) : null;
+  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !shown.startsWith(OVR) && !shown.startsWith(SES);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
   const sesPicked = shown.startsWith(SES) ? shown.slice(SES.length) : null;
@@ -304,10 +308,6 @@ export default function Studio() {
   };
   /** 带着话跳到架构会话：输入框里预填好，由你确认后发送 */
   const [archPrefill, setArchPrefill] = useState({ key: 0, text: "" });
-  /** 带着话去对话模式：输入框里预填好，由你确认后发送 */
-  const [vibePrefill, setVibePrefill] = useState({ key: 0, text: "" });
-  const goVibe = (text: string) => { setVibePrefill((old) => ({ key: old.key + 1, text })); if (tab === "总体设计") setTab("需求"); openChat(); };
-  const askHeaded = () => goVibe(HEADED_REQUEST);
   const goArch = (text: string) => { setArchPrefill((old) => ({ key: old.key + 1, text })); setTab("总体设计"); setPage(""); setRightOpen(true); };
   const acceptArch = () => act(() => api.archAccept(project!.id));
   /** 右边的对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
@@ -451,22 +451,30 @@ export default function Studio() {
                       <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
                     </button>
                     {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
-                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={(layer) => act(() => api.runCases(project.id, detail.view.summary.id, layer, headed))} headed={headed} onHeaded={setHeaded} onAskHeaded={askHeaded} />
+                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} running={detail.running} onRunCases={() => act(() => api.runCases(project.id, detail.view.summary.id))} />
                     )}
                   </div>
                 ))}
               </> : tab === "用例" ? (cases ? <>
-                {(["unit", "integration"] as const).map((layer) => {
-                  const last = cases.last_runs.find((r) => r.layer === layer);
+                {(["unit", "ai"] as const).map((layer) => {
+                  const last = layer === "unit" ? cases.unit_last : cases.ai_last;
                   return (
                     <button key={layer} className="nav-item" disabled={!!casesRunning} onClick={() => runCasesLayer(layer)}
-                      title={`${layer === "unit" ? "在主目录跑全部单元测试（单元门禁的命令）" : "在主目录跑全部集成测试（scripts/e2e，像用户一样操作真实的产品）"}${last ? `。上次（${new Date(last.at).toLocaleString("zh-CN")}）：${last.summary}` : "。还没跑过"}`}>
+                      title={`${layer === "unit" ? "在主目录跑全部单元测试（程序跑单元门禁的命令）" : "让 AI 跑全部集成测试（像用户一样操作真实的产品，和用例不一致就提 bug；要花额度）"}${last ? `。上次（${new Date(last.at).toLocaleString("zh-CN")}）：${last.summary}` : "。还没跑过"}`}>
                       <span className="scope-name">全部：跑{LAYER_NAME[layer]}测试</span>
-                      <span className={`nav-state ${casesRunning?.layer === layer ? "" : last ? (last.ok ? "done" : "attention") : ""}`}><LayerStatus layer={layer} running={casesRunning} last={last} /></span>
+                      <span className={`nav-state ${casesRunning?.layer === layer ? "" : last ? (last.ok ? "done" : "attention") : ""}`}><LayerStatus layer={layer} running={casesRunning} last={last ?? undefined} /></span>
                     </button>
                   );
                 })}
-                <HeadedToggle headed={headed} onChange={setHeaded} supported={cases.headed_supported} onAsk={askHeaded} />
+                {bugs && (() => {
+                  const open = bugs.filter((b) => b.status !== "已关闭").length;
+                  return (
+                    <button className={`nav-item ${!page && bugPicked !== null ? "on" : ""}`} onClick={() => show(BUG)} title="AI 集成测试提的 bug：点修复交给开发">
+                      <span className="scope-name">bug</span>
+                      <span className={`nav-state ${open ? "attention" : ""}`}>{open ? <><StateIcon name="alert" label={`没关闭的 ${open} 个`} />{open}</> : bugs.length}</span>
+                    </button>
+                  );
+                })()}
                 <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
                 {(() => {
                   const entry = (key: string, label: string, items: typeof cases.groups[number]["items"], title: string) => {
@@ -542,6 +550,7 @@ export default function Studio() {
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
+            : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
             : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
@@ -606,7 +615,6 @@ export default function Studio() {
               <VibeChat
                 key={`${project.id}/${chat.view.id}`}
                 detail={chat}
-                prefill={vibePrefill}
                 entries={entries}
                 live={lives[`${project.id}/${CHAT}`] ?? QUIET}
                 onStop={() => act(() => api.stop(project.id, chat.view.id))}
@@ -689,32 +697,7 @@ function TaskState({ task }: { task: Detail["view"]["tasks"][number] }) {
 }
 
 /** 当前需求下面的三样：一个设计、若干任务、若干用例。 */
-/** 让开发给项目加上“显示界面”的支持：在对话模式里预填的话 */
-const HEADED_REQUEST = "让集成测试支持手动运行时显示界面：scripts/e2e 和测试配置读环境变量 CREWFORGE_HEADED，等于 1 时用看得见的方式运行（浏览器开窗口，比如 Playwright 的 headless 设为 false），整轮只开一个窗口，测试在里面一个接一个地跑（比如复用同一个浏览器窗口、每个测试开新标签页，测试之间清空存储保持隔离），不要每个测试开关一个窗口、反复抢焦点；没设时照常不显示。只改测试的运行配置，不改业务代码和测试内容。";
-
-/**
- * “集成测试运行时显示界面”的开关：项目按约定读 CREWFORGE_HEADED=1，浏览器项目会开窗口。
- * 项目还不支持时勾了也照常在后台跑：说出来，并给一个让开发加上的入口（对话模式，预填好要求）。
- */
-function HeadedToggle({ headed, onChange, supported, onAsk }: { headed: boolean; onChange: (v: boolean) => void; supported: boolean; onAsk: () => void }) {
-  return <>
-    <label className="nav-item" title="手动跑集成测试时用看得见的方式运行（浏览器开窗口；桌面应用、模拟器本来就有界面）。要项目的集成测试配置支持 CREWFORGE_HEADED=1。流程里自动跑的测试不受影响，始终不显示">
-      <input type="checkbox" checked={headed} onChange={(e) => onChange(e.target.checked)} /> <span className="scope-name">集成测试显示界面</span>
-    </label>
-    {headed && (!supported ? (
-      <div className="hint nav-empty" style={{ whiteSpace: "normal" }}>
-        这个项目的集成测试还不支持显示界面（脚本和配置里没有读 CREWFORGE_HEADED 的地方），勾了也照常在后台跑。
-        <button className="link" onClick={onAsk}>让开发加上</button>
-      </div>
-    ) : (
-      <div className="hint nav-empty" style={{ whiteSpace: "normal" }}>
-        应当整轮只开一个窗口、测试顺序跑。如果还是每个测试开关窗口、抢焦点，<button className="link" onClick={onAsk}>让开发调整显示方式</button>
-      </div>
-    ))}
-  </>;
-}
-
-function RequirementTree({ view, picked, onPick, running, onRunCases, headed, onHeaded, onAskHeaded }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: (layer: "unit" | "integration") => void; headed: boolean; onHeaded: (v: boolean) => void; onAskHeaded: () => void }) {
+function RequirementTree({ view, picked, onPick, running, onRunCases }: { view: Detail["view"]; picked: string; onPick: (part: string) => void; running: boolean; onRunCases: () => void }) {
   const leaf = (part: string, label: string, state: ReactNode, tone = "") => (
     <button key={part} className={`nav-item ${picked === part ? "on" : ""}`} onClick={() => onPick(part)} title={label}>
       <span className="scope-name">{label}</span><span className={`nav-state ${tone}`}>{state}</span>
@@ -728,14 +711,11 @@ function RequirementTree({ view, picked, onPick, running, onRunCases, headed, on
       {view.designs.length === 0 ? <div className="nav-none">设计<span className="nav-state"><StateIcon name="circle" label="还没写" /></span></div> : leaf("design", "设计", "")}
       {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, <TaskState task={t} />, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
       {group("用例", view.case_items.length, view.summary.level === "架构" ? "骨架需求不写用例" : "还没写", <>
-        {view.case_items.some((c) => c.verify === "自动") && (
-          (["unit", "integration"] as const).map((layer) => (
-            <button key={layer} className="nav-item" disabled={running} onClick={() => onRunCases(layer)} title={`${layer === "unit" ? "在这个需求的分支上跑单元测试（单元门禁的命令）" : "在这个需求的分支上跑集成测试（scripts/e2e，像用户一样操作真实的产品）"}。${view.case_run_errors.filter((e) => e.startsWith(LAYER_NAME[layer])).join("\n") || (view.case_run_at ? `上次运行：${new Date(view.case_run_at).toLocaleString("zh-CN")}` : "还没运行过")}`}>
-              <span className="scope-name">跑{LAYER_NAME[layer]}测试</span><span className={`nav-state ${view.case_run_errors.some((e) => e.startsWith(LAYER_NAME[layer])) ? "attention" : ""}`}><StateIcon name={view.case_run_errors.some((e) => e.startsWith(LAYER_NAME[layer])) ? "alert" : "play"} label={`跑${LAYER_NAME[layer]}测试`} /></span>
-            </button>
-          ))
+        {view.case_items.some((c) => c.verify === "自动" && c.kind === "单元") && (
+          <button className="nav-item" disabled={running} onClick={onRunCases} title={`在这个需求的分支上跑单元测试（程序跑单元门禁的命令）。${view.case_run_error || (view.case_run_at ? `上次运行：${new Date(view.case_run_at).toLocaleString("zh-CN")}` : "还没运行过")}。集成测试由 AI 在“用例”页跑`}>
+            <span className="scope-name">跑单元测试</span><span className={`nav-state ${view.case_run_error ? "attention" : ""}`}><StateIcon name={view.case_run_error ? "alert" : "play"} label="跑单元测试" /></span>
+          </button>
         )}
-        {view.case_items.some((c) => c.verify === "自动") && <HeadedToggle headed={headed} onChange={onHeaded} supported={view.headed_supported} onAsk={onAskHeaded} />}
         {view.case_items.map((c) => {
           const s = caseState(c);
           return leaf(`case:${c.id}`, `${c.id} ${c.title}`, <StateIcon name={s.icon} label={s.label} />, s.tone);

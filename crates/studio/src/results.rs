@@ -1,7 +1,8 @@
 //! 从测试命令的完整输出里认出每条用例的结果。
 //! 测试名里带用例编号（连字符也可以写成下划线，前面的 `C-` 也可以省掉，比如 Rust 函数名 `小镇迷宫_002_开局状态`）；
 //! 一条用例可能有多个测试，任一失败就是失败。
-//! 只认逐条列出测试的输出：cargo test、Playwright 的 list 报告、Vitest 的 verbose 报告、pytest -v。
+//! 只认逐条列出测试的输出：cargo test、Playwright 的 list 报告、Vitest 的 verbose 报告、pytest -v；
+//! Python unittest 不带 -v 时只列失败的（`FAIL: test_…`、`ERROR: test_…`），通过的判不出来。
 //! Vitest 默认只列文件和失败的测试，通过的看不到，所以对它的通过判不出来（结果是“没有结果”）。
 
 use std::collections::BTreeMap;
@@ -11,7 +12,7 @@ pub const FAILED: &str = "失败";
 /// 跑过了，但输出里找不到这条用例的通过或失败
 pub const UNKNOWN: &str = "没有结果";
 
-const FAIL_MARKS: &[&str] = &["FAILED", "FAIL ", "✗", "✘", "×", " ... failed", "(failed)"];
+const FAIL_MARKS: &[&str] = &["FAILED", "FAIL ", "FAIL: ", "ERROR: ", "✗", "✘", "×", " ... failed", "(failed)"];
 const PASS_MARKS: &[&str] = &[" ... ok", "✓", "✔", "PASSED", "(passed)"];
 
 /// `ids` 里每条用例一个结果。
@@ -95,5 +96,12 @@ failures:
         assert_eq!(r["C-小镇迷宫-003"], UNKNOWN);
         assert!(!mentions("test 小镇迷宫_0021_别的 ... FAILED", "C-小镇迷宫-002"), "002 不能认成 0021");
         assert!(appears(output, "C-小镇迷宫-002") && !appears(output, "C-小镇迷宫-003"));
+    }
+
+    #[test]
+    fn python_unittest_failures_are_recognised() {
+        let out = "F.\n======================================================================\nFAIL: test_C_退款_001 (test_a.T.test_C_退款_001)\n----------------------------------------------------------------------\nERROR: test_订单_002_下单 (test_b.O.test_订单_002_下单)\nRan 3 tests in 0.001s\n\nFAILED (failures=1, errors=1)\n";
+        let got = parse(out, &ids(&["C-退款-001", "C-订单-002", "C-订单-003"]));
+        assert_eq!((got["C-退款-001"], got["C-订单-002"], got["C-订单-003"]), (FAILED, FAILED, UNKNOWN));
     }
 }
