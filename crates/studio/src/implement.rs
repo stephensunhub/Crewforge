@@ -94,7 +94,19 @@ pub async fn accept<A: Approver>(app: &mut AppData, project: &Project, id: &str,
 /// 最后一步：并上主分支的新提交，更新地图，标为完成，整个需求分支（设计、用例、测试、实现）一起合进主分支。
 async fn finalize<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
     flow::ensure_clean(&work.worktree).await?;
-    sync_with_base(work).await?;
+    let before = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
+    match merge_base(work).await? {
+        Synced::UpToDate => {}
+        // 两边各自通过的测试合在一起不一定通过：先跑一遍，不过就回到“测试”交给开发
+        Synced::Merged => {
+            if let Err(e) = check_green(work).await {
+                app.append_event("tests_ready", Some(&work.project.id), json!({"requirement": work.id, "commit": git(&work.worktree, &["rev-parse", "HEAD"]).await?, "by": "merge"}))?;
+                flow::set_status(&work.worktree, work.id, TEST).await?;
+                bail!("并进主分支（{}）的新提交后，测试没通过，回到“测试”步骤，点继续让开发改：\n{e:#}", work.base);
+            }
+        }
+        Synced::Conflict(files) => return resolve_conflicts(app, work, &before, &files, approver, observer).await,
+    }
     update_maps(app, work, approver, observer).await?;
     flow::set_status(&work.worktree, work.id, DONE).await?;
     flow::merge(work.project, &work.branch, &format!("合并需求 {}：完成", work.id)).await?;
@@ -429,16 +441,94 @@ async fn update_maps<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: 
 
 /// 主分支有新提交（别的需求合进来了）时先并到需求分支上。
 pub(crate) async fn sync_with_base(work: &Work<'_>) -> Result<()> {
+    if let Synced::Conflict(files) = merge_base(work).await? {
+        let _ = git(&work.worktree, &["merge", "--abort"]).await;
+        bail!("把 {} 并到需求分支时冲突，请在 {} 里手工处理。冲突的文件：{}", work.base, work.worktree.display(), files.join("、"));
+    }
+    Ok(())
+}
+
+/// 把主分支并进需求分支的结果。
+enum Synced {
+    /// 主分支没有新提交
+    UpToDate,
+    /// 并进来了，没有冲突
+    Merged,
+    /// 停在冲突状态（没有中止），带有冲突的文件
+    Conflict(Vec<String>),
+}
+
+async fn merge_base(work: &Work<'_>) -> Result<Synced> {
     if git(&work.worktree, &["rev-list", "--count", &format!("HEAD..{}", work.base)]).await? == "0" {
-        return Ok(());
+        return Ok(Synced::UpToDate);
     }
     flow::ensure_clean(&work.worktree).await?;
     let merged = git(&work.worktree, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "merge", "-q", "--no-edit", &work.base]).await;
-    if let Err(e) = merged {
+    let Err(e) = merged else { return Ok(Synced::Merged) };
+    let files: Vec<String> = git(&work.worktree, &["diff", "--name-only", "--diff-filter=U"]).await?.lines().map(str::to_string).collect();
+    if files.is_empty() {
+        // 不是冲突（比如未跟踪文件会被覆盖）：中止，原样报错
         let _ = git(&work.worktree, &["merge", "--abort"]).await;
-        return Err(e.context(format!("把 {} 并到需求分支时冲突，请在 {} 里手工处理", work.base, work.worktree.display())));
+        return Err(e.context(format!("把 {} 并到需求分支失败，请在 {} 里手工处理", work.base, work.worktree.display())));
     }
+    Ok(Synced::Conflict(files))
+}
+
+const MERGE_HUMAN_PREFIX: &str = "合并冲突要人定：";
+
+/// 最后合并时并主分支有冲突：交给开发按“主分支为准，这个需求去适配”解决，解决后回到“测试”步骤。
+/// 解决不了、出错、改了不能改的文件时撤销这次合并，需求分支回到合并前，停下由人处理。
+async fn resolve_conflicts<A: Approver>(app: &mut AppData, work: &Work<'_>, before: &str, files: &[String], approver: &A, observer: &dyn Observer) -> Result<()> {
+    app.append_event("merge_conflict", Some(&work.project.id), json!({"requirement": work.id, "files": files}))?;
+    let theirs = git(&work.worktree, &["rev-parse", "MERGE_HEAD"]).await?;
+    let instruction = format!(
+        "把主分支（{base}）并进这个需求分支时有冲突，合并停在冲突状态。有冲突的文件：\n{list}\n\n\
+         请解决冲突并提交这次合并（解决后 git add，再 git commit --no-edit）。规则：已经合进主分支的为准，这个需求去适配它。\
+         主分支上已有的实现、接口、测试和用例不推倒重来；这个需求里和它重复的部分删掉，改成用主分支上的；两边都要的内容合在一起。\
+         这一次可以改有冲突的文件（包括测试、用例和文档），实现代码可以按需要改；没有冲突的测试和用例不能改。不要运行 git merge --abort、reset 或 rebase。\n\
+         如果按这个规则解决不了（比如两边的业务规则互相矛盾），什么文件都不要改，回复第一行写“{MERGE_HUMAN_PREFIX}”，之后写原因。",
+        base = work.base,
+        list = files.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")
+    );
+    let outcome = execute(app, work, work.id, Role::Developer, &instruction, Mode::Merge, "merge", approver, observer).await;
+    let problem = match &outcome {
+        Err(e) => Some(format!("{e:#}")),
+        Ok(out) if out.result.is_error => Some(format!("开发的会话以错误结束（{}）", out.result.subtype)),
+        Ok(out) if out.result.text.trim_start().starts_with(MERGE_HUMAN_PREFIX) => Some(format!("开发认为{}", out.result.text.trim())),
+        Ok(out) if !out.forbidden.is_empty() => Some(format!("开发解决冲突时改了不能改的文件：{}", out.forbidden.join("、"))),
+        Ok(_) => unresolved(work, &theirs, files).await?,
+    };
+    if let Some(problem) = problem {
+        // 撤销这次合并：工作区合并前是干净的（merge_base 检查过），这里丢掉的只有并进来的内容和解决冲突的改动
+        git(&work.worktree, &["reset", "-q", "--hard", before]).await?;
+        git(&work.worktree, &["clean", "-q", "-fd"]).await?;
+        bail!("{problem}\n合并已撤销，需求分支回到合并前。冲突的文件：{}", files.join("、"));
+    }
+    // 解决冲突时改了的测试、用例和文档，待审时列给人看
+    let reviewed: Vec<&String> = files.iter().filter(|f| role::is_test(f) || f.starts_with("docs/")).collect();
+    let head = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
+    app.append_event("merge_resolved", Some(&work.project.id), json!({"requirement": work.id, "files": files, "reviewed": reviewed, "commit": head}))?;
+    // 合并后的测试和用例是新的基准：之后“测试”步骤只拦这之后的改动
+    app.append_event("tests_ready", Some(&work.project.id), json!({"requirement": work.id, "commit": head, "by": "merge"}))?;
+    flow::set_status(&work.worktree, work.id, TEST).await?;
+    observer.changed();
     Ok(())
+}
+
+/// 冲突有没有解决完并提交成合并；没有就返回原因。
+async fn unresolved(work: &Work<'_>, theirs: &str, files: &[String]) -> Result<Option<String>> {
+    if git(&work.worktree, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).await.is_ok() {
+        return Ok(Some("冲突没有解决完，合并还没提交".into()));
+    }
+    let parents = git(&work.worktree, &["rev-list", "--parents", "-n", "1", "HEAD"]).await?;
+    if !parents.split_whitespace().skip(1).any(|p| p == theirs) {
+        return Ok(Some("没有提交成合并（最新的提交里没有主分支）".into()));
+    }
+    let marked: Vec<&String> = files.iter().filter(|f| std::fs::read_to_string(work.worktree.join(f)).is_ok_and(|t| t.lines().any(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> ")))).collect();
+    if !marked.is_empty() {
+        return Ok(Some(format!("这些文件里还留着冲突标记：{}", marked.iter().map(|f| f.as_str()).collect::<Vec<_>>().join("、"))));
+    }
+    Ok(None)
 }
 
 pub(crate) struct Gate {

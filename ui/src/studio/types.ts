@@ -33,6 +33,8 @@ export interface View {
   arch_updated: boolean;
   /** 架构师对提案的评估：要改架构（测试或开发提的）或测试有误；架构师自己提的、还没评估过是 null */
   assessment: Assessment | null;
+  /** 最后合并时并主分支有冲突、开发已解决：有冲突的文件，和其中要人看的测试、用例和文档；再次点“继续：合并”后为 null */
+  merge_resolved: { files: string[]; reviewed: string[] } | null;
   review: string;
   error: string;
   branch: string;

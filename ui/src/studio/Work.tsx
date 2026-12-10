@@ -350,8 +350,13 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "复核" ? ["用例和测试写好了。点继续就等于认可它们，下一步：开发复核设计、用例和测试。", act("继续：开发复核", onAdvance)]
     : status === "拆任务" || status === "待批准" ? ["开发复核完了，看看中间的“复核意见”。点继续就等于认可设计、用例和测试（之后不能再改），下一步：拆任务。", act("继续：拆任务", onAdvance)]
     : status === "待实施" ? ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)]
-    : status === "测试" ? ["任务都实现了，没有合并。下一步：跑全部测试，不过就让开发改。", act("继续：跑测试", onImplement)]
-    : status === "待审" ? [view.summary.level === "高风险" ? "测试全过了。高风险的需求要你看过“改动”页再合并。" : "测试全过了（或检查配置有改动）。看过“改动”页，点继续就合并进主分支。", act("继续：合并", onAccept)]
+    : status === "测试" ? [view.merge_resolved
+        ? <>把主分支并进来时有冲突，开发已按“主分支为准”解决（{view.merge_resolved.files.join("、")}）。下一步：跑全部测试，不过就让开发改，之后再请你看一次。</>
+        : "任务都实现了，没有合并。下一步：跑全部测试，不过就让开发改。", act("继续：跑测试", onImplement)]
+    : status === "待审" ? [<>
+        <div>{view.summary.level === "高风险" ? "测试全过了。高风险的需求要你看过“改动”页再合并。" : "测试全过了（或检查配置有改动）。看过“改动”页，点继续就合并进主分支。"}</div>
+        {view.merge_resolved && view.merge_resolved.reviewed.length > 0 && <div className="note warn">解决合并冲突时改了这些测试、用例或文档，请在“改动”页看过：{view.merge_resolved.reviewed.join("、")}</div>}
+      </>, act("继续：合并", onAccept)]
     : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [<>{assessed(`开发做任务 ${blocked.id} 时认为要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}`)}<div className="hint">改架构：在架构会话改好后点“架构已更新，继续”，测试按新架构核对后再实现。改设计：退回设计，取消批准、任务清单作废（已有实现保留），从设计起重走。换做法：评估里的做法交给开发。</div></>, choices([
         { verdict: "改架构", node: (p) => <>{choice("改架构：去架构会话", "arch", () => toArch(view.arch_reason), "总体设计只能在架构会话里改，评估里的方案会预填进去")(p)}<button className="btn" disabled={!view.arch_updated} onClick={onResumeTaskArch} title={view.arch_updated ? "把新的总体设计并进来，测试核对后再实现" : "架构会话里还没有合并新的改动"}><StateIcon name="play" /> 架构已更新，继续</button></> },
         { verdict: "改设计", node: choice("不改架构，退回设计", "undo", onReopenDesign, "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走") },

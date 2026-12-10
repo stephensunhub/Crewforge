@@ -572,3 +572,104 @@ async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_a
     assert!(std::fs::read_to_string(requirement()).unwrap().contains("批准："), "重新批准");
     assert_eq!(f.view().tasks[0].title, "调整时限");
 }
+
+/// 在主分支上提交（模拟别的需求先合进去）。
+fn commit_main(f: &Fixture, files: &[(&str, &str)]) {
+    for (path, content) in files {
+        write(&f.project.path, path, content);
+    }
+    git(&f.project.path, &["add", "-A"]);
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "别的需求先合进来"]);
+}
+
+fn worktree(f: &Fixture) -> std::path::PathBuf {
+    crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001")
+}
+
+/// 主分支上的实现和测试都和这个需求冲突（两边各自新建了同名文件）。
+const MAIN_IMPL: &str = "def f():\n    return 1  # 主分支的实现\n";
+const MAIN_TEST: &str = "\"\"\"C-退款-001\"\"\"\nimport unittest\n\n\nclass T(unittest.TestCase):\n    def test_main(self):\n        pass\n";
+/// 开发解决冲突：取主分支的实现，测试两边合在一起（用这个需求的）。
+const RESOLVE: &str = "case \"$line\" in *有冲突*) printf 'def f():\\n    return 1  # 主分支的实现\\n' > src/a.py; cp \"$T/test.py\" tests/test_a.py ;; *) mkdir -p src; printf 'def f():\\n    return 1\\n' > src/a.py ;; esac";
+
+#[tokio::test]
+async fn a_merge_conflict_is_resolved_by_the_developer_then_tested_and_reviewed_again() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审");
+    commit_main(&f, &[("src/a.py", MAIN_IMPL), ("tests/test_a.py", MAIN_TEST)]);
+
+    // 点合并：冲突交给开发解决，解决后回到“测试”，列出解决冲突时改了的测试
+    let developer = format!("printf '%s' \"$line\" > \"$T/dev_line\"; {RESOLVE}");
+    f.fake(WRITE_TEST, &developer, "完成");
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    let view = f.view();
+    assert_eq!((view.summary.status.as_str(), view.error.as_str()), ("测试", ""));
+    let resolved = view.merge_resolved.expect("列出解决了的冲突");
+    assert_eq!(resolved.files, ["src/a.py", "tests/test_a.py"]);
+    assert_eq!(resolved.reviewed, ["tests/test_a.py"], "测试、用例和文档要人看");
+    let line = std::fs::read_to_string(f.tmp.path().join("dev_line")).unwrap();
+    assert!(line.contains("主分支为准") || line.contains("已经合进主分支的为准"), "{line}");
+    assert!(line.contains("src/a.py") && line.contains("tests/test_a.py"), "告诉开发哪些文件冲突");
+    let main = git(&f.project.path, &["rev-parse", "HEAD"]);
+    git(&worktree(&f), &["merge-base", "--is-ancestor", &main, "HEAD"]);
+    assert!(!git(&worktree(&f), &["rev-list", "--merges", "-n", "1", "HEAD"]).is_empty(), "提交成了合并");
+
+    // 继续：跑全部测试（解决冲突时改的测试是新的基准，不算“写完后被改过”），再次待审，合并
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    assert!(f.view().merge_resolved.is_some(), "待审时还要给人看");
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+    assert!(std::fs::read_to_string(f.project.path.join("src/a.py")).unwrap().contains("主分支的实现"));
+}
+
+#[tokio::test]
+async fn a_merge_conflict_the_developer_cannot_resolve_is_undone_and_left_to_a_human() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    f.run().await.unwrap();
+    commit_main(&f, &[("src/a.py", MAIN_IMPL)]);
+    let before = git(&worktree(&f), &["rev-parse", "HEAD"]);
+
+    f.fake(WRITE_TEST, "true", "合并冲突要人定：主分支和这个需求对退款金额的规则不一样");
+    let error = implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("退款金额的规则不一样") && error.contains("合并已撤销") && error.contains("src/a.py"), "{error}");
+    assert_eq!(f.view().summary.status, "待审");
+    assert_eq!(git(&worktree(&f), &["rev-parse", "HEAD"]), before, "需求分支回到合并前");
+    assert_eq!(git(&worktree(&f), &["status", "--porcelain"]), "", "工作区干净");
+}
+
+#[tokio::test]
+async fn resolving_a_conflict_must_not_touch_tests_without_conflicts() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    f.run().await.unwrap();
+    commit_main(&f, &[("src/a.py", MAIN_IMPL)]);
+    let before = git(&worktree(&f), &["rev-parse", "HEAD"]);
+
+    let developer = format!("{RESOLVE}; echo '# 顺手改了' >> tests/test_smoke.py");
+    f.fake(WRITE_TEST, &developer, "完成");
+    let error = implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("不能改的文件") && error.contains("tests/test_smoke.py"), "{error}");
+    assert_eq!(git(&worktree(&f), &["rev-parse", "HEAD"]), before);
+    assert_eq!(git(&worktree(&f), &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn new_commits_on_main_that_break_the_tests_send_the_requirement_back_to_testing() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    f.run().await.unwrap();
+    // 没有冲突，但合在一起测试不过
+    commit_main(&f, &[("tests/test_main.py", "import unittest\n\n\nclass M(unittest.TestCase):\n    def test_broken(self):\n        self.fail('主分支和这个需求合在一起坏了')\n")]);
+    let error = implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("测试没通过") && error.contains("回到“测试”"), "{error}");
+    assert_eq!(f.view().summary.status, "测试");
+    assert!(!f.main_has("src/a.py"), "没有合进主分支");
+}

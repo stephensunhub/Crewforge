@@ -125,6 +125,9 @@ pub enum Mode {
     Arch,
     /// 骨架需求：架构师亲自搭工程、配置、脚本和测试门禁（和对话里的开发一样不限文件，总体设计除外）
     Scaffold,
+    /// 解决合并冲突：工作区停在把主分支并进来的冲突状态。按角色之外，有冲突的文件也能改（包括测试、用例和文档）；
+    /// 内容和主分支一样的文件是并进来的，不算这个角色的改动。见 docs/决策记录/合并冲突交给开发解决.md
+    Merge,
 }
 
 impl Mode {
@@ -219,8 +222,10 @@ pub async fn run<A: Approver>(
 
     let previous = previous_session(app, &project.id, target, role, &config.engine)?;
     // 工作区有没提交的改动时，只允许留下它的那个角色接着处理，避免算到别人头上
+    // 解决合并冲突时工作区本来就停在合并中，不算遗留改动
+    let merging = if mode == Mode::Merge { Some(merging(&worktree).await?) } else { None };
     let dirty = git(&worktree, &["status", "--porcelain"]).await?;
-    if !dirty.is_empty() && last_run(app, &project.id, requirement)? != Some((target.to_string(), role.key().to_string())) {
+    if merging.is_none() && !dirty.is_empty() && last_run(app, &project.id, requirement)? != Some((target.to_string(), role.key().to_string())) {
         bail!("工作区 {} 有上一次留下的未提交改动，请先处理：\n{dirty}", worktree.display());
     }
     // 有遗留改动时，核对范围要包含它们
@@ -270,7 +275,16 @@ pub async fn run<A: Approver>(
     }))?;
 
     let changed = changed_files(&worktree, &base).await?;
-    let pick = |want: Access| changed.iter().filter(|p| mode.access(role, p) == want).cloned().collect::<Vec<_>>();
+    let mut access = Vec::with_capacity(changed.len());
+    for path in &changed {
+        let usual = mode.access(role, path);
+        let granted = match &merging {
+            Some((head, conflicted)) if usual != Access::Allowed => conflicted.contains(path) || same_as(&worktree, head, path).await?,
+            _ => false,
+        };
+        access.push(if granted { Access::Allowed } else { usual });
+    }
+    let pick = |want: Access| changed.iter().zip(&access).filter(|(_, a)| **a == want).map(|(p, _)| p.clone()).collect::<Vec<_>>();
     let (forbidden, review) = (pick(Access::Forbidden), pick(Access::NeedsReview));
     let mut commit = None;
     if !forbidden.is_empty() {
@@ -495,6 +509,20 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
 }
 
 /// 相对 base 改过的文件，含会话自己提交的、没提交的和新文件。
+/// 合并中：并进来的那一边（MERGE_HEAD）和有冲突的文件。不在合并中就报错。
+async fn merging(worktree: &Path) -> Result<(String, Vec<String>)> {
+    let head = git(worktree, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).await.context("工作区不在合并中，没有要解决的冲突")?;
+    let conflicted = git(worktree, &["diff", "--name-only", "--diff-filter=U"]).await?.lines().map(str::to_string).collect();
+    Ok((head, conflicted))
+}
+
+/// 工作区里的这个文件和 `rev` 里的一样（都不存在也算）：是从那边并进来的。
+async fn same_as(worktree: &Path, rev: &str, path: &str) -> Result<bool> {
+    let theirs = git(worktree, &["rev-parse", "-q", "--verify", &format!("{rev}:{path}")]).await.ok();
+    let ours = if worktree.join(path).is_file() { Some(git(worktree, &["hash-object", "--", path]).await?) } else { None };
+    Ok(theirs == ours)
+}
+
 async fn changed_files(worktree: &Path, base: &str) -> Result<Vec<String>> {
     let tracked = git(worktree, &["diff", "--name-only", "--no-renames", base]).await?;
     let untracked = git(worktree, &["ls-files", "--others", "--exclude-standard"]).await?;

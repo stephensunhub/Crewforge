@@ -119,6 +119,13 @@ pub struct CaseItem {
     pub result: String,
 }
 
+/// 合并冲突是怎么解决的。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MergeResolved {
+    pub files: Vec<String>,
+    pub reviewed: Vec<String>,
+}
+
 /// 架构师建议拆出的一个需求。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Proposal {
@@ -149,6 +156,9 @@ pub struct View {
     /// 架构师对提案的评估：测试或开发提出要改架构（待确认架构、因此阻塞的任务），或开发认为测试有误（因此阻塞的任务）。
     /// 架构师自己提的、还没评估过是 None
     pub assessment: Option<crate::assess::Assessment>,
+    /// 最后合并时并主分支有冲突、开发解决了：有冲突的文件，和其中要人看的测试、用例和文档。
+    /// 只在解决之后、再次点“继续：合并”之前给出；没有是 None
+    pub merge_resolved: Option<MergeResolved>,
     /// 开发对设计的复核意见
     pub review: String,
     /// 最近一次停下的原因；之后又开始执行就清掉
@@ -255,6 +265,15 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
     };
     let waiting_on = unmet(&project.path, &requirement)?;
     let arch_task = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(ARCH_PREFIX)));
+    let merge_resolved = {
+        let events = app.events()?.events;
+        let mine: Vec<_> = events.iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id).collect();
+        let resolved = mine.iter().rev().find(|e| e.kind == "merge_resolved");
+        resolved.filter(|r| !mine.iter().any(|e| e.kind == "merge_accepted" && e.at > r.at)).map(|r| {
+            let list = |key: &str| r.data[key].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            MergeResolved { files: list("files"), reviewed: list("reviewed") }
+        })
+    };
     let disputed = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(crate::assess::TEST_DISPUTE_PREFIX)));
     let (arch_reason, arch_by, arch_updated, assessment) = if requirement.status == CONFIRM_ARCH {
         let (reason, by, updated) = arch_needed(app, project, id)?;
@@ -281,6 +300,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         arch_by,
         arch_updated,
         assessment,
+        merge_resolved,
         tasks: {
             let events = app.events()?.events;
             repo.tasks(id)?
