@@ -799,3 +799,27 @@ async fn bugs_handed_over_from_a_chat_wait_for_verification_once_the_requirement
     assert!(text.contains("状态：待验证") && text.contains("需求 001 已合并"), "{text}");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
 }
+
+#[tokio::test]
+async fn bugs_of_a_requirement_that_was_divided_wait_until_every_part_is_done() {
+    let mut f = fixture("M", true).await;
+    // 修 B001 的对话转成了需求 090，090 拆成 001 和 002（002 已完成）；B002 的 091 拆成 001 和 003（003 还在设计）
+    commit_main(&f, &[
+        ("docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：修复中\n\n## 现象\n\n没反应\n"),
+        ("docs/bug/B002-金额不对.md", "# B002 金额不对\n用例：C-退款-001\n状态：修复中\n\n## 现象\n\n少一分\n"),
+        ("docs/需求/002-退款记录.md", "# 002 退款记录\n级别：M\n状态：完成\n\n## 目标\n\n记下退款。\n"),
+        ("docs/需求/003-退款通知.md", "# 003 退款通知\n级别：M\n状态：设计\n\n## 目标\n\n通知。\n"),
+    ]);
+    let event = |f: &mut Fixture, kind: &str, data: serde_json::Value| f.app.append_event(kind, Some(&f.project.id.clone()), data).unwrap();
+    event(&mut f, "bug_fixing", serde_json::json!({"bug": "B001", "chat": "v1"}));
+    event(&mut f, "vibe_closed", serde_json::json!({"chat": "v1", "requirement": "090"}));
+    event(&mut f, "requirement_divided", serde_json::json!({"requirement": "090", "into": ["001", "002"]}));
+    event(&mut f, "bug_fixing", serde_json::json!({"bug": "B002", "chat": "v2"}));
+    event(&mut f, "vibe_closed", serde_json::json!({"chat": "v2", "requirement": "091"}));
+    event(&mut f, "requirement_divided", serde_json::json!({"requirement": "091", "into": ["001", "003"]}));
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.finish().await.unwrap();
+    let status = |name: &str| std::fs::read_to_string(f.project.path.join("docs/bug").join(name)).unwrap();
+    assert!(status("B001-退款没反应.md").contains("状态：待验证") && status("B001-退款没反应.md").contains("需求 090 拆出的需求都已完成"));
+    assert!(status("B002-金额不对.md").contains("状态：修复中"), "003 还没做完");
+}

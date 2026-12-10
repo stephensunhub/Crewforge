@@ -198,24 +198,40 @@ pub(crate) async fn chat_converted(app: &AppData, project: &Project, chat: &str,
 }
 
 /// 需求合并进主分支：由它接着修的 bug（从对话转来的）改为待验证。
+/// 转来的需求又被拆分时，它自己不会合并：等拆出来的需求全部完成，算它做完了（拆了多层的往上逐层算）。
 pub(crate) async fn requirement_finished(app: &AppData, project: &Project, requirement: &str) -> Result<()> {
-    let chats: Vec<String> = app
-        .events()?
-        .events
-        .into_iter()
-        .filter(|e| e.kind == "vibe_closed" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == requirement)
-        .filter_map(|e| e.data["chat"].as_str().map(str::to_string))
-        .collect();
+    let events = app.events()?.events;
+    let mine = |kind: &'static str| events.iter().filter(move |e| e.kind == kind && e.project_id.as_deref() == Some(project.id.as_str()));
     let repo = Repo::open(&project.path)?;
-    for chat in chats {
-        for id in fixing_in(app, project, &chat)? {
-            let Ok(bug) = repo.bug(&id) else { continue };
-            if bug.status != FIXING {
-                continue;
+    let done: Vec<String> = repo.requirements()?.into_iter().filter(|r| r.status == crate::flow::DONE).map(|r| r.id).collect();
+    let mut finished = vec![requirement.to_string()];
+    loop {
+        let parents: Vec<String> = mine("requirement_divided")
+            .filter_map(|e| {
+                let parent = e.data["requirement"].as_str()?.to_string();
+                let into: Vec<&str> = e.data["into"].as_array()?.iter().filter_map(|v| v.as_str()).collect();
+                let covers = into.iter().any(|c| finished.iter().any(|f| f == c));
+                (covers && into.iter().all(|c| done.iter().any(|d| d == c) || finished.iter().any(|f| f == c)) && !finished.contains(&parent)).then_some(parent)
+            })
+            .collect();
+        if parents.is_empty() {
+            break;
+        }
+        finished.extend(parents);
+    }
+    for req in &finished {
+        let chats: Vec<String> = mine("vibe_closed").filter(|e| e.data["requirement"] == req.as_str()).filter_map(|e| e.data["chat"].as_str().map(str::to_string)).collect();
+        for chat in chats {
+            for id in fixing_in(app, project, &chat)? {
+                let Ok(bug) = repo.bug(&id) else { continue };
+                if bug.status != FIXING {
+                    continue;
+                }
+                let why = if req == requirement { format!("需求 {req} 已合并") } else { format!("需求 {req} 拆出的需求都已完成") };
+                repo.set_bug_status(&id, VERIFY)?;
+                append_record(&bug.path, &format!("{} {why}，等集成测试验证", now().await))?;
+                commit_file(&project.path, &bug.path, &format!("{id} {VERIFY}")).await?;
             }
-            repo.set_bug_status(&id, VERIFY)?;
-            append_record(&bug.path, &format!("{} 需求 {requirement} 已合并，等集成测试验证", now().await))?;
-            commit_file(&project.path, &bug.path, &format!("{id} {VERIFY}")).await?;
         }
     }
     Ok(())
