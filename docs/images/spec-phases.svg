@@ -16,9 +16,9 @@
 <path d="M210,70 L258,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
 <text x="235" y="28" text-anchor="middle" font-size="12" fill="#555">你批准</text>
 <path d="M440,70 L488,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
-<text x="465" y="28" text-anchor="middle" font-size="12" fill="#555">复核后你批准</text>
+<text x="465" y="28" text-anchor="middle" font-size="12" fill="#555">你批准</text>
 <path d="M670,70 L718,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
-<text x="695" y="28" text-anchor="middle" font-size="12" fill="#555">你批准</text>
+<text x="695" y="28" text-anchor="middle" font-size="12" fill="#555">三方核对后你批准</text>
 <path d="M810,100 L810,140 L350,140 L350,102" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
 <text x="580" y="158" text-anchor="middle" font-size="12" fill="#555">发现需求或设计有问题：改文档，同步任务清单</text>
 </svg>
