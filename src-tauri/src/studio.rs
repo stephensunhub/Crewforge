@@ -169,7 +169,6 @@ enum Action {
     ArchSend(String),
     ArchAccept,
     ArchCompact,
-    RunCases,
     RunAllCases(cases::Scope),
     AiTest(cases::Scope),
     FixBug(String),
@@ -234,7 +233,6 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchSend(message) => arch::send(&mut app, &target, &message, &host, &host).await,
             Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
-            Action::RunCases => implement::run_cases(&mut app, &target, &id, &host).await,
             Action::RunAllCases(scope) => cases::run(&mut app, &target, &scope, &host).await,
             Action::AiTest(scope) => ai_test::run(&mut app, &target, &scope, &host, &host).await,
             Action::FixBug(bug) => vibe::fix_bug(&mut app, &target, &bug, &host, &host).await,
@@ -522,12 +520,6 @@ pub async fn studio_decline_prereq(handle: AppHandle, studio: State<'_, Studio>,
     let target = project(&app, &project_id)?;
     flow::decline_prereq(&mut app, &target, &requirement).await.map_err(text)?;
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
-}
-
-/// 运行测试，按用例编号记下每条用例的结果（不改文件、不改状态）。
-#[tauri::command]
-pub async fn studio_run_cases(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
-    start(handle, studio.inner().clone(), project_id, requirement, Action::RunCases)
 }
 
 /// 集成测试：把选中的用例交给测试角色，由 AI 驱动逐条测，和用例不一致的提 bug。给了 case 测这一条，给了 requirement 测这个需求的，都不给测全部。
