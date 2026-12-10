@@ -6,7 +6,7 @@ use crewforge_store::repo::{NewRequirement, Repo, TaskState};
 use crewforge_studio::flow::{self, Observer};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
-use crewforge_studio::{docs, implement, maps};
+use crewforge_studio::{assess, docs, implement, maps};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -246,20 +246,31 @@ async fn a_task_that_needs_an_architecture_change_is_blocked_and_resumes_with_th
 }
 
 #[tokio::test]
-async fn declining_an_architecture_change_gets_the_architects_way_and_hands_it_to_the_developer() {
+async fn the_architect_assesses_an_architecture_change_and_choosing_another_approach_hands_it_to_the_developer() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
-    assert!(f.run().await.is_err());
+    assert!(f.run().await.unwrap_err().to_string().contains("阻塞"), "仍然停在阻塞");
+    // 提出后自动评估一次；这里假 CLI 的回复第一行不是“结论：”，认不出建议，但全文照样记下
+    assert_eq!(f.runs("architect"), 1, "提出后架构师评估");
+    let assessment = f.view().arch_assessment.expect("有评估");
+    assert_eq!((assessment.verdict.as_str(), assessment.error.as_str()), ("", ""));
 
-    // 不改架构：架构师只看不改，给出做法；任务回到进行中，停下等人继续
-    f.fake(WRITE_TEST, IMPLEMENT, "用现有的进程内缓存代替 Redis");
+    // 重做评估：这次建议换做法
+    f.fake(WRITE_TEST, IMPLEMENT, "结论：换做法。方案：用现有的进程内缓存代替 Redis");
+    assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    let assessment = f.view().arch_assessment.expect("有评估");
+    assert_eq!(assessment.verdict, "换做法", "{:?}", assessment);
+    assert!(assessment.text.contains("进程内缓存"));
+    assert_eq!(f.view().tasks[0].state, "阻塞", "评估不改状态，等人选");
+
+    // 选换做法：不再调用架构师，评估作为意见交给开发；任务回到进行中，停下等人继续
     implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
-    assert_eq!(f.runs("architect"), 1);
+    assert_eq!(f.runs("architect"), 2, "选的时候不再调用架构师");
     let task = f.view().tasks[0].clone();
     assert_eq!((task.state.as_str(), f.view().error.as_str()), ("进行中", ""));
     assert!(!f.main_has("src/a.py"));
 
-    // 继续：开发拿着架构师的做法实现
+    // 继续：开发拿着架构师的方案实现
     let developer = format!("printf '%s' \"$line\" > \"$T/dev_line\"; {IMPLEMENT}");
     f.fake(WRITE_TEST, &developer, "完成");
     f.run().await.unwrap();
@@ -270,18 +281,37 @@ async fn declining_an_architecture_change_gets_the_architects_way_and_hands_it_t
 }
 
 #[tokio::test]
-async fn when_the_architect_says_the_design_must_change_the_task_stays_blocked() {
+async fn a_failed_assessment_is_shown_and_can_be_retried() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
     assert!(f.run().await.is_err());
-    f.fake(WRITE_TEST, IMPLEMENT, "需要改设计：不用 Redis 就得改用例的时限");
+    // 架构师的会话没给出结果（这里让假 CLI 输出坏掉的 JSON）：记下原因，任务仍阻塞等人
+    f.fake(WRITE_TEST, IMPLEMENT, "结论：换做法\\n坏掉");
+    assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    let assessment = f.view().arch_assessment.expect("有记录");
+    assert!(!assessment.error.is_empty() && assessment.verdict.is_empty(), "{assessment:?}");
+    assert_eq!(f.view().tasks[0].state, "阻塞");
+    assert!(implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.is_err(), "评估没做成不能换做法");
+    // 重做成功后错误消失
+    f.fake(WRITE_TEST, IMPLEMENT, "结论：换做法。方案：用进程内缓存");
+    assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    let assessment = f.view().arch_assessment.unwrap();
+    assert_eq!((assessment.verdict.as_str(), assessment.error.as_str()), ("换做法", ""));
+}
+
+#[tokio::test]
+async fn choosing_another_approach_without_an_assessment_asks_to_assess_first() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
+    assert!(f.run().await.is_err());
+    // 评估没留下（比如这个功能之前就阻塞的任务）
+    let events = f.app.root().join("events.jsonl");
+    let kept: String = std::fs::read_to_string(&events).unwrap().lines().filter(|l| !l.contains("\"arch_assessed\"")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(&events, kept).unwrap();
+    assert!(f.view().arch_assessment.is_none());
     let error = implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err().to_string();
-    assert!(error.contains("不改架构就要改设计"), "{error}");
-    let task = f.view().tasks[0].clone();
-    assert_eq!(task.state, "阻塞");
-    assert!(task.blocked.contains("改用例的时限") && !task.blocked.starts_with("需要改架构"), "{}", task.blocked);
-    // 不是因为改架构而阻塞的，不能再走这两条路
-    assert!(implement::resume_task_after_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.is_err());
+    assert!(error.contains("先重做评估"), "{error}");
+    assert_eq!(f.view().tasks[0].state, "阻塞");
 }
 
 #[tokio::test]
@@ -458,11 +488,13 @@ async fn a_task_blocked_for_architecture_before_the_record_existed_is_not_stuck(
 #[tokio::test]
 async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_approval_again() {
     let mut f = fixture("M", true).await;
-    // 开发写了实现但说要改架构；不改，架构师说那就得改设计：任务阻塞
+    // 开发写了实现但说要改架构；架构师评估说改设计，人选了改设计
     f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
     assert!(f.run().await.is_err());
-    f.fake(WRITE_TEST, IMPLEMENT, "需要改设计：不用 Redis 就得改用例的时限");
-    assert!(implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.is_err());
+    // 架构师评估：改设计
+    f.fake(WRITE_TEST, IMPLEMENT, "结论：改设计。方案：不用 Redis 就得改用例的时限");
+    assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().arch_assessment.unwrap().verdict, "改设计");
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
     let requirement = || std::fs::read_dir(worktree.join("docs/需求")).unwrap().next().unwrap().unwrap().path();
 

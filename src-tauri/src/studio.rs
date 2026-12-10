@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::ARCH;
-use crewforge_studio::{arch, cases, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
+use crewforge_studio::{arch, assess, cases, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -171,6 +171,7 @@ enum Action {
     ArchCompact,
     RunCases,
     RunAllCases,
+    Reassess,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -233,6 +234,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
             Action::RunCases => implement::run_cases(&mut app, &target, &id, &host).await,
             Action::RunAllCases => cases::run(&mut app, &target, &host).await,
+            Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         if let Err(e) = result {
@@ -465,7 +467,13 @@ pub async fn studio_arch_decline(handle: AppHandle, studio: State<'_, Studio>, p
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
-/// 实施中架构师说不改架构就得改设计：人确认后退回设计，接着让架构师改设计。
+/// 测试或开发提出要改架构后，重做架构师的评估（上次没做成，或想再看一次）。
+#[tauri::command]
+pub async fn studio_arch_reassess(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Reassess)
+}
+
+/// 实施中人选了改设计（按架构师的评估，或旧版架构师说不改架构就得改设计）：退回设计，接着让架构师改设计。
 #[tauri::command]
 pub async fn studio_reopen_design(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
     let mut app = data()?;

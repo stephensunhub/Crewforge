@@ -1,0 +1,154 @@
+//! 要改架构的评估：测试写用例、开发做任务时提出“需要改架构”，先由架构师只看不改地评估，人看了评估再定走哪条路。
+//! 见 docs/决策记录/要改架构先由架构师评估.md。
+//!
+//! 架构师回复第一行写“结论：改架构 / 改设计 / 换做法”，之后写理由和方案。结论认不出来时照样记下全文，只是没有建议。
+//! 评估做不成（额度、超时等）时记下原因，不影响已经停下的状态：人仍然可以直接选，也可以重做评估。
+
+use crate::flow::{self, ARCH_PREFIX, CONFIRM_ARCH, Observer};
+use crate::role::Role;
+use crate::session::{self, Approver, Mode, Request, prepare_worktree};
+use anyhow::{Context, Result, bail};
+use crewforge_store::app::{AppData, Event, Project};
+use crewforge_store::repo::{Repo, TaskState};
+use serde::Serialize;
+use serde_json::json;
+
+pub const CHANGE_ARCH: &str = "改架构";
+pub const CHANGE_DESIGN: &str = "改设计";
+/// 只在实施阶段：按现有设计换一种实现方法（提出方误解了架构的也归这里）
+pub const CHANGE_APPROACH: &str = "换做法";
+
+const DONE: &str = "arch_assessed";
+const FAILED: &str = "arch_assess_failed";
+
+/// 最近一次“需要改架构”之后的评估。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Assessment {
+    /// 改架构 | 改设计 | 换做法；认不出来是空
+    pub verdict: String,
+    /// 架构师的完整回复
+    pub text: String,
+    /// 评估没做成的原因；做成了是空
+    pub error: String,
+}
+
+/// 谁在哪一步提出的。
+pub(crate) struct Proposal<'a> {
+    pub id: &'a str,
+    /// 实施阶段是任务编号，写用例阶段是 None
+    pub task: Option<(&'a str, &'a str)>,
+    pub by: Role,
+    pub reason: &'a str,
+}
+
+/// 调用架构师评估，记下结果。评估本身失败时只记下原因、返回 Ok：状态已经停在等人决定，人可以直接选或重做评估。
+/// 会话之外的错误（比如写不了事件）照常返回。
+pub(crate) async fn run<A: Approver>(app: &mut AppData, project: &Project, proposal: &Proposal<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let id = proposal.id;
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
+    let design = flow::design_path(&Repo::open(&worktree)?.requirement(id)?)?;
+    let instruction = instruction(proposal, &design);
+    let target = proposal.task.map_or(id, |(task, _)| task);
+    let request = Request { project, target, role: Role::Architect, instruction: &instruction, mode: Mode::ReadOnly, purpose: "arch_assess" };
+    let task = proposal.task.map(|(task, _)| task);
+    observer.changed();
+    let outcome = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await;
+    let failed = match &outcome {
+        Err(e) => Some(format!("{e:#}")),
+        Ok(out) if out.result.is_error => Some(format!("架构师的会话以错误结束（{}）", out.result.subtype)),
+        Ok(out) if !out.forbidden.is_empty() => Some(format!("架构师改了文件（评估只看不改）：{}", out.forbidden.join("、"))),
+        Ok(_) => None,
+    };
+    match (failed, outcome) {
+        (Some(error), _) => app.append_event(FAILED, Some(&project.id), json!({"requirement": id, "task": task, "error": error}))?,
+        (None, Ok(out)) => {
+            let text = out.result.text.trim().to_string();
+            app.append_event(DONE, Some(&project.id), json!({"requirement": id, "task": task, "verdict": verdict(&text, proposal.task.is_some()), "text": text}))?
+        }
+        (None, Err(_)) => unreachable!("没出错就有结果"),
+    }
+    observer.changed();
+    Ok(())
+}
+
+fn instruction(proposal: &Proposal<'_>, design: &str) -> String {
+    let (who, when) = match proposal.task {
+        Some((task, title)) => (proposal.by.name(), format!("做任务 {task} {title}")),
+        None => (proposal.by.name(), "写用例和测试".to_string()),
+    };
+    let approach = if proposal.task.is_some() {
+        format!("- {CHANGE_APPROACH}：不改架构，也不改设计，按已经批准的设计、用例和测试换一种实现方法就能做。提出方误解了现有架构的，也选这个，并写明误解在哪里。\n")
+    } else {
+        String::new()
+    };
+    let tasks = if proposal.task.is_some() { "要拆开、合并或补任务的，选“改设计”（会退回设计重新拆任务，已写的代码保留）。" } else { "" };
+    format!(
+        "{who}在{when}时认为需要改项目的总体设计：\n{reason}\n\n\
+         你是架构师。在提出人决定之前，先评估这个提案：只看不改任何文件。对照总体设计 docs/技术设计/总体设计.md、这个需求的设计 {design}、分支上的用例、测试和代码。\n\n\
+         回复第一行写“结论：”加下面之一（只写一个）：\n\
+         - {CHANGE_ARCH}：现有总体设计确实撑不住，要改。\n\
+         - {CHANGE_DESIGN}：不改架构，改这个需求的设计就能做。\n\
+         {approach}{tasks}\n\n\
+         之后写两段：\n\
+         理由：提出的原因成不成立，现有架构哪里撑得住或撑不住。\n\
+         方案：{CHANGE_ARCH}的，写总体设计改哪几处、影响哪些模块和其他需求；{CHANGE_DESIGN}的，写设计要改什么；{CHANGE_APPROACH}的，写现有架构下具体怎么做、用现有的什么代替、要注意什么。",
+        reason = proposal.reason
+    )
+}
+
+/// 第一行“结论：…”里的结论；写用例阶段没有“换做法”。
+fn verdict(text: &str, building: bool) -> &'static str {
+    let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty()) else { return "" };
+    let Some(rest) = first.strip_prefix("结论").map(|r| r.trim_start_matches(['：', ':', ' '])) else { return "" };
+    let allowed: &[&'static str] = if building { &[CHANGE_ARCH, CHANGE_DESIGN, CHANGE_APPROACH] } else { &[CHANGE_ARCH, CHANGE_DESIGN] };
+    allowed.iter().copied().find(|v| rest.starts_with(v)).unwrap_or("")
+}
+
+/// 最近一次“需要改架构”（实施阶段按任务）之后的最新评估；还没评估过是 None。
+pub fn latest(app: &AppData, project: &Project, id: &str, task: Option<&str>) -> Result<Option<Assessment>> {
+    let events = app.events()?.events;
+    let mine = |e: &&Event| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id && e.data["task"].as_str() == task;
+    let Some(asked) = events.iter().filter(mine).rev().find(|e| e.kind == "arch_needed") else { return Ok(None) };
+    Ok(events.iter().filter(mine).rev().take_while(|e| e.at >= asked.at).find(|e| e.kind == DONE || e.kind == FAILED).map(|e| {
+        let text = |key: &str| e.data[key].as_str().unwrap_or_default().to_string();
+        Assessment { verdict: text("verdict"), text: text("text"), error: text("error") }
+    }))
+}
+
+/// 重做评估：写用例阶段停在待确认架构（测试提的），或实施中有任务因要改架构而阻塞。
+pub async fn rerun<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let result = async {
+        let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
+        let repo = Repo::open(&worktree)?;
+        let status = repo.requirement(id)?.status;
+        if status == CONFIRM_ARCH {
+            let asked = app.events()?.events.into_iter().rev().find(|e| e.kind == "arch_needed" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id && e.data["task"].is_null()).context("没有找到要改架构的提出记录")?;
+            let by = asked.data["by"].as_str().unwrap_or(Role::Architect.name());
+            if by != Role::Tester.name() {
+                bail!("是架构师自己提出要改架构的，他的回复就是评估");
+            }
+            let reason = asked.data["reason"].as_str().unwrap_or_default().to_string();
+            return run(app, project, &Proposal { id, task: None, by: Role::Tester, reason: &reason }, approver, observer).await;
+        }
+        let task = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(ARCH_PREFIX))).context("没有要评估的提案：不在待确认架构，也没有因要改架构而阻塞的任务")?;
+        let reason = task.blocked.as_deref().unwrap_or_default().trim_start_matches(ARCH_PREFIX).trim().to_string();
+        run(app, project, &Proposal { id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: &reason }, approver, observer).await
+    }
+    .await;
+    flow::record(app, project, id, result, observer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_verdict_comes_from_the_first_line_and_depends_on_the_stage() {
+        assert_eq!(verdict("结论：改架构\n理由：…", false), CHANGE_ARCH);
+        assert_eq!(verdict("\n 结论: 改设计。\n", false), CHANGE_DESIGN);
+        assert_eq!(verdict("结论：换做法\n方案：…", true), CHANGE_APPROACH);
+        assert_eq!(verdict("结论：换做法", false), "", "写用例阶段没有换做法");
+        assert_eq!(verdict("我觉得要改架构", true), "", "第一行不是结论就认不出");
+        assert_eq!(verdict("", true), "");
+    }
+}

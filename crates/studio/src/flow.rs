@@ -146,6 +146,8 @@ pub struct View {
     pub arch_by: String,
     /// 提出之后，架构会话里已经有改动合进了主分支
     pub arch_updated: bool,
+    /// 测试或开发提出要改架构后，架构师的评估；架构师自己提的、还没评估过是 None
+    pub arch_assessment: Option<crate::assess::Assessment>,
     /// 开发对设计的复核意见
     pub review: String,
     /// 最近一次停下的原因；之后又开始执行就清掉
@@ -252,12 +254,15 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
     };
     let waiting_on = unmet(&project.path, &requirement)?;
     let arch_task = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(ARCH_PREFIX)));
-    let (arch_reason, arch_by, arch_updated) = if requirement.status == CONFIRM_ARCH {
-        arch_needed(app, project, id)?
+    let (arch_reason, arch_by, arch_updated, arch_assessment) = if requirement.status == CONFIRM_ARCH {
+        let (reason, by, updated) = arch_needed(app, project, id)?;
+        (reason, by, updated, crate::assess::latest(app, project, id, None)?)
     } else if let Some(task) = arch_task {
-        task_arch_needed(app, project, id, &task)?
+        let (reason, by, updated) = task_arch_needed(app, project, id, &task)?;
+        let assessment = crate::assess::latest(app, project, id, Some(&task.id))?;
+        (reason, by, updated, assessment)
     } else {
-        (String::new(), String::new(), false)
+        (String::new(), String::new(), false, None)
     };
     Ok(View {
         summary: summary(&requirement),
@@ -271,6 +276,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         arch_reason,
         arch_by,
         arch_updated,
+        arch_assessment,
         tasks: {
             let events = app.events()?.events;
             repo.tasks(id)?
@@ -476,11 +482,17 @@ pub async fn reopen_design(app: &mut AppData, project: &Project, id: &str) -> Re
         bail!("现在的状态是“{}”，只有实施中才能退回设计", requirement.status);
     }
     let repo = Repo::open(&work.worktree)?;
+    // 因要改架构而阻塞的任务（评估后人选了改设计），或旧版留下的“不改架构就要改设计”
     let Some((task, reason)) = repo.tasks(id)?.into_iter().find_map(|t| {
-        let reason = t.blocked.as_deref().filter(|_| t.state == TaskState::Blocked)?.strip_prefix(crate::implement::REDESIGN_PREFIX)?.trim().to_string();
-        Some((t.id, reason))
+        let blocked = t.blocked.as_deref().filter(|_| t.state == TaskState::Blocked)?;
+        if let Some(reason) = blocked.strip_prefix(crate::implement::REDESIGN_PREFIX) {
+            return Some((t.id, reason.trim().to_string()));
+        }
+        let why = blocked.strip_prefix(ARCH_PREFIX)?.trim().to_string();
+        let assessed = crate::assess::latest(app, project, id, Some(&t.id)).ok().flatten().filter(|a| a.error.is_empty()).map(|a| a.text);
+        Some((t.id, assessed.unwrap_or(why)))
     }) else {
-        bail!("没有因“不改架构就要改设计”而阻塞的任务");
+        bail!("没有因要改架构而阻塞的任务");
     };
     ensure_clean(&work.worktree).await?;
     let text = std::fs::read_to_string(&requirement.path)?;
@@ -675,7 +687,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             let arch_declined = app.events()?.events.iter().any(|e| e.kind == "arch_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
             let reopened = reopened(app, project, id)?;
             if let Some(reason) = &reopened {
-                instruction.push_str(&format!("\n\n这个需求在实施时退回了设计。架构师当时说：不改架构就要改设计：{reason}\n按现有的总体设计修改设计 {design}，写清楚改了什么。分支上已经有退回前的一部分实现（看代码），能用的保留，设计按需要改。"));
+                instruction.push_str(&format!("\n\n这个需求在实施时退回了设计，原因（架构师的评估）：\n{reason}\n按现有的总体设计修改设计 {design}，写清楚改了什么。分支上已经有退回前的一部分实现（看代码），能用的保留，设计按需要改。"));
             }
             if !scaffold {
                 if arch_declined || reopened.is_some() {
@@ -683,6 +695,9 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     let (reason, by, _) = arch_needed(app, project, id)?;
                     if by == Role::Tester.name() {
                         instruction.push_str(&format!("测试写用例时提出要改架构：{reason}\n请按现有的总体设计修改设计 {design}，让它不需要改架构，并写清楚这一点改成怎么做。"));
+                        if let Some(assessment) = crate::assess::latest(app, project, id, None)?.filter(|a| arch_declined && a.error.is_empty()) {
+                            instruction.push_str(&format!("\n你之前对这个提案的评估：\n{}\n提出人选了改设计，按评估里的方案改（和现在的情况对不上的地方以实际为准）。", assessment.text));
+                        }
                     }
                 } else {
                     instruction.push_str(&format!("\n\n另外，如果这个需求需要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），也是什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改，不能在这里改。"));
@@ -761,7 +776,9 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     app.append_event("arch_needed", Some(&project.id), json!({"requirement": id, "reason": reason.trim(), "by": Role::Tester.name()}))?;
                     set_status(&worktree, id, CONFIRM_ARCH).await?;
                     observer.changed();
-                    return Ok(());
+                    // 人决定之前先让架构师评估
+                    let proposal = crate::assess::Proposal { id, task: None, by: Role::Tester, reason: reason.trim() };
+                    return crate::assess::run(app, project, &proposal, approver, observer).await;
                 }
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
                 let cases = crate::implement::auto_cases(&work, id)?;

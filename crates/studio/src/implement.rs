@@ -163,26 +163,18 @@ pub async fn resume_task_after_arch<A: Approver>(app: &mut AppData, project: &Pr
     flow::record(app, project, id, result, observer)
 }
 
-/// 任务要改架构，人决定不改：架构师只看不改，给出现有架构下的做法，作为意见交给开发；停下等人点继续再实现。
-/// 架构师认为不改架构就得改设计、用例或测试时，任务仍阻塞，原因换成它的说明。
-pub async fn decline_task_arch<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+/// 任务要改架构，人选了按架构师的评估换做法（不改架构、不改设计）：评估作为意见交给开发，任务回到进行中，停下等人点继续再实现。
+/// 评估已经做过（提出时自动做），这里不再调用架构师；没有评估或评估没做成时先重做评估。
+pub async fn decline_task_arch<A: Approver>(app: &mut AppData, project: &Project, id: &str, _approver: &A, observer: &dyn Observer) -> Result<()> {
     let result = async {
         let work = Work::open(app, project, id).await?;
-        let (task, why) = arch_blocked(&work, id)?;
+        let (task, _) = arch_blocked(&work, id)?;
+        let Some(assessment) = crate::assess::latest(app, project, id, Some(&task.id))?.filter(|a| a.error.is_empty()) else {
+            bail!("还没有架构师的评估，先重做评估");
+        };
         app.append_event("task_arch_declined", Some(&project.id), json!({"requirement": id, "task": task.id}))?;
-        let instruction = format!(
-            "开发做任务 {} {} 时认为需要改项目的总体设计：{why}\n\n\
-             提出人决定不改架构。请在现有的总体设计（docs/技术设计/总体设计.md）和这个需求已经批准的设计、用例、测试下，给出这个任务的做法：怎么做、用现有的什么代替、要注意什么。只看不改任何文件。\
-             如果不改架构就必须改这个需求的设计、用例或测试才能做，回复第一行写“{DESIGN_PREFIX}”，之后说明要改什么、为什么。",
-            task.id, task.title
-        );
-        let out = execute(app, &work, &task.id, Role::Architect, &instruction, Mode::ReadOnly, "arch_advice", approver, observer).await?;
-        ensure_ok(&out, Role::Architect)?;
-        let text = out.result.text.trim();
-        if let Some(rest) = text.strip_prefix(DESIGN_PREFIX) {
-            return block(&work, &task.id, &format!("{REDESIGN_PREFIX}{}", rest.trim())).await.map(|_| ());
-        }
-        reopen(app, &work, &task.id, Role::Developer, &format!("提出人决定不改架构，按现有的总体设计做，不要再提需要改架构。架构师给的做法：\n{text}")).await?;
+        let comment = format!("提出人决定不改架构、不改设计，按现有的总体设计和已批准的设计做，不要再提需要改架构。架构师的评估：\n{}", assessment.text);
+        reopen(app, &work, &task.id, Role::Developer, &comment).await?;
         observer.changed();
         Ok(())
     }
@@ -190,8 +182,7 @@ pub async fn decline_task_arch<A: Approver>(app: &mut AppData, project: &Project
     flow::record(app, project, id, result, observer)
 }
 
-const DESIGN_PREFIX: &str = "需要改设计：";
-/// 任务阻塞原因以它开头时，人可以把需求退回设计（`flow::reopen_design`）
+/// 旧版“不改架构”时架构师回复“需要改设计”留下的阻塞原因；这样阻塞的任务仍可退回设计（`flow::reopen_design`）
 pub const REDESIGN_PREFIX: &str = "不改架构就要改设计（架构师）：";
 
 /// 等人看的改动内容。
@@ -676,7 +667,13 @@ async fn implement<A: Approver>(
             let why = why.trim_start_matches(['：', ':']).trim();
             // 记下提出的时间：之后架构会话合并过改动，“架构已更新，继续”才能点
             app.append_event("arch_needed", Some(&work.project.id), json!({"requirement": work.id, "reason": why, "by": Role::Developer.name(), "task": task.id}))?;
-            return block(work, &task.id, &format!("{}{why}", flow::ARCH_PREFIX)).await.map(|_| ());
+            // block 总是返回“任务阻塞”的错误（停下的信号），先留着，评估完再交出去
+            let stopped = block(work, &task.id, &format!("{}{why}", flow::ARCH_PREFIX)).await;
+            observer.changed();
+            // 人决定之前先让架构师评估
+            let proposal = crate::assess::Proposal { id: work.id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: why };
+            crate::assess::run(app, work.project, &proposal, approver, observer).await?;
+            return stopped.map(|_| ());
         }
         if let Some(why) = out.result.text.trim_start().strip_prefix("测试有误") {
             let why = why.trim_start_matches(['：', ':']).trim();

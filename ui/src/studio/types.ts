@@ -10,6 +10,8 @@ export interface Doc { path: string; content: string }
 export interface TaskItem { id: string; title: string; state: string; cases: string[]; depends: string[]; phase: string; blocked: string }
 export interface CaseItem { id: string; title: string; verify: string; path: string; body: string; result: string }
 export interface Proposal { name: string; goal: string }
+/** 架构师对“需要改架构”的评估。verdict：改架构 | 改设计 | 换做法，认不出来是空；error 非空表示评估没做成 */
+export interface ArchAssessment { verdict: string; text: string; error: string }
 /** 用例页：整个项目的用例，按业务功能分组（读主分支） */
 export interface CaseBug { id: string; name: string; status: string }
 export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; bugs: CaseBug[] }
@@ -29,6 +31,8 @@ export interface View {
   /** 谁提出要改架构：架构师、测试或开发 */
   arch_by: string;
   arch_updated: boolean;
+  /** 测试或开发提出要改架构后，架构师的评估；架构师自己提的、还没评估过是 null */
+  arch_assessment: ArchAssessment | null;
   review: string;
   error: string;
   branch: string;

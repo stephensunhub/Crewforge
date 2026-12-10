@@ -241,7 +241,7 @@ function SplitEditor({ proposals, onConfirm, onDecline, min = 2, confirmLabel = 
   );
 }
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onReassess }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -265,8 +265,10 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   /** 任务要改架构：架构会话改好后继续（并入新总体设计，测试核对后实现）；不改（架构师给做法交给开发） */
   onResumeTaskArch: () => void;
   onDeclineTaskArch: () => void;
-  /** 架构师说不改架构就得改设计：退回设计重走（去掉批准、任务清单作废，已有实现保留） */
+  /** 改设计：退回设计重走（去掉批准、任务清单作废，已有实现保留） */
   onReopenDesign: () => void;
+  /** 重做架构师对“需要改架构”的评估 */
+  onReassess: () => void;
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
@@ -299,12 +301,40 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const goal = section(view.requirement.content, "目标");
 
   const act = (label: string, run: () => void) => <button className="btn primary" onClick={run} title={label} aria-label={label}><StateIcon name={label.includes("合并") ? "merge" : label.startsWith("去架构") ? "arch" : "play"} /> {label}</button>;
-  const [say, button]: [string, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
+  const assessment = view.arch_assessment;
+  const recommended = assessment && !assessment.error ? assessment.verdict : "";
+  /** 要改架构时的几种选择：架构师建议的那个放最前面、用主按钮 */
+  const choices = (items: { verdict: string; node: (primary: boolean) => ReactNode }[]) => (
+    <>
+      {[...items].sort((a, b) => Number(b.verdict === recommended) - Number(a.verdict === recommended)).map((c) => <span key={c.verdict} style={{ display: "contents" }}>{c.node(c.verdict === recommended)}</span>)}
+      <button className="btn" onClick={onReassess} title="让架构师重新评估这个提案（只看不改）"><StateIcon name="search" /> 重做评估</button>
+    </>
+  );
+  const choice = (label: string, icon: string, run: () => void, title: string, disabled = false) => (primary: boolean) => (
+    <button className={`btn ${primary ? "primary" : ""}`} disabled={disabled} onClick={run} title={title}><StateIcon name={icon} /> {label}{primary ? "（建议）" : ""}</button>
+  );
+  /** 带评估去架构会话：评估里的方案也一起预填 */
+  const toArch = (reason: string) => onGoArch(assessment && !assessment.error && assessment.text ? `${reason}\n\n架构师的评估：\n${assessment.text}` : reason);
+  const assessed = (who: string, reason: string) => (
+    <>
+      <div>{who}认为要先改架构（总体设计只能在架构会话里改）：{reason}</div>
+      {!assessment ? <div className="note warn">架构师还没有评估。可以点“重做评估”，也可以直接选。</div>
+        : assessment.error ? <div className="note warn">架构师的评估没做成：{assessment.error}。可以点“重做评估”，也可以直接选。</div>
+        : <div className="note"><b>架构师评估{recommended ? `：建议${recommended}` : "（没写出明确结论）"}</b><Md text={assessment.text} compact /></div>}
+    </>
+  );
+  const [say, button]: [ReactNode, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
     : status === "待确认前置" ? ["架构师认为这个需求缺前置需求：它用到的能力，别的需求还没有做出来。建议先补下面的需求并做完，这个需求等着。可以改名称和目标、去掉不要的，或者不补，按现有的写：", null]
     : status === "等前置" ? (view.waiting_on.length > 0
       ? [`等前置需求 ${view.waiting_on.join("、")} 完成（合并进主分支）后才能继续。在左边“需求”里打开它们去做。`, null]
       : [`前置需求都完成了。点继续：回到设计，架构师会对照它们实际做出的东西，核对设计里的假设。`, act("继续：核对设计", onAdvance)])
-    : status === "待确认架构" ? [`${view.arch_by || "架构师"}${view.arch_by === "测试" ? "写用例时" : ""}认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}。改好后点继续，回到设计按新架构重写；不改的话，架构师按现有的总体设计${view.arch_by === "测试" ? "修改设计避开这一点" : "写"}。`, <>
+    : status === "待确认架构" && view.arch_by === "测试" ? [<>{assessed("测试写用例时", view.arch_reason)}<div className="hint">改架构：在架构会话改好后点“架构已更新，继续”，回到设计按新架构重写。改设计：不改架构，回到设计，架构师按评估在现有总体设计下改设计。</div></>, <>
+        {choices([
+          { verdict: "改架构", node: (p) => <>{choice("改架构：去架构会话", "arch", () => toArch(view.arch_reason), "总体设计只能在架构会话里改，评估里的方案会预填进去")(p)}<button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "架构已更新，继续" : "架构会话里还没有合并新的改动"} onClick={onResumeArch}><StateIcon name="play" /> 架构已更新，继续</button></> },
+          { verdict: "改设计", node: choice("不改架构，改设计", "next", onDeclineArch, "回到设计，架构师在现有总体设计下改设计") },
+        ])}
+      </>]
+    : status === "待确认架构" ? [`架构师认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}。改好后点继续，回到设计按新架构重写；不改的话，架构师按现有的总体设计写。`, <>
         {act("去架构会话处理", () => onGoArch(view.arch_reason))}
         <button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "架构已更新，继续" : "架构会话里还没有合并新的改动"} onClick={onResumeArch} aria-label="架构已更新，继续"><StateIcon name="play" /></button>
         <button className="btn" onClick={onDeclineArch} title="不改架构，按现有的写" aria-label="不改架构，按现有的写"><StateIcon name="next" /></button>
@@ -317,11 +347,11 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "待实施" ? ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)]
     : status === "测试" ? ["任务都实现了，没有合并。下一步：跑全部测试，不过就让开发改。", act("继续：跑测试", onImplement)]
     : status === "待审" ? [view.summary.level === "高风险" ? "测试全过了。高风险的需求要你看过“改动”页再合并。" : "测试全过了（或检查配置有改动）。看过“改动”页，点继续就合并进主分支。", act("继续：合并", onAccept)]
-    : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。要改就去架构会话（总体设计只能在那里改），改好后点“架构已更新，继续”；不改就由架构师按现有架构给出做法，交给开发。`, <>
-        {act("去架构会话处理", () => onGoArch(blocked.blocked.replace("需要改架构：", "")))}
-        <button className="btn" disabled={!view.arch_updated} onClick={onResumeTaskArch} title={view.arch_updated ? "把新的总体设计并进来，测试核对后再实现" : "架构会话里还没有合并新的改动"}><StateIcon name="play" /> 架构已更新，继续</button>
-        <button className="btn" onClick={onDeclineTaskArch} title="架构师按现有总体设计给出做法，交给开发"><StateIcon name="next" /> 不改架构</button>
-      </>] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、复核、批准、拆任务；也可以在下面写意见交给开发或测试。`,
+    : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [<>{assessed(`开发做任务 ${blocked.id} 时`, view.arch_reason)}<div className="hint">改架构：在架构会话改好后点“架构已更新，继续”，测试按新架构核对后再实现。改设计：退回设计，取消批准、任务清单作废（已有实现保留），从设计起重走。换做法：评估里的做法交给开发。</div></>, choices([
+        { verdict: "改架构", node: (p) => <>{choice("改架构：去架构会话", "arch", () => toArch(view.arch_reason), "总体设计只能在架构会话里改，评估里的方案会预填进去")(p)}<button className="btn" disabled={!view.arch_updated} onClick={onResumeTaskArch} title={view.arch_updated ? "把新的总体设计并进来，测试核对后再实现" : "架构会话里还没有合并新的改动"}><StateIcon name="play" /> 架构已更新，继续</button></> },
+        { verdict: "改设计", node: choice("不改架构，退回设计", "undo", onReopenDesign, "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走") },
+        { verdict: "换做法", node: choice("不改架构，换做法", "next", onDeclineTaskArch, assessment && !assessment.error ? "评估里的做法作为意见交给开发" : "先要有架构师的评估", !assessment || !!assessment.error) },
+      ])] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、复核、批准、拆任务；也可以在下面写意见交给开发或测试。`,
         act("退回设计", onReopenDesign)]
       : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]

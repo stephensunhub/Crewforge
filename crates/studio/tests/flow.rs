@@ -451,6 +451,7 @@ async fn a_requirement_that_needs_an_architecture_change_waits_and_resumes_after
     assert_eq!(view.arch_by, "架构师");
     assert!(!view.arch_updated && view.designs.is_empty(), "什么都没写");
     assert_eq!(*seen.0.lock().unwrap(), ["架构师"], "没有往下走");
+    assert!(view.arch_assessment.is_none(), "架构师自己提的，他的回复就是评估，不再调一次");
 
     // 在架构会话里改完并合进主分支（这里用一条提交和一个事件代替）
     std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
@@ -706,22 +707,28 @@ async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests
     assert!(view.groups.is_empty() && view.error.contains("重复"), "{}", view.error);
 }
 
+/// 架构师：评估提案时建议改设计，其他时候照常写设计。
+const ASSESS_DESIGN: &str = r#"case "$line" in *评估这个提案*) printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"结论：改设计。方案：会话缓存改用现有的数据库表","usage":{}}'; exit 0 ;; *) mkdir -p docs/设计; echo '# 退款' > docs/设计/001-退款.md ;; esac"#;
+
 #[tokio::test]
 async fn the_tester_can_ask_for_an_architecture_change_and_declining_sends_the_reason_to_the_design() {
     let mut f = fixture();
     let seen = Roles::default();
     flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
-    f.fake(ARCHITECT, "true", NEED_ARCH, SPLIT);
+    f.fake(ASSESS_DESIGN, "true", NEED_ARCH, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "用例");
 
-    // 写用例时测试说要改架构：停在待确认架构，记下是测试提的
+    // 写用例时测试说要改架构：停在待确认架构，记下是测试提的；架构师接着评估
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let view = f.view();
     assert_eq!(view.summary.status, "待确认架构", "{}", view.error);
     assert_eq!((view.arch_by.as_str(), view.arch_reason.as_str()), ("测试", "要引入 Redis 做会话缓存，总体设计的技术栈里没有"));
     assert!(view.cases.is_empty(), "什么都没写");
     assert!(f.messages().contains("需要改架构："), "写用例的提示里有这个出口");
+    let assessment = view.arch_assessment.expect("测试提的要评估");
+    assert_eq!((assessment.verdict.as_str(), assessment.error.as_str()), ("改设计", ""));
+    assert!(f.messages().contains("评估这个提案") && f.messages().contains("要引入 Redis"), "架构师拿到了测试的原因");
 
     // 不改：回到设计，架构师拿着测试的原因按现有架构改设计；之后照常写用例
     flow::decline_arch(&mut f.app, &f.project, "001").await.unwrap();
@@ -730,6 +737,7 @@ async fn the_tester_can_ask_for_an_architecture_change_and_declining_sends_the_r
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "用例", "{}", f.view().error);
     assert!(f.messages().contains("测试写用例时提出要改架构：要引入 Redis"), "架构师知道测试为什么提");
+    assert!(f.messages().contains("你之前对这个提案的评估") && f.messages().contains("现有的数据库表"), "改设计时带着评估的方案");
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "复核", "{}", f.view().error);
 }
