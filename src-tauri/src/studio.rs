@@ -461,6 +461,15 @@ pub async fn studio_arch_decline(handle: AppHandle, studio: State<'_, Studio>, p
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
+/// 实施中架构师说不改架构就得改设计：人确认后退回设计，接着让架构师改设计。
+#[tauri::command]
+pub async fn studio_reopen_design(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    flow::reopen_design(&mut app, &target, &requirement).await.map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
+}
+
 /// 按总体设计建骨架需求（架构师做需求和任务），建完就开始写设计。只能从“总体设计”里建。
 #[tauri::command]
 pub async fn studio_create_scaffold(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<Summary> {

@@ -46,6 +46,7 @@ export const api = {
   archDecline: (projectId: string, requirement: string) => invoke<void>("studio_arch_decline", { projectId, requirement }),
   taskArchResume: (projectId: string, requirement: string) => invoke<void>("studio_task_arch_resume", { projectId, requirement }),
   taskArchDecline: (projectId: string, requirement: string) => invoke<void>("studio_task_arch_decline", { projectId, requirement }),
+  reopenDesign: (projectId: string, requirement: string) => invoke<void>("studio_reopen_design", { projectId, requirement }),
   archDiscard: (projectId: string) => invoke<void>("studio_arch_discard", { projectId }),
   chat: (projectId: string) => invoke<ChatDetail>("studio_chat", { projectId }),
   chatSend: (projectId: string, message: string) => invoke<void>("studio_chat_send", { projectId, message }),

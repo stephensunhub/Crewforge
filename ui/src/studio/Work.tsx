@@ -241,7 +241,7 @@ function SplitEditor({ proposals, onConfirm, onDecline, min = 2, confirmLabel = 
   );
 }
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -265,6 +265,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   /** 任务要改架构：架构会话改好后继续（并入新总体设计，测试核对后实现）；不改（架构师给做法交给开发） */
   onResumeTaskArch: () => void;
   onDeclineTaskArch: () => void;
+  /** 架构师说不改架构就得改设计：退回设计重走（去掉批准、任务清单作废，已有实现保留） */
+  onReopenDesign: () => void;
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
@@ -319,7 +321,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         {act("去架构会话处理", () => onGoArch(blocked.blocked.replace("需要改架构：", "")))}
         <button className="btn" disabled={!view.arch_updated} onClick={onResumeTaskArch} title={view.arch_updated ? "把新的总体设计并进来，测试核对后再实现" : "架构会话里还没有合并新的改动"}><StateIcon name="play" /> 架构已更新，继续</button>
         <button className="btn" onClick={onDeclineTaskArch} title="架构师按现有总体设计给出做法，交给开发"><StateIcon name="next" /> 不改架构</button>
-      </>] : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
+      </>] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、复核、批准、拆任务；也可以在下面写意见交给开发或测试。`,
+        act("退回设计", onReopenDesign)]
+      : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
 

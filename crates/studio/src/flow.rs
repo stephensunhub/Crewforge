@@ -467,6 +467,47 @@ pub async fn decline_prereq(app: &mut AppData, project: &Project, id: &str) -> R
     set_status(&worktree, id, DESIGN).await
 }
 
+/// 实施中架构师说不改架构就得改设计：人确认后退回设计。去掉批准、删掉任务清单（git 历史里有），
+/// 分支上已有的实现保留；之后设计、用例和测试、复核、批准、拆任务重走一遍。
+pub async fn reopen_design(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
+    let work = crate::implement::Work::open(app, project, id).await?;
+    let requirement = work.requirement()?;
+    if requirement.status != BUILDING {
+        bail!("现在的状态是“{}”，只有实施中才能退回设计", requirement.status);
+    }
+    let repo = Repo::open(&work.worktree)?;
+    let Some((task, reason)) = repo.tasks(id)?.into_iter().find_map(|t| {
+        let reason = t.blocked.as_deref().filter(|_| t.state == TaskState::Blocked)?.strip_prefix(crate::implement::REDESIGN_PREFIX)?.trim().to_string();
+        Some((t.id, reason))
+    }) else {
+        bail!("没有因“不改架构就要改设计”而阻塞的任务");
+    };
+    ensure_clean(&work.worktree).await?;
+    let text = std::fs::read_to_string(&requirement.path)?;
+    let unapproved: String = text.split_inclusive('\n').filter(|l| !l.starts_with("批准：")).collect();
+    std::fs::write(&requirement.path, unapproved)?;
+    commit_file(&work.worktree, &requirement.path, &format!("需求 {id}：退回设计，取消批准")).await?;
+    let file = requirement.path.file_name().context("需求文件名无效")?;
+    let tasks = work.worktree.join("docs/任务").join(file);
+    if tasks.is_file() {
+        std::fs::remove_file(&tasks)?;
+        commit_file(&work.worktree, &tasks, &format!("需求 {id}：退回设计，任务清单作废")).await?;
+    }
+    app.append_event("design_reopened", Some(&project.id), json!({"requirement": id, "task": task, "reason": reason}))?;
+    set_status(&work.worktree, id, DESIGN).await
+}
+
+/// 最近一次退回设计的原因；没退回过是 None。
+fn reopened(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
+    Ok(app
+        .events()?
+        .events
+        .into_iter()
+        .rev()
+        .find(|e| e.kind == "design_reopened" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
+        .map(|e| e.data["reason"].as_str().unwrap_or_default().to_string()))
+}
+
 /// 要先改架构：人不改，按现有的总体设计写。回到设计。
 pub async fn decline_arch(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
     let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
@@ -632,8 +673,12 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             };
             let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
             let arch_declined = app.events()?.events.iter().any(|e| e.kind == "arch_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
+            let reopened = reopened(app, project, id)?;
+            if let Some(reason) = &reopened {
+                instruction.push_str(&format!("\n\n这个需求在实施时退回了设计。架构师当时说：不改架构就要改设计：{reason}\n按现有的总体设计修改设计 {design}，写清楚改了什么。分支上已经有退回前的一部分实现（看代码），能用的保留，设计按需要改。"));
+            }
             if !scaffold {
-                if arch_declined {
+                if arch_declined || reopened.is_some() {
                     instruction.push_str("\n\n提出人已经决定不改架构，按现有的总体设计写，不要再提需要改架构。");
                     let (reason, by, _) = arch_needed(app, project, id)?;
                     if by == Role::Tester.name() {
@@ -701,6 +746,11 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                  如果因为缺少函数或类型而编译不过，可以加最小的空实现让它能编译（不写任何业务逻辑）。不要实现功能。\n\n\
                  如果按这个设计写用例和测试，发现要改项目的总体设计（技术栈、版本、框架、基础设施、总体架构，见 docs/技术设计/总体设计.md），什么文件都不要改，回复第一行写“{ARCH_PREFIX}”，之后写要改什么、为什么。总体设计只有架构会话能改。"
             );
+            // 退回过设计：分支上已经有实现，测试现在通过也算合格
+            let reopened = reopened(app, project, id)?.is_some();
+            if reopened {
+                instruction.push_str("\n\n这个需求在实施时退回过设计，设计改了。分支上已经有一部分实现，按改后的设计修改用例和测试；测试现在就通过也可以，不用为了失败而写。");
+            }
             let work = crate::implement::Work::open(app, project, id).await?;
             let mut reason = String::new();
             for _ in 0..CASE_ATTEMPTS {
@@ -715,7 +765,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 }
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
                 let cases = crate::implement::auto_cases(&work, id)?;
-                match crate::implement::check_red(&work, &cases, false).await? {
+                match crate::implement::check_red(&work, &cases, reopened).await? {
                     None => {
                         reason.clear();
                         break;
@@ -762,6 +812,11 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 let instruction = match uncovered(&repo)? {
                     Some(missing) if !repo.tasks(id)?.is_empty() => format!("设计、用例和测试已经通过，docs/任务/{file} 里的任务清单没有覆盖用例 {missing}。改这份清单（格式不变），把需求拆成任务，让每个用例至少被一个任务覆盖，括号里写上它。不要改设计、用例和测试。"),
                     _ => format!("设计、用例和测试已经通过。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过（没有用例的需求，括号不写），没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个用例至少被一个任务覆盖。不要改设计、用例和测试。"),
+                };
+                let instruction = if reopened(app, project, id)?.is_some() {
+                    format!("{instruction}\n\n这个需求在实施时退回过设计，分支上已经有退回前的一部分实现（看代码）。按改后的设计，只列还要做或要改的任务；已经做好、不用改的不要再列，但它的用例仍要写进某个任务的括号里（实现时确认它通过）。")
+                } else {
+                    instruction
                 };
                 let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
                 ensure_committed(&out, Role::Architect)?;

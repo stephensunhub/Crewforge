@@ -454,3 +454,49 @@ async fn a_task_blocked_for_architecture_before_the_record_existed_is_not_stuck(
     std::fs::write(&events, kept).unwrap();
     assert!(f.view().arch_updated);
 }
+
+#[tokio::test]
+async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_approval_again() {
+    let mut f = fixture("M", true).await;
+    // 开发写了实现但说要改架构；不改，架构师说那就得改设计：任务阻塞
+    f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
+    assert!(f.run().await.is_err());
+    f.fake(WRITE_TEST, IMPLEMENT, "需要改设计：不用 Redis 就得改用例的时限");
+    assert!(implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.is_err());
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    let requirement = || std::fs::read_dir(worktree.join("docs/需求")).unwrap().next().unwrap().unwrap().path();
+
+    // 退回设计：状态回到设计，批准去掉，任务清单作废，已有实现保留
+    flow::reopen_design(&mut f.app, &f.project, "001").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "设计");
+    assert!(view.tasks.is_empty(), "任务清单作废");
+    assert!(!worktree.join("docs/任务/001-退款.md").exists());
+    assert!(!std::fs::read_to_string(requirement()).unwrap().contains("批准："));
+    assert!(worktree.join("src/a.py").is_file(), "已有实现保留");
+    assert!(flow::reopen_design(&mut f.app, &f.project, "001").await.is_err(), "不在实施中不能再退回");
+
+    // 重走：架构师改设计 → 测试改用例（已有实现，测试通过也合格）→ 开发复核 → 批准并重新拆任务
+    let t = f.tmp.path().display();
+    let script = format!(
+        "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{t}/lines'\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
+         case \"$*\" in\n\
+         *你是架构师*) case \"$line\" in *拆成任务*) printf '# 001 退款 任务\\n\\n- [ ] 001-1 调整时限（C-退款-001）\\n\\n## 进度\\n' > docs/任务/001-退款.md ;; *) mkdir -p docs/设计; echo '# 退款：改成进程内缓存' > docs/设计/001-退款.md ;; esac ;;\n\
+         *你是测试*) echo '时限改为会话内。' >> docs/用例/退款.md ;;\n\
+         esac\n\
+         echo '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"完成\",\"usage\":{{}}}}'\n"
+    );
+    let path = f.tmp.path().join("fake");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for expected in ["用例", "复核", "拆任务", "待实施"] {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+        assert_eq!(f.view().summary.status, expected, "{}", f.view().error);
+    }
+    let lines = std::fs::read_to_string(f.tmp.path().join("lines")).unwrap();
+    assert!(lines.contains("退回了设计") && lines.contains("改用例的时限"), "架构师知道为什么退回");
+    assert!(lines.contains("测试现在就通过也可以"), "写测试时知道已有实现");
+    assert!(lines.contains("只列还要做或要改的任务"), "拆任务时知道已有实现");
+    assert!(std::fs::read_to_string(requirement()).unwrap().contains("批准："), "重新批准");
+    assert_eq!(f.view().tasks[0].title, "调整时限");
+}

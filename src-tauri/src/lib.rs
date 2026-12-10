@@ -55,6 +55,7 @@ pub fn run() {
             studio::studio_arch_discard,
             studio::studio_arch_resume,
             studio::studio_arch_decline,
+            studio::studio_reopen_design,
             studio::studio_chat,
             studio::studio_chat_send,
             studio::studio_chat_accept,

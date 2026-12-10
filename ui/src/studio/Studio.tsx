@@ -580,6 +580,7 @@ export default function Studio() {
                   onDeclineArch={() => act(() => api.archDecline(project.id, detail.view.summary.id))}
                   onResumeTaskArch={() => act(() => api.taskArchResume(project.id, detail.view.summary.id))}
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
+                  onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
                 />
               ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>}
           {questions}

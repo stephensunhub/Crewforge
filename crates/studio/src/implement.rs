@@ -37,7 +37,7 @@ impl<'a> Work<'a> {
         Repo::open(&self.worktree)
     }
 
-    fn requirement(&self) -> Result<Requirement> {
+    pub(crate) fn requirement(&self) -> Result<Requirement> {
         self.repo()?.requirement(self.id)
     }
 
@@ -179,7 +179,7 @@ pub async fn decline_task_arch<A: Approver>(app: &mut AppData, project: &Project
         ensure_ok(&out, Role::Architect)?;
         let text = out.result.text.trim();
         if let Some(rest) = text.strip_prefix(DESIGN_PREFIX) {
-            return block(&work, &task.id, &format!("不改架构就要改设计（架构师）：{}", rest.trim())).await.map(|_| ());
+            return block(&work, &task.id, &format!("{REDESIGN_PREFIX}{}", rest.trim())).await.map(|_| ());
         }
         reopen(app, &work, &task.id, Role::Developer, &format!("提出人决定不改架构，按现有的总体设计做，不要再提需要改架构。架构师给的做法：\n{text}")).await?;
         observer.changed();
@@ -190,6 +190,8 @@ pub async fn decline_task_arch<A: Approver>(app: &mut AppData, project: &Project
 }
 
 const DESIGN_PREFIX: &str = "需要改设计：";
+/// 任务阻塞原因以它开头时，人可以把需求退回设计（`flow::reopen_design`）
+pub const REDESIGN_PREFIX: &str = "不改架构就要改设计（架构师）：";
 
 /// 等人看的改动内容。
 pub async fn diff(app: &AppData, project: &Project, id: &str) -> Result<String> {
