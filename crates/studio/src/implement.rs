@@ -356,7 +356,8 @@ async fn shell_full(dir: &Path, command: &str) -> Result<(bool, String)> {
     shell_with(dir, command, false).await
 }
 
-/// 集成测试“显示界面”的约定：设了这个环境变量（值为 1），scripts/e2e 用看得见的方式操作产品（比如浏览器开窗口）。
+/// 集成测试“显示界面”的约定：设了这个环境变量（值为 1），scripts/e2e 用看得见的方式操作产品（比如浏览器开窗口），
+/// 整轮只开一个窗口、测试在里面顺序跑，不每个测试开关窗口抢焦点。
 /// 只在人手动运行时传；流程里自动跑的一律不传。
 pub const HEADED_ENV: &str = "CREWFORGE_HEADED";
 
@@ -725,7 +726,7 @@ async fn build_scaffold_task<A: Approver>(app: &mut AppData, work: &Work<'_>, ta
     let instruction = format!(
         "这个任务由你亲自搭：{} {}。按总体设计（docs/技术设计/总体设计.md）和这个需求的设计 {design}，建工程结构、配置和脚本。\n\
          需要单元测试的：建一个能通过的冒烟测试，把测试命令接进 scripts/check，在 quality-gates.json 把 unit 标为“已接入”，填 command、entry、count_pattern、injection（真的故意弄失败一次确认 check 非零退出；需要编译的语言另填 build_command）；在 knowledge-map.json 登记代码目录和对应文档。\n\
-         需要集成测试的：按总体设计技术栈表里“集成测试”一行写的方式（浏览器、真实的桌面应用、模拟器或真实进程），把 scripts/e2e 搭成能启动真实产品并跑一个冒烟用例，测试名或描述里带用例编号；支持环境变量 CREWFORGE_HEADED=1 时用看得见的方式运行（浏览器开窗口），没设时不显示；跑得通后在 quality-gates.json 把 e2e 标为“已接入”。\n\
+         需要集成测试的：按总体设计技术栈表里“集成测试”一行写的方式（浏览器、真实的桌面应用、模拟器或真实进程），把 scripts/e2e 搭成能启动真实产品并跑一个冒烟用例，测试名或描述里带用例编号；支持环境变量 CREWFORGE_HEADED=1 时用看得见的方式运行（浏览器开窗口，整轮只开一个窗口，测试在里面一个接一个地跑（比如复用同一个浏览器窗口、每个测试开新标签页，测试之间清空存储保持隔离），不要每个测试开关一个窗口、反复抢焦点），没设时不显示；跑得通后在 quality-gates.json 把 e2e 标为“已接入”。\n\
          只搭骨架，不实现业务功能，不改总体设计。做完运行 scripts/check。",
         task.id, task.title
     );
@@ -776,7 +777,7 @@ async fn setup_e2e<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A
         1. scripts/e2e 依次做环境检查（起不来就失败）、准备、运行项目已有的集成测试、清理；测试名或描述里带用例编号，输出逐条列出每个测试（比如 Playwright 用 list 报告）；\n\
         2. 在 quality-gates.json 把 e2e 标为“已接入”，填 command（原样出现在 entry 里）、entry、count_pattern（唯一的捕获组是执行的测试数）、injection（真的故意弄失败一个集成测试，确认 scripts/e2e 非零退出，再还原，写明日期和做法）；\n\
         3. scripts/verify 里不再跳过 e2e，改为调用 scripts/e2e；\n\
-        4. 支持环境变量 CREWFORGE_HEADED=1：设了就用看得见的方式运行（浏览器开窗口，比如 Playwright 的 headless 设为 false），没设时照常不显示（流程里自动跑的都不设）。桌面应用、模拟器本来就有界面的，可以不管这个变量。\n\
+        4. 支持环境变量 CREWFORGE_HEADED=1：设了就用看得见的方式运行（浏览器开窗口，比如 Playwright 的 headless 设为 false；整轮只开一个窗口，测试在里面一个接一个地跑（比如复用同一个浏览器窗口、每个测试开新标签页，测试之间清空存储保持隔离），不要每个测试开关一个窗口、反复抢焦点），没设时照常不显示（流程里自动跑的都不设）。桌面应用、模拟器本来就有界面的，可以不管这个变量。\n\
         不要实现业务功能，不改测试和用例的内容。已有的集成测试有失败的不用修（之后的“测试”步骤会处理），但要确认它们真的跑起来了。做完运行 scripts/e2e。";
     let out = execute(app, work, work.id, Role::Developer, instruction, Mode::Setup, "setup_e2e", approver, observer).await?;
     ensure_ok(&out, Role::Developer)?;

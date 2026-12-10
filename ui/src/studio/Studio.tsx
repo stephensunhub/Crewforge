@@ -690,7 +690,7 @@ function TaskState({ task }: { task: Detail["view"]["tasks"][number] }) {
 
 /** 当前需求下面的三样：一个设计、若干任务、若干用例。 */
 /** 让开发给项目加上“显示界面”的支持：在对话模式里预填的话 */
-const HEADED_REQUEST = "让集成测试支持手动运行时显示界面：scripts/e2e 和测试配置读环境变量 CREWFORGE_HEADED，等于 1 时用看得见的方式运行（浏览器开窗口，比如 Playwright 的 headless 设为 false），没设时照常不显示。只改测试的运行配置，不改业务代码和测试内容。";
+const HEADED_REQUEST = "让集成测试支持手动运行时显示界面：scripts/e2e 和测试配置读环境变量 CREWFORGE_HEADED，等于 1 时用看得见的方式运行（浏览器开窗口，比如 Playwright 的 headless 设为 false），整轮只开一个窗口，测试在里面一个接一个地跑（比如复用同一个浏览器窗口、每个测试开新标签页，测试之间清空存储保持隔离），不要每个测试开关一个窗口、反复抢焦点；没设时照常不显示。只改测试的运行配置，不改业务代码和测试内容。";
 
 /**
  * “集成测试运行时显示界面”的开关：项目按约定读 CREWFORGE_HEADED=1，浏览器项目会开窗口。
@@ -701,12 +701,16 @@ function HeadedToggle({ headed, onChange, supported, onAsk }: { headed: boolean;
     <label className="nav-item" title="手动跑集成测试时用看得见的方式运行（浏览器开窗口；桌面应用、模拟器本来就有界面）。要项目的集成测试配置支持 CREWFORGE_HEADED=1。流程里自动跑的测试不受影响，始终不显示">
       <input type="checkbox" checked={headed} onChange={(e) => onChange(e.target.checked)} /> <span className="scope-name">集成测试显示界面</span>
     </label>
-    {headed && !supported && (
+    {headed && (!supported ? (
       <div className="hint nav-empty" style={{ whiteSpace: "normal" }}>
         这个项目的集成测试还不支持显示界面（脚本和配置里没有读 CREWFORGE_HEADED 的地方），勾了也照常在后台跑。
         <button className="link" onClick={onAsk}>让开发加上</button>
       </div>
-    )}
+    ) : (
+      <div className="hint nav-empty" style={{ whiteSpace: "normal" }}>
+        应当整轮只开一个窗口、测试顺序跑。如果还是每个测试开关窗口、抢焦点，<button className="link" onClick={onAsk}>让开发调整显示方式</button>
+      </div>
+    ))}
   </>;
 }
 
