@@ -151,8 +151,9 @@ fn verdict(text: &str, allowed: &[&'static str]) -> &'static str {
 pub fn latest(app: &AppData, project: &Project, id: &str, task: Option<&str>) -> Result<Option<Assessment>> {
     let events = app.events()?.events;
     let mine = |e: &&Event| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id && e.data["task"].as_str() == task;
-    let Some(asked) = events.iter().filter(mine).rev().find(|e| RAISED.contains(&e.kind.as_str())) else { return Ok(None) };
-    Ok(events.iter().filter(mine).rev().take_while(|e| e.at >= asked.at).find(|e| e.kind == DONE || e.kind == FAILED).map(|e| {
+    // 这个功能之前就阻塞的任务没有提出的记录：重做的评估都算它的（之前没有评估可言）
+    let since = events.iter().filter(mine).rev().find(|e| RAISED.contains(&e.kind.as_str())).map_or(0, |e| e.at);
+    Ok(events.iter().filter(mine).rev().take_while(|e| e.at >= since).find(|e| e.kind == DONE || e.kind == FAILED).map(|e| {
         let text = |key: &str| e.data[key].as_str().unwrap_or_default().to_string();
         Assessment { verdict: text("verdict"), text: text("text"), error: text("error") }
     }))

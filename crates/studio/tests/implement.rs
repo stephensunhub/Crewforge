@@ -227,6 +227,21 @@ async fn developer_disputing_the_test_stops_for_a_human_decision() {
 }
 
 #[tokio::test]
+async fn a_task_disputed_before_assessments_existed_can_be_assessed() {
+    // 这个功能之前就因测试有误而阻塞的任务没有 test_disputed 记录：重做评估后照样显示、能按它选
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "测试有误：期望值应当是 2");
+    assert!(f.run().await.is_err());
+    let events = f.app.root().join("events.jsonl");
+    let kept: String = std::fs::read_to_string(&events).unwrap().lines().filter(|l| !l.contains("\"test_disputed\"") && !l.contains("\"arch_assessed\"")).map(|l| format!("{l}\n")).collect();
+    std::fs::write(&events, kept).unwrap();
+    assert!(f.view().assessment.is_none());
+    f.fake(WRITE_TEST, IMPLEMENT, "结论：改用例。新规则：期望值是 2");
+    assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().assessment.expect("重做的评估要显示").verdict, "改用例");
+}
+
+#[tokio::test]
 async fn a_disputed_test_whose_assessment_says_change_the_design_can_reopen_the_design() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "测试有误：用例 C-退款-001 和设计说的时限对不上");
