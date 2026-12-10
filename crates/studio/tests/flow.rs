@@ -360,7 +360,7 @@ async fn project_files_are_listed_and_read_only_inside_the_workspace() {
 }
 
 /// 架构师回复“需要拆需求”后直接结束。
-const SUGGEST: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"需要拆需求：两件事能分开上线\n- 退款：7 天内可退\n- 开(发)票：可以开票","usage":{}}'; exit 0"#;
+const SUGGEST: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"需要拆需求：两件事能分开上线\n- 退款：7 天内可退\n- 开(发)票：可以开票\n\n**为什么要拆**\n- 第一件改的是业务规则：要提出人拍板","usage":{}}'; exit 0"#;
 
 #[tokio::test]
 async fn two_things_in_one_requirement_are_split_after_confirmation() {
@@ -847,8 +847,8 @@ async fn the_tester_can_ask_for_an_architecture_change_and_declining_sends_the_r
     assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
 }
 
-/// 拆任务时架构师说：前提不成立，要等已有的需求 002。
-const SPLIT_NEEDS_002: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"缺前置需求：\n- 需求 002","usage":{}}'; exit 0"#;
+/// 拆任务时架构师说：前提不成立，要等已有的需求 002。名单后面的说明里也有“- 要点：说明”，不能当成需求。
+const SPLIT_NEEDS_002: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"缺前置需求：\n- 需求 002\n\n我没有改任何文件。\n\n**核对到的情况**\n- **规则已经就位**：用例已经改好\n- 两边会冲突：同样的函数各写一套","usage":{}}'; exit 0"#;
 
 /// 走到“拆任务”：写设计、写用例。
 async fn to_split(f: &mut Fixture, seen: &Roles) {

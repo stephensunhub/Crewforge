@@ -442,12 +442,21 @@ fn clean_proposal(name: &str, goal: &str) -> Option<Proposal> {
     (!name.is_empty() && !goal.is_empty()).then_some(Proposal { name, goal, existing: String::new() })
 }
 
-/// 缺前置的回复：每行“- 名称：目标”是新需求，“- 需求 004”指已有的需求（找不到这个编号的不算）。
-fn parse_prerequisites(reply: &str, all: &[Summary], id: &str) -> Vec<Proposal> {
+/// 回复第一行（“缺前置需求：”“需要拆需求：”）之后紧跟的那一段“- ”列表，遇到第一个不是列表项的行（含空行）就停。
+/// 后面的说明里也常有“- 要点：说明”的行，不能当成需求（曾经把架构师的理由建成了十几个需求）。
+fn list_items(reply: &str) -> impl Iterator<Item = &str> {
     reply
         .lines()
-        .filter_map(|line| {
-            let item = line.trim().strip_prefix("- ")?;
+        .skip_while(|l| l.trim().is_empty())
+        .skip(1)
+        .skip_while(|l| l.trim().is_empty())
+        .map_while(|l| l.trim().strip_prefix("- "))
+}
+
+/// 缺前置的回复：每行“- 名称：目标”是新需求，“- 需求 004”指已有的需求（找不到这个编号的不算）。
+fn parse_prerequisites(reply: &str, all: &[Summary], id: &str) -> Vec<Proposal> {
+    list_items(reply)
+        .filter_map(|item| {
             if let Some(rest) = item.strip_prefix("需求") {
                 let number: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
                 if !number.is_empty() {
@@ -475,10 +484,9 @@ fn prereq_stage(app: &AppData, project: &Project, id: &str) -> Result<String> {
 
 /// 回复里“- 名称：目标”的各行。
 fn parse_proposals(reply: &str) -> Vec<Proposal> {
-    reply
-        .lines()
-        .filter_map(|line| {
-            let (name, goal) = line.trim().strip_prefix("- ")?.split_once(['：', ':'])?;
+    list_items(reply)
+        .filter_map(|item| {
+            let (name, goal) = item.split_once(['：', ':'])?;
             clean_proposal(name, goal)
         })
         .collect()
@@ -880,7 +888,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 if prereq_declined {
                     instruction.push_str("\n\n提出人已经决定不补前置，按现有的写，不要再提缺前置需求。");
                 } else {
-                    instruction.push_str(&format!("\n\n再判断一件事：这个需求用到的能力（别的功能、平台、接口），如果别的需求还没有做出来，也不在这个需求的范围里，就是缺前置需求（先看 docs/需求/ 和主分支上的代码确认，已经有或已有需求会做的不算缺）。缺的话什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置需求单独一行，写成“- 名称：业务目标”（一个也可以）。"));
+                    instruction.push_str(&format!("\n\n再判断一件事：这个需求用到的能力（别的功能、平台、接口），如果别的需求还没有做出来，也不在这个需求的范围里，就是缺前置需求（先看 docs/需求/ 和主分支上的代码确认，已经有或已有需求会做的不算缺）。缺的话什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置需求单独一行，写成“- 名称：业务目标”（一个也可以），名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。"));
                 }
             }
             if scaffold {
@@ -888,7 +896,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             } else if declined {
                 instruction.push_str("\n\n提出人已经决定按一个需求写，不要再建议拆分。");
             } else {
-                instruction.push_str(&format!("\n\n动笔前先判断：这个需求里如果有两件可以各自单独上线的事，就什么文件都不要改，回复第一行写“{SPLIT_PREFIX}”，之后每个建议的需求单独一行，写成“- 名称：业务目标”。只是涉及多个模块不算。"));
+                instruction.push_str(&format!("\n\n动笔前先判断：这个需求里如果有两件可以各自单独上线的事，就什么文件都不要改，回复第一行写“{SPLIT_PREFIX}”，之后每个建议的需求单独一行，写成“- 名称：业务目标”，名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。只是涉及多个模块不算。"));
             }
             let out = step(app, project, id, Role::Architect, &instruction, "design", approver, observer).await?;
             ensure_committed(&out, Role::Architect)?;
@@ -1010,7 +1018,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     let others = if others.is_empty() { "（没有）".to_string() } else { others.join("\n") };
                     instruction.push_str(&format!(
                         "\n\n动笔前先核对前提：分支已经并进了主分支的最新代码，已完成的需求看 docs/需求/ 和代码。其他未完成的需求：\n{others}\n\
-                         如果设计里写的前提（依赖的需求、停止条件）和现在的代码对不上，或者要做的事属于别的需求、不在这个需求的设计范围里，不要塞进任务清单，什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置单独一行：已有的需求写“- 需求 004”，要新建的写“- 名称：业务目标”。"
+                         如果设计里写的前提（依赖的需求、停止条件）和现在的代码对不上，或者要做的事属于别的需求、不在这个需求的设计范围里，不要塞进任务清单，什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置单独一行：已有的需求写“- 需求 004”，要新建的写“- 名称：业务目标”，名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。"
                     ));
                 }
                 let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
