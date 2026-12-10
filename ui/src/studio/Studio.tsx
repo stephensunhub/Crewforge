@@ -578,6 +578,8 @@ export default function Studio() {
                   onGoArch={(reason) => goArch(`需求 ${detail.view.summary.id} ${detail.view.summary.name} 需要先改架构：${reason}\n\n请评估，需要的话按这个需求的要求更新总体设计。`)}
                   onResumeArch={() => act(() => api.archResume(project.id, detail.view.summary.id))}
                   onDeclineArch={() => act(() => api.archDecline(project.id, detail.view.summary.id))}
+                  onResumeTaskArch={() => act(() => api.taskArchResume(project.id, detail.view.summary.id))}
+                  onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                 />
               ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>}
           {questions}

@@ -241,7 +241,7 @@ function SplitEditor({ proposals, onConfirm, onDecline, min = 2, confirmLabel = 
   );
 }
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -262,6 +262,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onGoArch: (reason: string) => void;
   onResumeArch: () => void;
   onDeclineArch: () => void;
+  /** 任务要改架构：架构会话改好后继续（并入新总体设计，测试核对后实现）；不改（架构师给做法交给开发） */
+  onResumeTaskArch: () => void;
+  onDeclineTaskArch: () => void;
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
@@ -312,9 +315,10 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "待实施" ? ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)]
     : status === "测试" ? ["任务都实现了，没有合并。下一步：跑全部测试，不过就让开发改。", act("继续：跑测试", onImplement)]
     : status === "待审" ? [view.summary.level === "高风险" ? "测试全过了。高风险的需求要你看过“改动”页再合并。" : "测试全过了（或检查配置有改动）。看过“改动”页，点继续就合并进主分支。", act("继续：合并", onAccept)]
-    : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。总体设计只能在架构会话里改。`, <>
+    : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。要改就去架构会话（总体设计只能在那里改），改好后点“架构已更新，继续”；不改就由架构师按现有架构给出做法，交给开发。`, <>
         {act("去架构会话处理", () => onGoArch(blocked.blocked.replace("需要改架构：", "")))}
-        <button className="btn" onClick={() => onUnblock("测试", "架构已按需要更新，请按最新的总体设计重新确认测试和实现。")} title="架构已更新，继续" aria-label="架构已更新，继续"><StateIcon name="play" /></button>
+        <button className="btn" onClick={onResumeTaskArch} title="把新的总体设计并进来，测试核对后再实现"><StateIcon name="play" /> 架构已更新，继续</button>
+        <button className="btn" onClick={onDeclineTaskArch} title="架构师按现有总体设计给出做法，交给开发"><StateIcon name="next" /> 不改架构</button>
       </>] : [`任务 ${blocked.id} 阻塞了：${blocked.blocked}`, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];

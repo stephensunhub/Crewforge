@@ -218,7 +218,7 @@ async fn developer_disputing_the_test_stops_for_a_human_decision() {
 }
 
 #[tokio::test]
-async fn a_task_that_needs_an_architecture_change_is_blocked_and_resumes_by_rewriting_tests() {
+async fn a_task_that_needs_an_architecture_change_is_blocked_and_resumes_with_the_new_design() {
     let mut f = fixture("M", true).await;
     f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
     let error = f.run().await.unwrap_err().to_string();
@@ -227,11 +227,56 @@ async fn a_task_that_needs_an_architecture_change_is_blocked_and_resumes_by_rewr
     assert!(blocked.starts_with("需要改架构：") && blocked.contains("Redis"), "{blocked}");
     assert!(!f.main_has("src/a.py"), "没有合并");
 
-    // 架构改好后让测试按最新的重新确认，再实现
+    // 架构会话改好总体设计并合进主分支；点“架构已更新”：先把它并进需求分支，再让测试按最新的重新确认，然后实现
+    write(&f.project.path, "src/cache.py", "# Redis 缓存\n");
+    git(&f.project.path, &["add", "-A"]);
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "架构会话：加 Redis"]);
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
-    implement::unblock(&mut f.app, &f.project, "001", Role::Tester, "架构已按需要更新", &Deny, &Quiet).await.unwrap();
+    implement::resume_task_after_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    assert!(worktree.join("src/cache.py").is_file(), "主分支上架构会话的改动并进了需求分支");
+    assert_eq!(f.runs("tester"), 2, "测试按新架构核对过");
     f.merge().await.unwrap();
     assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+}
+
+#[tokio::test]
+async fn declining_an_architecture_change_gets_the_architects_way_and_hands_it_to_the_developer() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
+    assert!(f.run().await.is_err());
+
+    // 不改架构：架构师只看不改，给出做法；任务回到进行中，停下等人继续
+    f.fake(WRITE_TEST, IMPLEMENT, "用现有的进程内缓存代替 Redis");
+    implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.runs("architect"), 1);
+    let task = f.view().tasks[0].clone();
+    assert_eq!((task.state.as_str(), f.view().error.as_str()), ("进行中", ""));
+    assert!(!f.main_has("src/a.py"));
+
+    // 继续：开发拿着架构师的做法实现
+    let developer = format!("printf '%s' \"$line\" > \"$T/dev_line\"; {IMPLEMENT}");
+    f.fake(WRITE_TEST, &developer, "完成");
+    f.run().await.unwrap();
+    let line = std::fs::read_to_string(f.tmp.path().join("dev_line")).unwrap();
+    assert!(line.contains("进程内缓存代替") && line.contains("不改架构"), "{line}");
+    f.merge().await.unwrap();
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+}
+
+#[tokio::test]
+async fn when_the_architect_says_the_design_must_change_the_task_stays_blocked() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
+    assert!(f.run().await.is_err());
+    f.fake(WRITE_TEST, IMPLEMENT, "需要改设计：不用 Redis 就得改用例的时限");
+    let error = implement::decline_task_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("不改架构就要改设计"), "{error}");
+    let task = f.view().tasks[0].clone();
+    assert_eq!(task.state, "阻塞");
+    assert!(task.blocked.contains("改用例的时限") && !task.blocked.starts_with("需要改架构"), "{}", task.blocked);
+    // 不是因为改架构而阻塞的，不能再走这两条路
+    assert!(implement::resume_task_after_arch(&mut f.app, &f.project, "001", &Deny, &Quiet).await.is_err());
 }
 
 #[tokio::test]

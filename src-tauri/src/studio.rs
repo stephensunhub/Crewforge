@@ -160,6 +160,8 @@ enum Action {
     ImplementTask(String),
     Accept,
     Unblock(Role, String),
+    TaskArchResume,
+    TaskArchDecline,
     Chat(String),
     ChatAccept,
     ArchSend(String),
@@ -219,6 +221,8 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ImplementTask(task) => implement::run_task(&mut app, &target, &id, &task, &host, &host).await,
             Action::Accept => implement::accept(&mut app, &target, &id, &host, &host).await,
             Action::Unblock(role, comment) => implement::unblock(&mut app, &target, &id, role, &comment, &host, &host).await,
+            Action::TaskArchResume => implement::resume_task_after_arch(&mut app, &target, &id, &host, &host).await,
+            Action::TaskArchDecline => implement::decline_task_arch(&mut app, &target, &id, &host, &host).await,
             Action::Chat(message) => vibe::send(&mut app, &target, &message, &host, &host).await,
             Action::ChatAccept => vibe::accept(&mut app, &target, &host).await,
             Action::ArchSend(message) => arch::send(&mut app, &target, &message, &host, &host).await,
@@ -806,6 +810,18 @@ pub async fn studio_unblock(
 ) -> Result<()> {
     let role = Role::parse(&role).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, requirement, Action::Unblock(role, comment))
+}
+
+/// 任务要改架构，架构会话里已经改好：并入新的总体设计，交给测试核对后实现。
+#[tauri::command]
+pub async fn studio_task_arch_resume(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::TaskArchResume)
+}
+
+/// 任务要改架构，人决定不改：架构师给出现有架构下的做法，交给开发。
+#[tauri::command]
+pub async fn studio_task_arch_decline(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::TaskArchDecline)
 }
 
 // ---- 对话 ----

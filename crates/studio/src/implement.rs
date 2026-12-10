@@ -2,7 +2,8 @@
 //! “测试”步骤系统跑完整测试和检查 → 待审（每个需求都要人看过改动）→ 架构师并入现行设计、更新地图并合并。
 //! 任务按依赖顺序做，每一步做完都停下等人点“继续”。
 //!
-//! 需要人的时候停下：待审；开发认为测试有误、要改架构、或几次都没过时任务标为阻塞，由人决定让测试还是开发处理。
+//! 需要人的时候停下：待审；开发认为测试有误、或几次都没过时任务标为阻塞，由人决定让测试还是开发处理。
+//! 开发说要改架构时也阻塞，由人定：在架构会话改好后继续（`resume_task_after_arch`），或不改、由架构师给出做法（`decline_task_arch`）。
 
 use crate::flow::{self, BUILDING, DONE, MERGE_REVIEW, Observer, READY, TEST};
 use crate::role::{self, Role};
@@ -115,17 +116,80 @@ pub async fn unblock<A: Approver>(
             bail!("阻塞的任务交给测试或开发处理");
         }
         let work = Work::open(app, project, id).await?;
-        let task = work.repo()?.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked).context("没有阻塞的任务")?;
-        work.set_task(&task.id, TaskState::InProgress, None).await?;
-        // 记下从哪一步重新做，和人的意见：交给测试就先让测试按意见核对测试，再实现
-        let phase = if role == Role::Tester { "test" } else { "implement" };
-        app.append_event("task_phase", Some(&project.id), json!({"requirement": id, "task": task.id, "phase": phase, "comment": comment}))?;
+        let task = blocked_task(&work, id)?;
+        reopen(app, &work, &task.id, role, comment).await?;
         observer.changed();
         drive(app, project, id, Some(&task.id), approver, observer).await
     }
     .await;
     flow::record(app, project, id, result, observer)
 }
+
+fn blocked_task(work: &Work<'_>, id: &str) -> Result<Task> {
+    work.repo()?.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked).context("没有阻塞的任务")
+}
+
+/// 阻塞的任务回到进行中，记下从哪一步重新做和人的意见：交给测试就先让测试按意见核对测试，再实现。
+async fn reopen(app: &mut AppData, work: &Work<'_>, task: &str, role: Role, comment: &str) -> Result<()> {
+    work.set_task(task, TaskState::InProgress, None).await?;
+    let phase = if role == Role::Tester { "test" } else { "implement" };
+    app.append_event("task_phase", Some(&work.project.id), json!({"requirement": work.id, "task": task, "phase": phase, "comment": comment}))?;
+    Ok(())
+}
+
+/// 开发说要改架构而阻塞的任务。
+fn arch_blocked(work: &Work<'_>, id: &str) -> Result<(Task, String)> {
+    let task = blocked_task(work, id)?;
+    let reason = task.blocked.clone().unwrap_or_default();
+    let Some(why) = reason.strip_prefix(flow::ARCH_PREFIX) else { bail!("任务 {} 不是因为要改架构而阻塞的", task.id) };
+    let why = why.trim().to_string();
+    Ok((task, why))
+}
+
+/// 任务要改架构，架构会话里已经改好：把主分支（新的总体设计）并进需求分支，交给测试按最新的总体设计核对测试，再实现。
+pub async fn resume_task_after_arch<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let result = async {
+        let work = Work::open(app, project, id).await?;
+        let (task, _) = arch_blocked(&work, id)?;
+        sync_with_base(&work).await?;
+        app.append_event("task_arch_resumed", Some(&project.id), json!({"requirement": id, "task": task.id}))?;
+        let comment = "总体设计已经在架构会话里按需要改好（docs/技术设计/总体设计.md），请按最新的总体设计重新确认测试和实现。";
+        reopen(app, &work, &task.id, Role::Tester, comment).await?;
+        observer.changed();
+        drive(app, project, id, Some(&task.id), approver, observer).await
+    }
+    .await;
+    flow::record(app, project, id, result, observer)
+}
+
+/// 任务要改架构，人决定不改：架构师只看不改，给出现有架构下的做法，作为意见交给开发；停下等人点继续再实现。
+/// 架构师认为不改架构就得改设计、用例或测试时，任务仍阻塞，原因换成它的说明。
+pub async fn decline_task_arch<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let result = async {
+        let work = Work::open(app, project, id).await?;
+        let (task, why) = arch_blocked(&work, id)?;
+        app.append_event("task_arch_declined", Some(&project.id), json!({"requirement": id, "task": task.id}))?;
+        let instruction = format!(
+            "开发做任务 {} {} 时认为需要改项目的总体设计：{why}\n\n\
+             提出人决定不改架构。请在现有的总体设计（docs/技术设计/总体设计.md）和这个需求已经批准的设计、用例、测试下，给出这个任务的做法：怎么做、用现有的什么代替、要注意什么。只看不改任何文件。\
+             如果不改架构就必须改这个需求的设计、用例或测试才能做，回复第一行写“{DESIGN_PREFIX}”，之后说明要改什么、为什么。",
+            task.id, task.title
+        );
+        let out = execute(app, &work, &task.id, Role::Architect, &instruction, Mode::ReadOnly, "arch_advice", approver, observer).await?;
+        ensure_ok(&out, Role::Architect)?;
+        let text = out.result.text.trim();
+        if let Some(rest) = text.strip_prefix(DESIGN_PREFIX) {
+            return block(&work, &task.id, &format!("不改架构就要改设计（架构师）：{}", rest.trim())).await.map(|_| ());
+        }
+        reopen(app, &work, &task.id, Role::Developer, &format!("提出人决定不改架构，按现有的总体设计做，不要再提需要改架构。架构师给的做法：\n{text}")).await?;
+        observer.changed();
+        Ok(())
+    }
+    .await;
+    flow::record(app, project, id, result, observer)
+}
+
+const DESIGN_PREFIX: &str = "需要改设计：";
 
 /// 等人看的改动内容。
 pub async fn diff(app: &AppData, project: &Project, id: &str) -> Result<String> {
