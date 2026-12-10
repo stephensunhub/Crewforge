@@ -512,6 +512,9 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
             cleaned
         }
     };
+    // 先确认后面记状态时能提交，再建新需求：建了一半才出错，再点一次会建出重复的需求
+    ensure_clean(&project.path).await?;
+    ensure_clean(&worktree).await?;
     let mut made = Vec::new();
     for p in &proposals {
         made.push(create_requirement(project, &p.name, &requirement.level, &p.goal).await?);
@@ -568,6 +571,9 @@ pub async fn confirm_prereq(app: &mut AppData, project: &Project, id: &str, edit
     if let Some(bad) = proposals.iter().find(|p| !p.existing.is_empty() && (p.existing == id || !all.iter().any(|s| s.id == p.existing))) {
         bail!("前置里的需求 {} 不存在，或者就是这个需求", bad.existing);
     }
+    // 先确认后面能提交，再建新需求：建了一半才出错，再点一次会建出重复的需求
+    ensure_clean(&project.path).await?;
+    ensure_clean(&worktree).await?;
     let mut made = Vec::new();
     for p in proposals.iter().filter(|p| p.existing.is_empty()) {
         made.push(create_requirement(project, &p.name, &requirement.level, &p.goal).await?);
