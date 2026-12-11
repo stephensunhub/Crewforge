@@ -292,3 +292,36 @@ async fn a_bug_whose_fix_is_too_big_goes_on_with_the_requirement() {
     assert!(std::fs::read_to_string(dir.join("docs/bug/B001-退款没反应.md")).unwrap().contains(&format!("对话转成需求 {}", summary.id)));
     assert_eq!(git(&dir, &["status", "--porcelain"]), "");
 }
+
+/// 发不出去、交不了的情况在开始后台执行之前就能查出来：宿主先调这两个检查，错误直接报给点按钮的那一页，不会“点了没反应”。
+#[tokio::test]
+async fn refusals_are_known_before_anything_runs() {
+    use crewforge_studio::bugs;
+    // 没接单元测试命令
+    let f = fixture(false);
+    let err = vibe::check_send(&f.app, &f.project).unwrap_err().to_string();
+    assert!(err.contains("单元测试命令"), "{err}");
+    assert!(vibe::check_fix_bug(&f.app, &f.project, "B001").unwrap_err().to_string().contains("单元测试命令"));
+
+    let mut f = fixture(true);
+    let dir = f.project.path.clone();
+    write(&dir, "docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：待验证\n\n## 现象\n\n没反应\n");
+    write(&dir, "docs/bug/B002-金额不对.md", "# B002 金额不对\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n少一分\n");
+    commit(&dir, "bug");
+    vibe::check_send(&f.app, &f.project).unwrap();
+    vibe::check_fix_bug(&f.app, &f.project, "B002").unwrap();
+    let err = vibe::check_fix_bug(&f.app, &f.project, "B001").unwrap_err().to_string();
+    assert!(err.contains("只有未修复的才能交给开发"), "{err}");
+    assert!(vibe::check_fix_bug(&f.app, &f.project, "B009").is_err(), "没有这个 bug");
+
+    // 对话需升级之后：发话和交 bug 都先拦下，bug 状态不动，也不调用开发
+    f.fake("true", "需要转 spec：太大");
+    f.send("改退款").await.unwrap();
+    assert_eq!(f.view().status, vibe::ESCALATE);
+    let runs = f.runs();
+    assert!(vibe::check_send(&f.app, &f.project).unwrap_err().to_string().contains("需升级"));
+    assert!(vibe::check_fix_bug(&f.app, &f.project, "B002").unwrap_err().to_string().contains("需升级"));
+    assert!(vibe::fix_bug(&mut f.app, &f.project, "B002", &Deny, &Quiet).await.is_err());
+    assert_eq!(bugs::view(&f.project).unwrap().into_iter().find(|b| b.id == "B002").unwrap().status, bugs::OPEN);
+    assert_eq!(f.runs(), runs);
+}

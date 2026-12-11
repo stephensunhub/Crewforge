@@ -321,7 +321,8 @@ export default function Studio() {
     void act(() => (layer === "ai" ? api.aiTest(projectId, scope) : api.runAllCases(projectId, scope)));
   };
   /** 修复 bug：交给开发（对话模式），切过去看它修 */
-  const fixBug = (bug: string) => { void act(() => api.bugFix(projectId, bug)); openChat(); };
+  // 交不了（没接测试命令、对话需升级、bug 不是未修复）时停在 bug 页，顶上显示原因
+  const fixBug = (bug: string) => { void act(async () => { await api.bugFix(projectId, bug); openChat(); }); };
   const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
   const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];

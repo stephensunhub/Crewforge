@@ -678,6 +678,8 @@ pub async fn studio_bugs(project_id: String) -> Result<Vec<bugs::BugItem>> {
 /// 修复 bug：改为修复中，交给开发在对话里改（和对话共用“正在执行”）。
 #[tauri::command]
 pub async fn studio_bug_fix(handle: AppHandle, studio: State<'_, Studio>, project_id: String, bug: String) -> Result<()> {
+    let app = data()?;
+    vibe::check_fix_bug(&app, &project(&app, &project_id)?, &bug).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::FixBug(bug))
 }
 
@@ -1083,6 +1085,7 @@ pub async fn studio_gates_apply(handle: AppHandle, studio: State<'_, Studio>, pr
     if gates.is_empty() {
         return Err("没有勾选要改的门禁".into());
     }
+    vibe::check_send(&app, &project(&app, &project_id)?).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(gates::instruction_for(&review, &gates)))
 }
 
@@ -1091,6 +1094,8 @@ pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, proj
     if message.trim().is_empty() {
         return Err("请写下要改什么".into());
     }
+    let app = data()?;
+    vibe::check_send(&app, &project(&app, &project_id)?).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(message))
 }
 

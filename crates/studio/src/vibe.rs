@@ -10,6 +10,7 @@ use crate::role::{self, Role};
 use crate::session::{self, Approver, Mode, Request, git};
 use anyhow::{Context, Result, bail};
 use crewforge_store::app::{AppData, Event, Project};
+use crewforge_store::repo::Repo;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -142,14 +143,34 @@ fn set_state(app: &mut AppData, project: &Project, chat: &str, status: &str, rea
     app.append_event("vibe_state", Some(&project.id), data)
 }
 
-/// 说一句要改什么；没有进行中的对话时开一个新的。
-pub async fn send<A: Approver>(app: &mut AppData, project: &Project, message: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+/// 能不能往对话里发话。只读，宿主在开始后台执行前先调，不行就直接报给点按钮的那一页
+///（后台执行出错只能记在对话里，这时对话可能还不存在，人看到的就是“点了没反应”）。
+pub fn check_send(app: &AppData, project: &Project) -> Result<()> {
     if implement::gate(&project.path)?.is_none() {
         bail!("项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好");
     }
     let events = events_of(app, project)?;
+    if current(&events).is_some_and(|chat| status_of(&events, &chat) == ESCALATE) {
+        bail!("对话模式里的对话超出了小改动范围（需升级），先把它转成需求或丢弃");
+    }
+    Ok(())
+}
+
+/// 能不能把这个 bug 交给开发修。只读，用法同 `check_send`。
+pub fn check_fix_bug(app: &AppData, project: &Project, bug: &str) -> Result<()> {
+    check_send(app, project)?;
+    let found = Repo::open(&project.path)?.bug(bug)?;
+    if found.status != crate::bugs::OPEN {
+        bail!("{bug} 现在是“{}”，只有未修复的才能交给开发", found.status);
+    }
+    Ok(())
+}
+
+/// 说一句要改什么；没有进行中的对话时开一个新的。
+pub async fn send<A: Approver>(app: &mut AppData, project: &Project, message: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    check_send(app, project)?;
+    let events = events_of(app, project)?;
     let chat = match current(&events) {
-        Some(chat) if status_of(&events, &chat) == ESCALATE => bail!("这个对话超出了小改动范围，请转成需求或丢弃"),
         Some(chat) => chat,
         None => format!("v{}", events.iter().filter_map(|e| e.data["chat"].as_str()).map(number).max().unwrap_or(0) + 1),
     };
@@ -255,14 +276,8 @@ pub(crate) fn next_chat(app: &AppData, project: &Project) -> Result<String> {
 
 /// 点 bug 的“修复”：bug 改为修复中，把 bug 交给开发（发进对话）。
 pub async fn fix_bug<A: Approver>(app: &mut AppData, project: &Project, bug: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
-    if implement::gate(&project.path)?.is_none() {
-        bail!("项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好");
-    }
-    // 对话已经需升级时话发不出去：先别把 bug 标成修复中
-    let events = events_of(app, project)?;
-    if current(&events).is_some_and(|chat| status_of(&events, &chat) == ESCALATE) {
-        bail!("对话模式里的对话超出了小改动范围（需升级），先把它转成需求或丢弃，再交 bug");
-    }
+    // 对话发不出去时先别把 bug 标成修复中
+    check_fix_bug(app, project, bug)?;
     let chat = next_chat(app, project)?;
     let message = crate::bugs::start_fix(app, project, bug, &chat).await?;
     send(app, project, &message, approver, observer).await
