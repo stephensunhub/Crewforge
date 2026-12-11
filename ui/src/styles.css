@@ -92,6 +92,8 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .nav-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 28px; text-align: left; background: none; border: none; border-radius: 6px; padding: 3px 8px; color: var(--text-2); }
 .nav-item:hover { background: var(--panel-2); color: var(--text); }
 .nav-item.on { background: var(--accent-soft); color: var(--text); font-weight: 500; }
+.nav-item.dropped { opacity: .45; }
+.nav-toggle { display: flex; align-items: center; gap: 6px; padding: 2px 8px; cursor: pointer; }
 .nav-item .scope-name { flex: 1; }
 .nav-state { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
 .nav-state.done { color: var(--ok); }

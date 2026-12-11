@@ -79,6 +79,8 @@ const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string 
 const QUIET: Live = { text: "", thinking: "" };
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 记不住就算了 */ } };
 const remembered = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
+/** 不再做的需求：撤掉的、拆成别的需求的。列表里置灰，默认不显示 */
+const dropped = (status: string) => status === "已撤掉" || status === "已拆分";
 
 export default function Studio() {
   const [overview, setOverview] = useState<Overview>({ companies: [], projects: [], approvals: [], running: [], attention: [], quota: null });
@@ -298,6 +300,8 @@ export default function Studio() {
   const casPicked = shown.startsWith(CAS) ? shown.slice(CAS.length) : null;
   const bugPicked = shown.startsWith(BUG) ? shown.slice(BUG.length) : null;
   const tidyPicked = shown === TIDY;
+  const [showDropped, setShowDropped] = useState(() => remembered("crewforge.showDropped", "0") === "1");
+  const droppedCount = requirements.filter((r) => dropped(r.status)).length;
   const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !tidyPicked && !shown.startsWith(OVR) && !shown.startsWith(SES);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
@@ -465,9 +469,16 @@ export default function Studio() {
                     {running(REVIEW) && <span className="nav-state attention"><StateIcon name="spinner" label="判断中" spin /></span>}
                   </button>
                 )}
-                {requirements.map((r) => (
+                {droppedCount > 0 && (
+                  <label className="hint nav-toggle" title="撤掉的、拆成别的需求的需求">
+                    <input type="checkbox" checked={showDropped} onChange={(e) => { setShowDropped(e.target.checked); remember("crewforge.showDropped", e.target.checked ? "1" : "0"); }} />
+                    显示不再做的需求（{droppedCount}）
+                  </label>
+                )}
+                {/* 不再做的默认不显示；正在看的那个照样列出，免得点开后找不到 */}
+                {requirements.filter((r) => showDropped || !dropped(r.status) || r.id === requirement).map((r) => (
                   <div key={r.id}>
-                    <button className={`nav-item ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
+                    <button className={`nav-item ${dropped(r.status) ? "dropped" : ""} ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
                       <span className="scope-name">{r.id} {r.name}</span>
                       <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
                     </button>
