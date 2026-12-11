@@ -1060,5 +1060,10 @@ async fn the_architect_suggests_which_requirements_to_withdraw_and_people_confir
     assert!(text.contains("状态：已撤掉") && text.contains("整理需求：是 001 回复里的理由"), "{text}");
     let left: Vec<String> = tidy::latest(&f.app, &f.project).unwrap().items.into_iter().map(|i| i.id).collect();
     assert_eq!(left, ["001", "003"]);
+    // 要你定的 003，人决定保留：不再问，改成保留
+    tidy::keep(&mut f.app, &f.project, "003").unwrap();
+    let kept = tidy::latest(&f.app, &f.project).unwrap().items.into_iter().find(|i| i.id == "003").unwrap();
+    assert_eq!(kept.verdict, "保留");
+    assert!(kept.reason.starts_with("你决定保留"), "{}", kept.reason);
     assert!(tidy::apply(&mut f.app, &f.project, &["002".to_string()]).await.unwrap_err().to_string().contains("撤掉需求 002 时出错"));
 }

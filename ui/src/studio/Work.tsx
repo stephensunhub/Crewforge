@@ -6,6 +6,7 @@ import { api } from "./api";
 import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
+import { DecisionCard, type Choice } from "./Question";
 import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
 /** 每一步停下等你点“继续”：点继续就等于认可了上一步。 */
@@ -355,7 +356,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onReassess, onWithdraw }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onReassess, onWithdraw, onKeep }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -385,14 +386,13 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onReassess: () => void;
   /** 撤掉这个需求（建错了或不再要了） */
   onWithdraw: (reason: string) => Promise<void> | void;
+  /** 看了架构师的撤掉建议，决定保留 */
+  onKeep: () => void;
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
-  /** 撤掉需求：null 是没在撤，字符串是正在写的原因 */
-  const [withdrawing, setWithdrawing] = useState<string | null>(null);
   /** 架构师建议撤掉或要你定（整理需求得出的）；建议保留的不算 */
   const suggest = detail.tidy && detail.tidy.verdict !== "保留" && !finished(status) ? detail.tidy : null;
-  const withdrawButton = suggest && <button className={`btn ${suggest.verdict === "撤掉" ? "danger" : ""}`} onClick={() => setWithdrawing(suggest.reason)} title="撤掉需求" aria-label="撤掉需求"><StateIcon name="trash" /> 撤掉需求</button>;
     const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
   const [role, setRole] = useState("架构师");
   const [handler, setHandler] = useState("开发");
@@ -426,36 +426,32 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const act = (label: string, run: () => void) => <button className="btn primary" onClick={run} title={label} aria-label={label}><StateIcon name={label.includes("合并") ? "merge" : label.startsWith("去架构") ? "arch" : "play"} /> {label}</button>;
   const assessment = view.assessment;
   const recommended = assessment && !assessment.error ? assessment.verdict : "";
-  /** 要改架构时的几种选择：架构师建议的那个放最前面、用主按钮 */
-  const choices = (items: { verdict: string; node: (primary: boolean) => ReactNode }[]) => (
-    <>
-      {[...items].sort((a, b) => Number(b.verdict === recommended) - Number(a.verdict === recommended)).map((c) => <span key={c.verdict} style={{ display: "contents" }}>{c.node(c.verdict === recommended)}</span>)}
-      <button className="btn" onClick={onReassess} title="让架构师重新评估这个提案（只看不改）"><StateIcon name="search" /> 重做评估</button>
-    </>
+  /** 架构师评估后的决定：做成和提问一样的卡片，建议的排第一、默认选中，确认就照做 */
+  const decision = (question: ReactNode, items: Choice[], note?: ReactNode) => (
+    <DecisionCard key={`${status}/${recommended}/${assessment?.text.length ?? 0}`} who="架构师" question={question} recommended={recommended}
+      detail={<>
+        {!assessment ? <div className="note warn">架构师还没有评估。可以点下面的“重做评估”，也可以直接选。</div>
+          : assessment.error ? <div className="note warn">架构师的评估没做成：{assessment.error}。可以点下面的“重做评估”，也可以直接选。</div>
+          : <details className="chat-fold" open><summary>评估{recommended ? `：建议${recommended}` : "（没写出明确结论）"}</summary><Md text={assessment.text} compact /></details>}
+        {note}
+      </>}
+      choices={items}
+      footnote="不想照这些选项做，也可以在下面的输入框写自己的意见交给开发或测试。" />
   );
-  const choice = (label: string, icon: string, run: () => void, title: string, disabled = false) => (primary: boolean) => (
-    <button className={`btn ${primary ? "primary" : ""}`} disabled={disabled} onClick={run} title={title}><StateIcon name={icon} /> {label}{primary ? "（建议）" : ""}</button>
-  );
+  const reassess = <button className="btn" onClick={onReassess} title="让架构师重新评估这个提案（只看不改）"><StateIcon name="search" /> 重做评估</button>;
   /** 带评估去架构会话：评估里的方案也一起预填 */
   const toArch = (reason: string) => onGoArch(assessment && !assessment.error && assessment.text ? `${reason}\n\n架构师的评估：\n${assessment.text}` : reason);
-  const assessed = (lead: ReactNode) => (
-    <>
-      <div>{lead}</div>
-      {!assessment ? <div className="note warn">架构师还没有评估。可以点“重做评估”，也可以直接选。</div>
-        : assessment.error ? <div className="note warn">架构师的评估没做成：{assessment.error}。可以点“重做评估”，也可以直接选。</div>
-        : <div className="note"><b>架构师评估{recommended ? `：建议${recommended}` : "（没写出明确结论）"}</b><Md text={assessment.text} compact /></div>}
-    </>
-  );
   const [say, button]: [ReactNode, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
     : status === "待确认前置" ? ["架构师认为这个需求缺前置需求：它用到的能力，别的需求还没有做出来。建议先补下面的需求并做完，这个需求等着。可以改名称和目标、去掉不要的，或者不补，按现有的写：", null]
     : status === "等前置" ? (view.waiting_on.length > 0
       ? [`等前置需求 ${view.waiting_on.join("、")} 完成（合并进主分支）后才能继续。在左边“需求”里打开它们去做。`, null]
       : [`前置需求都完成了。点继续：回到设计，架构师会对照它们实际做出的东西，核对设计里的假设。`, act("继续：核对设计", onAdvance)])
-    : status === "待确认架构" && view.arch_by === "测试" ? [<>{assessed(`测试写用例时认为要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}`)}<div className="hint">改架构：在架构会话改好后点“架构已更新，继续”，回到设计按新架构重写。改设计：不改架构，回到设计，架构师按评估在现有总体设计下改设计。</div></>, <>
-        {choices([
-          { verdict: "改架构", node: (p) => <>{choice("改架构：去架构会话", "arch", () => toArch(view.arch_reason), "总体设计只能在架构会话里改，评估里的方案会预填进去")(p)}<button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "架构已更新，继续" : "架构会话里还没有合并新的改动"} onClick={onResumeArch}><StateIcon name="play" /> 架构已更新，继续</button></> },
-          { verdict: "改设计", node: choice("不改架构，改设计", "next", onDeclineArch, "回到设计，架构师在现有总体设计下改设计") },
-        ])}
+    : status === "待确认架构" && view.arch_by === "测试" ? [decision(`测试写用例时认为要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}。怎么办？`, [
+        { key: "改架构", label: "改架构：去架构会话", description: "总体设计只能在架构会话里改，评估里的方案会预填进去；改好后回来点“架构已更新，继续”，回到设计按新架构重写", run: () => toArch(view.arch_reason) },
+        { key: "改设计", label: "不改架构，改设计", description: "回到设计，架构师按评估在现有总体设计下改设计", run: onDeclineArch },
+      ]), <>
+        <button className="btn" disabled={!view.arch_updated} title={view.arch_updated ? "架构已更新，继续" : "架构会话里还没有合并新的改动"} onClick={onResumeArch}><StateIcon name="play" /> 架构已更新，继续</button>
+        {reassess}
       </>]
     : status === "待确认架构" ? [`架构师认为这个需求要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}。改好后点继续，回到设计按新架构重写；不改的话，架构师按现有的总体设计写。`, <>
         {act("去架构会话处理", () => onGoArch(view.arch_reason))}
@@ -482,16 +478,19 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         <div>{view.summary.level === "高风险" ? "测试全过了。高风险的需求要你看过“改动”页再合并。" : "测试全过了（或检查配置有改动）。看过“改动”页，点继续就合并进主分支。"}</div>
         {view.merge_resolved && view.merge_resolved.reviewed.length > 0 && <div className="note warn">解决合并冲突时改了这些测试、用例或文档，请在“改动”页看过：{view.merge_resolved.reviewed.join("、")}</div>}
       </>, act("继续：合并", onAccept)]
-    : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [<>{assessed(`开发做任务 ${blocked.id} 时认为要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}`)}<div className="hint">改架构：在架构会话改好后点“架构已更新，继续”，测试按新架构核对后再实现。改设计：退回设计，取消批准、任务清单作废（已有实现保留），从设计起重走。换做法：评估里的做法交给开发。</div></>, choices([
-        { verdict: "改架构", node: (p) => <>{choice("改架构：去架构会话", "arch", () => toArch(view.arch_reason), "总体设计只能在架构会话里改，评估里的方案会预填进去")(p)}<button className="btn" disabled={!view.arch_updated} onClick={onResumeTaskArch} title={view.arch_updated ? "把新的总体设计并进来，测试核对后再实现" : "架构会话里还没有合并新的改动"}><StateIcon name="play" /> 架构已更新，继续</button></> },
-        { verdict: "改设计", node: choice("不改架构，退回设计", "undo", onReopenDesign, "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走") },
-        { verdict: "换做法", node: choice("不改架构，换做法", "next", onDeclineTaskArch, assessment && !assessment.error ? "评估里的做法作为意见交给开发" : "先要有架构师的评估", !assessment || !!assessment.error) },
-      ])] : blocked.blocked.startsWith(DISPUTE) ? [<>{assessed(`开发做任务 ${blocked.id} 时认为测试有误：${blocked.blocked.slice(DISPUTE.length)}`)}{recommended === "改用例" && newRules(assessment!.text) && <div className="note warn"><b>改用例就是改业务规则，先看新规则再交出去：</b><Md text={newRules(assessment!.text)} compact /></div>}<div className="hint">改测试、改用例：交给测试，评估作为意见。改实现：交给开发，评估作为意见。改设计：退回设计，取消批准、任务清单作废（已有实现保留），从设计起重走。也可以在下面写自己的意见交给开发或测试。</div></>, choices([
-        { verdict: "改测试", node: choice("交给测试：改测试", "flask", () => onUnblock("测试", `按架构师的评估改测试：\n${assessment?.text ?? ""}`), "评估作为意见交给测试", !assessment || !!assessment.error) },
-        { verdict: "改用例", node: choice("交给测试：改用例", "pencil", () => onUnblock("测试", `你已确认按架构师的评估改用例（业务规则）和对应的测试：\n${assessment?.text ?? ""}`), "评估作为意见交给测试，改用例和测试", !assessment || !!assessment.error) },
-        { verdict: "改实现", node: choice("交给开发：改实现", "code", () => onUnblock("开发", `测试和用例没错，按架构师的评估改实现：\n${assessment?.text ?? ""}`), "评估作为意见交给开发", !assessment || !!assessment.error) },
-        { verdict: "改设计", node: choice("退回设计", "undo", onReopenDesign, "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走") },
-      ])] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、批准、拆任务、核对；也可以在下面写意见交给开发或测试。`,
+    : status === "实施中" ? (blocked ? (blocked.blocked.startsWith("需要改架构：") ? [decision(`开发做任务 ${blocked.id} 时认为要先改架构（总体设计只能在架构会话里改）：${view.arch_reason}。怎么办？`, [
+        { key: "改架构", label: "改架构：去架构会话", description: "评估里的方案会预填进去；改好后回来点“架构已更新，继续”，把新的总体设计并进来，测试核对后再实现", run: () => toArch(view.arch_reason) },
+        { key: "改设计", label: "不改架构，退回设计", description: "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走", run: onReopenDesign },
+        { key: "换做法", label: "不改架构，换做法", description: assessment && !assessment.error ? "评估里的做法作为意见交给开发" : "先要有架构师的评估", disabled: !assessment || !!assessment.error, run: onDeclineTaskArch },
+      ]), <>
+        <button className="btn" disabled={!view.arch_updated} onClick={onResumeTaskArch} title={view.arch_updated ? "把新的总体设计并进来，测试核对后再实现" : "架构会话里还没有合并新的改动"}><StateIcon name="play" /> 架构已更新，继续</button>
+        {reassess}
+      </>] : blocked.blocked.startsWith(DISPUTE) ? [decision(`开发做任务 ${blocked.id} 时认为测试有误：${blocked.blocked.slice(DISPUTE.length)}。怎么办？`, [
+        { key: "改测试", label: "交给测试：改测试", description: "评估作为意见交给测试", disabled: !assessment || !!assessment.error, run: () => onUnblock("测试", `按架构师的评估改测试：\n${assessment?.text ?? ""}`) },
+        { key: "改用例", label: "交给测试：改用例", description: "改用例就是改业务规则；评估作为意见交给测试，改用例和测试", disabled: !assessment || !!assessment.error, run: () => onUnblock("测试", `你已确认按架构师的评估改用例（业务规则）和对应的测试：\n${assessment?.text ?? ""}`) },
+        { key: "改实现", label: "交给开发：改实现", description: "测试和用例没错，评估作为意见交给开发", disabled: !assessment || !!assessment.error, run: () => onUnblock("开发", `测试和用例没错，按架构师的评估改实现：\n${assessment?.text ?? ""}`) },
+        { key: "改设计", label: "退回设计", description: "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走", run: onReopenDesign },
+      ], recommended === "改用例" && newRules(assessment!.text) ? <div className="note warn"><b>改用例就是改业务规则，先看新规则再确认：</b><Md text={newRules(assessment!.text)} compact /></div> : null), reassess] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、批准、拆任务、核对；也可以在下面写意见交给开发或测试。`,
         act("退回设计", onReopenDesign)]
       : [<><div>任务 {blocked.id} 阻塞了：</div><Md text={blocked.blocked} compact /></>, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
@@ -528,33 +527,22 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
           : view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}
       </Stream>
       {/* 下一步固定在输入框上方，不随对话滚走：说明和主按钮都在这里 */}
-      {!running && (withdrawing !== null && !finished(status) ? (
+      {!running && (
         <div className="next-bar">
-          <div>撤掉需求 {view.summary.id}：主分支上只留一个“已撤掉”的占位（编号不再分配，原内容在 git 历史里），别的需求对它的依赖去掉，它的工作区删掉（没提交的改动丢弃），分支 {view.branch} 留着。撤掉后不能再继续。</div>
-          <div className="row">
-            <input value={withdrawing} onChange={(e) => setWithdrawing(e.target.value)} placeholder="为什么撤掉（可不填）" aria-label="撤掉原因" autoFocus />
-            <button className="btn danger" onClick={async () => { await onWithdraw(withdrawing); setWithdrawing(null); }} title="确认撤掉" aria-label="确认撤掉"><StateIcon name="trash" /> 确认撤掉</button>
-            <button className="btn" onClick={() => setWithdrawing(null)} title="不撤了" aria-label="不撤了"><StateIcon name="x" /> 不撤了</button>
-          </div>
-        </div>
-      ) : (
-        <div className="next-bar">
-          {/* 撤不撤由架构师建议（整理需求），人确认：建议撤掉或要你定的才放醒目的按钮 */}
-          {suggest && <div className={suggest.verdict === "撤掉" ? "note warn" : "note"}>
-            <StateIcon name="arch" label="架构师" /> {suggest.verdict === "撤掉" ? "架构师建议撤掉这个需求" : "架构师认为这个需求要你定"}：{suggest.reason}
-          </div>}
+          {/* 撤不撤由架构师建议（整理需求），人在卡片里拍板 */}
+          {suggest && <DecisionCard key={`tidy/${suggest.id}/${suggest.verdict}/${suggest.reason}`} who="架构师"
+            question={suggest.verdict === "撤掉" ? `这个需求建错了或不再需要，建议撤掉：${suggest.reason}` : `这个需求要你定：${suggest.reason}`}
+            recommended={suggest.verdict === "撤掉" ? "撤掉" : undefined}
+            choices={[
+              { key: "撤掉", label: "撤掉这个需求", description: "主分支上只留占位、编号不再分配；依赖它的需求去掉这项依赖；工作区删掉，分支留着", run: () => void onWithdraw(`整理需求：${suggest.reason}`) },
+              { key: "保留", label: "保留", description: "这次整理里不再问，之后照常点继续", run: onKeep },
+            ]} />}
           {!suggest && detail.tidying && <div className="hint"><StateIcon name="spinner" label="判断中" spin /> 架构师正在整理需求，判断这个需求该不该留</div>}
           <div>{say}</div>
-          {(button || suggest) && (
-            <div className="studio-actions">
-              {/* 推荐的排在最前：建议撤掉时撤掉在前，要你定时继续在前 */}
-              {suggest?.verdict === "撤掉" && withdrawButton}
-              {button}
-              {suggest?.verdict === "要你定" && withdrawButton}
-            </div>
-          )}
+          {/* 先在卡片里定撤不撤，再走主流程 */}
+          {button && !suggest && <div className="studio-actions">{button}</div>}
         </div>
-      ))}
+      )}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
       <Composer draft={draft} onSubmit={send}
         placeholder={blocked ? "写下你的决定和意见" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : status === "已撤掉" ? "这个需求已经撤掉" : "拆任务之后不能再改设计和用例"}>

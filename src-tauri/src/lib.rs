@@ -100,6 +100,7 @@ pub fn run() {
             studio::studio_tidy,
             studio::studio_tidy_view,
             studio::studio_tidy_apply,
+            studio::studio_tidy_keep,
             studio::studio_revise,
             studio::studio_respond_approval,
             studio::usage_overview,

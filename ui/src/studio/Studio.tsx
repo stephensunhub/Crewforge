@@ -663,6 +663,7 @@ export default function Studio() {
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
                   onWithdraw={(reason) => act(() => api.withdraw(project.id, detail.view.summary.id, reason))}
+                  onKeep={() => act(() => api.tidyKeep(project.id, detail.view.summary.id))}
                   onReassess={() => act(() => api.archReassess(project.id, detail.view.summary.id))}
                 />
               ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>}

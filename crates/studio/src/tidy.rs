@@ -19,6 +19,8 @@ pub const ASK: &str = "要你定";
 const VERDICTS: [&str; 3] = [WITHDRAW, KEEP, ASK];
 
 const DONE: &str = "tidy_suggested";
+/// 人看了建议决定保留（建议撤掉或要你定的）：这次整理里不再问
+const KEPT: &str = "tidy_kept";
 const FAILED: &str = "tidy_failed";
 
 /// 一个需求的建议。
@@ -90,11 +92,24 @@ pub fn latest(app: &AppData, project: &Project) -> Result<Review> {
     }
     let open: Vec<Summary> = flow::list(app.root(), project)?.into_iter().filter(|s| !flow::finished(&s.status)).collect();
     let items: Vec<Item> = serde_json::from_value(event.data["items"].clone()).unwrap_or_default();
+    let all = app.events()?.events;
+    let kept: Vec<String> = all
+        .iter()
+        .filter(|e| e.kind == KEPT && e.at >= event.at && e.project_id.as_deref() == Some(project.id.as_str()))
+        .filter_map(|e| e.data["requirement"].as_str().map(str::to_string))
+        .collect();
     let items = items
         .into_iter()
+        // 人决定保留的，改成保留、理由写明是人定的
+        .map(|i| if kept.contains(&i.id) { Item { verdict: KEEP.into(), reason: format!("你决定保留（架构师原来的意见：{}）", i.reason), ..i } } else { i })
         .filter_map(|i| open.iter().find(|s| s.id == i.id).map(|s| Item { status: s.status.clone(), name: s.name.clone(), ..i }))
         .collect();
     Ok(Review { items, text: event.data["text"].as_str().unwrap_or_default().into(), error: String::new(), at: event.at })
+}
+
+/// 人看了建议决定保留这个需求：这次整理里不再问（下次整理架构师重新判断）。
+pub fn keep(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
+    app.append_event(KEPT, Some(&project.id), json!({"requirement": id}))
 }
 
 /// 撤掉人勾选的需求，原因写架构师给的理由。返回撤掉了的编号；中途出错时前面撤掉的照样算，错误里写明停在哪个。

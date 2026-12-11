@@ -587,6 +587,16 @@ pub async fn studio_tidy_view(studio: State<'_, Studio>, project_id: String) -> 
     Ok(TidyView { review, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default() })
 }
 
+/// 人看了建议决定保留这个需求，这次整理里不再问。
+#[tauri::command]
+pub async fn studio_tidy_keep(handle: AppHandle, project_id: String, requirement: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    tidy::keep(&mut app, &target, &requirement).map_err(text)?;
+    let _ = handle.emit("studio://changed", ());
+    Ok(())
+}
+
 /// 撤掉整理建议里人勾选的需求。正在执行的不能撤。
 #[tauri::command]
 pub async fn studio_tidy_apply(handle: AppHandle, studio: State<'_, Studio>, project_id: String, ids: Vec<String>) -> Result<Vec<String>> {

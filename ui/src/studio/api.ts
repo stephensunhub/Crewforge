@@ -26,6 +26,8 @@ export const api = {
   tidyView: (projectId: string) => invoke<TidyView>("studio_tidy_view", { projectId }),
   /** 撤掉整理建议里勾选的需求，返回撤掉了的 */
   tidyApply: (projectId: string, ids: string[]) => invoke<string[]>("studio_tidy_apply", { projectId, ids }),
+  /** 看了建议决定保留：这次整理里不再问 */
+  tidyKeep: (projectId: string, requirement: string) => invoke<void>("studio_tidy_keep", { projectId, requirement }),
   /** 撤掉需求，返回因此去掉了依赖的需求 */
   withdraw: (projectId: string, requirement: string, reason: string) => invoke<string[]>("studio_withdraw", { projectId, requirement, reason }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
