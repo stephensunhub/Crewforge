@@ -1194,3 +1194,51 @@ async fn removing_a_project_cleans_up_crewforges_worktrees_but_keeps_the_reposit
     assert!(f.project.path.join("docs/需求").is_dir(), "仓库不动");
     assert!(f.app.projects().unwrap().is_empty(), "登记删掉");
 }
+
+/// 需求结束后统一收尾（docs/决策记录/需求结束后统一收尾.md）：前置被拆分时，等它的需求改为等拆出来的需求，不会永远等下去；
+/// 已拆分、已撤掉的需求不能再当前置。
+#[tokio::test]
+async fn when_a_prerequisite_is_divided_the_waiting_requirement_waits_for_its_parts() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    flow::confirm_prereq(&mut f.app, &f.project, "001", None).await.unwrap();
+    assert_eq!(f.view().waiting_on, ["002", "003"]);
+
+    // 前置 002 被拆成两个
+    f.fake(SUGGEST, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "002", &Deny, &seen).await.unwrap();
+    assert_eq!(flow::view(&f.app, &f.project, "002").unwrap().summary.status, "待确认拆分");
+    let made = flow::confirm_split(&mut f.app, &f.project, "002", None).await.unwrap();
+    assert_eq!(made.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["004", "005"]);
+    let view = f.view();
+    assert_eq!(view.summary.status, "等前置");
+    assert_eq!(view.waiting_on, ["004", "005", "003"], "002 换成拆出来的需求");
+    assert!(view.requirement.content.contains("依赖需求：004、005、003"), "{}", view.requirement.content);
+
+    // 已拆分的 002 不能再当别的需求的前置
+    flow::create_requirement(&f.project, "开票", "M", "可以开票").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "006", &Deny, &seen).await.unwrap();
+    assert_eq!(flow::view(&f.app, &f.project, "006").unwrap().summary.status, "待确认前置");
+    let existing = vec![flow::Proposal { name: String::new(), goal: String::new(), existing: "002".into() }];
+    let err = flow::confirm_prereq(&mut f.app, &f.project, "006", Some(existing)).await.unwrap_err().to_string();
+    assert!(err.contains("已拆分") && err.contains("不能当前置"), "{err}");
+    assert_eq!(flow::view(&f.app, &f.project, "006").unwrap().summary.status, "待确认前置", "没动");
+}
+
+/// 骨架需求撤掉后可以重新建：撤掉的占位留着“架构”级别，不能再挡住。
+#[tokio::test]
+async fn a_withdrawn_scaffold_requirement_can_be_created_again() {
+    let mut f = fixture();
+    std::fs::create_dir_all(f.project.path.join("docs/技术设计")).unwrap();
+    std::fs::write(f.project.path.join("docs/技术设计/总体设计.md"), "# 总体设计\n").unwrap();
+    commit_all(&f.project.path, "总体设计");
+    flow::create_scaffold(&f.project).await.unwrap();
+    assert!(flow::create_scaffold(&f.project).await.is_err(), "只建一个");
+    flow::withdraw(&mut f.app, &f.project, "001", "建错了").await.unwrap();
+    let again = flow::create_scaffold(&f.project).await.unwrap();
+    assert_eq!((again.id.as_str(), again.level.as_str()), ("002", "架构"));
+}

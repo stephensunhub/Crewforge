@@ -297,7 +297,7 @@ pub async fn create_scaffold(project: &Project) -> Result<Summary> {
     if !project.path.join(crewforge_store::maps::OVERALL).is_file() {
         bail!("还没有总体设计。先在“总体设计”标签的架构会话里和架构师定下来，再建骨架需求");
     }
-    if let Some(existing) = Repo::open(&project.path)?.requirements()?.into_iter().find(|r| r.level == ARCH_LEVEL) {
+    if let Some(existing) = Repo::open(&project.path)?.requirements()?.into_iter().find(|r| r.level == ARCH_LEVEL && r.status != WITHDRAWN && r.status != DIVIDED) {
         bail!("已经有骨架需求 {} {}", existing.id, existing.name);
     }
     create_requirement(project, SCAFFOLD_NAME, ARCH_LEVEL, SCAFFOLD_GOAL).await
@@ -677,6 +677,7 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
     // 先确认后面记状态时能提交，再建新需求：建了一半才出错，再点一次会建出重复的需求
     ensure_clean(&project.path).await?;
     ensure_clean(&worktree).await?;
+    let dependents = dependents(app, project, id).await?;
     for p in &proposals {
         ensure_case_refs_exist(project, &p.name, &p.goal)?;
     }
@@ -687,8 +688,9 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
     // 需求分支不合并，主分支和分支上各记一次状态
     set_status(&project.path, id, DIVIDED).await?;
     set_status(&worktree, id, DIVIDED).await?;
-    let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
+    let ids: Vec<String> = made.iter().map(|s| s.id.clone()).collect();
     app.append_event("requirement_divided", Some(&project.id), json!({"requirement": id, "into": ids, "edited": edited.is_some()}))?;
+    requirement_ended(app, project, id, Ending::Divided(&ids), dependents).await?;
     Ok(made)
 }
 
@@ -707,21 +709,8 @@ pub async fn withdraw(app: &mut AppData, project: &Project, id: &str, reason: &s
         bail!("需求 {id} 已经是“{}”，不用撤掉", current.status);
     }
     // 先找齐要改的地方、确认都能提交，再动手：改了一半出错会留下对不上的状态
-    let mut dependents = Vec::new();
-    for other in main.requirements()? {
-        if other.id == id {
-            continue;
-        }
-        let dir = current_dir(app.root(), project, &other.id);
-        let r = Repo::open(&dir)?.requirement(&other.id).unwrap_or(other);
-        if r.depends.iter().any(|d| d == id) {
-            dependents.push((dir, r));
-        }
-    }
+    let dependents = dependents(app, project, id).await?;
     ensure_clean(&project.path).await?;
-    for (dir, _) in &dependents {
-        ensure_clean(dir).await?;
-    }
 
     let before = git(&project.path, &["rev-parse", "--short", "HEAD"]).await?;
     let relative = original.path.strip_prefix(&project.path).unwrap_or(&original.path).to_string_lossy().into_owned();
@@ -731,14 +720,7 @@ pub async fn withdraw(app: &mut AppData, project: &Project, id: &str, reason: &s
     main.withdraw_requirement(id, reason, &format!("见提交 {before}（`git show {before}:{relative}`）。编号保留，不再分配。"))?;
     commit_file(&project.path, &original.path, &format!("撤掉需求 {id}：{}", if reason.is_empty() { original.name.as_str() } else { reason })).await?;
 
-    let mut updated = Vec::new();
-    for (dir, r) in dependents {
-        let rest: Vec<String> = r.depends.iter().filter(|d| *d != id).cloned().collect();
-        let repo = Repo::open(&dir)?;
-        repo.set_requirement_depends(&r.id, &rest)?;
-        commit_file(&dir, &repo.requirement(&r.id)?.path, &format!("需求 {}：不再依赖已撤掉的需求 {id}", r.id)).await?;
-        updated.push(r.id);
-    }
+    let updated = requirement_ended(app, project, id, Ending::Withdrawn, dependents).await?;
 
     let worktree = WorkspaceManager::new(app.root()).worktree_path(&project.path, id);
     if worktree.exists() {
@@ -746,6 +728,64 @@ pub async fn withdraw(app: &mut AppData, project: &Project, id: &str, reason: &s
         git(&project.path, &["worktree", "remove", "--force", &path]).await?;
     }
     app.append_event("requirement_withdrawn", Some(&project.id), json!({"requirement": id, "reason": reason, "was": current.status, "commit": before, "dependents": updated}))?;
+    Ok(updated)
+}
+
+/// 需求是怎么结束的。
+pub(crate) enum Ending<'a> {
+    /// 合进主分支，做完了
+    Done,
+    /// 拆成了这些需求
+    Divided(&'a [String]),
+    Withdrawn,
+}
+
+/// 依赖这个需求、自己还没结束的需求，和它们现在所在的目录（有工作区是工作区，没有是主目录）。
+/// 都确认过能提交：调用方在动手前先找齐，免得改了一半出错。
+pub(crate) async fn dependents(app: &AppData, project: &Project, id: &str) -> Result<Vec<(PathBuf, Requirement)>> {
+    let mut found = Vec::new();
+    for other in Repo::open(&project.path)?.requirements()? {
+        if other.id == id {
+            continue;
+        }
+        let dir = current_dir(app.root(), project, &other.id);
+        let r = Repo::open(&dir)?.requirement(&other.id).unwrap_or(other);
+        if !finished(&r.status) && r.depends.iter().any(|d| d == id) {
+            found.push((dir, r));
+        }
+    }
+    for (dir, _) in &found {
+        ensure_clean(dir).await?;
+    }
+    Ok(found)
+}
+
+/// 需求结束（完成、拆分、撤掉）后的统一收尾（docs/决策记录/需求结束后统一收尾.md），返回改了依赖的需求：
+/// - 依赖它的需求：拆分的改成依赖拆出的需求，撤掉的去掉这一项；完成的不用改（`unmet` 认完成）。
+/// - 由它接着修的 bug：按主分支上的结果改为待验证或退回未修复（`bugs::settle`）。
+/// 状态要先在主分支上记好再调用；`dependents` 是动手前用 `dependents` 找齐的。
+pub(crate) async fn requirement_ended(app: &AppData, project: &Project, id: &str, ending: Ending<'_>, dependents: Vec<(PathBuf, Requirement)>) -> Result<Vec<String>> {
+    let mut updated = Vec::new();
+    let replace: Option<(&[String], String)> = match ending {
+        Ending::Done => None,
+        Ending::Divided(into) => Some((into, format!("需求 {id} 拆成了 {}，改为依赖它们", into.join("、")))),
+        Ending::Withdrawn => Some((&[], format!("不再依赖已撤掉的需求 {id}"))),
+    };
+    if let Some((into, why)) = replace {
+        for (dir, r) in dependents {
+            let mut depends = Vec::new();
+            for d in r.depends.iter().flat_map(|d| if d == id { into.to_vec() } else { vec![d.clone()] }) {
+                if !depends.contains(&d) && d != r.id {
+                    depends.push(d);
+                }
+            }
+            let repo = Repo::open(&dir)?;
+            repo.set_requirement_depends(&r.id, &depends)?;
+            commit_file(&dir, &repo.requirement(&r.id)?.path, &format!("需求 {}：{why}", r.id)).await?;
+            updated.push(r.id);
+        }
+    }
+    crate::bugs::settle(app, project).await?;
     Ok(updated)
 }
 
@@ -792,6 +832,9 @@ pub async fn confirm_prereq(app: &mut AppData, project: &Project, id: &str, edit
     let all = list(app.root(), project)?;
     if let Some(bad) = proposals.iter().find(|p| !p.existing.is_empty() && (p.existing == id || !all.iter().any(|s| s.id == p.existing))) {
         bail!("前置里的需求 {} 不存在，或者就是这个需求", bad.existing);
+    }
+    if let Some(bad) = proposals.iter().filter_map(|p| all.iter().find(|s| !p.existing.is_empty() && s.id == p.existing)).find(|s| s.status == DIVIDED || s.status == WITHDRAWN) {
+        bail!("需求 {} 已经是“{}”，不会再完成，不能当前置；拆分的请指向拆出的需求", bad.id, bad.status);
     }
     // 先确认后面能提交，再建新需求：建了一半才出错，再点一次会建出重复的需求
     ensure_clean(&project.path).await?;

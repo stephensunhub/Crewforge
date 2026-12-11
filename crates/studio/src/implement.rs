@@ -107,11 +107,27 @@ async fn finalize<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A,
         }
         Synced::Conflict(files) => return resolve_conflicts(app, work, &before, &files, approver, observer).await,
     }
-    update_maps(app, work, approver, observer).await?;
+    // 上次地图更新好了、只是合并没成功（分支之后没变）：不再让架构师重做一遍
+    let head = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
+    let mapped = app.events()?.events.iter().rev().find(|e| e.kind == "maps_updated" && e.project_id.as_deref() == Some(work.project.id.as_str()) && e.data["requirement"] == work.id).is_some_and(|e| e.data["commit"] == head.as_str());
+    if !mapped {
+        update_maps(app, work, approver, observer).await?;
+        app.append_event("maps_updated", Some(&work.project.id), json!({"requirement": work.id, "commit": git(&work.worktree, &["rev-parse", "HEAD"]).await?}))?;
+    }
+    // “完成”记在分支上一起合进去；合不进去就撤掉这一笔，仍停在待审，处理后点继续再合（否则界面上是“完成”却没合进主分支）
+    let before_done = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
     flow::set_status(&work.worktree, work.id, DONE).await?;
-    flow::merge(work.project, &work.branch, &format!("合并需求 {}：完成", work.id)).await?;
-    // 由这个需求接着修的 bug（从对话转来的）改为待验证
-    crate::bugs::requirement_finished(app, work.project, work.id).await?;
+    if let Err(e) = flow::merge(work.project, &work.branch, &format!("合并需求 {}：完成", work.id)).await {
+        let merged = git(&work.project.path, &["merge-base", "--is-ancestor", &work.branch, "HEAD"]).await.is_ok();
+        if !merged {
+            git(&work.worktree, &["reset", "-q", "--hard", &before_done]).await?;
+            observer.changed();
+            return Err(e.context("地图已更新，但合进主分支没成功，还停在待审；处理好后点继续再合并"));
+        }
+        return Err(e);
+    }
+    // 依赖它的需求、由它接着修的 bug 跟着收尾
+    flow::requirement_ended(app, work.project, work.id, flow::Ending::Done, Vec::new()).await?;
     observer.changed();
     Ok(())
 }
@@ -298,7 +314,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
         TEST => return test_step(app, &work, approver, observer).await,
         DONE => {
             flow::merge(project, &work.branch, &format!("合并需求 {id}")).await?;
-            return crate::bugs::requirement_finished(app, project, id).await;
+            return flow::requirement_ended(app, project, id, flow::Ending::Done, Vec::new()).await.map(|_| ());
         }
         MERGE_REVIEW => return Ok(()),
         other => bail!("现在的状态是“{other}”，任务清单通过后才能实施"),

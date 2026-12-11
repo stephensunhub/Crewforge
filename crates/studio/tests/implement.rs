@@ -881,3 +881,59 @@ async fn a_test_step_blocked_by_another_requirements_document_does_not_go_to_the
     assert_eq!(f.view().error, "", "这一步走成了，之前停下的原因不再显示（测试一步不启动角色，光看“又开始执行”清不掉）");
     assert!(f.view().blocked_by.is_empty());
 }
+
+/// 需求结束后统一收尾：由需求接着修的 bug，需求撤掉了退回未修复；拆出的需求有完成、有撤掉的，改为待验证。
+#[tokio::test]
+async fn bugs_go_back_to_open_when_the_requirement_fixing_them_is_withdrawn() {
+    let mut f = fixture("M", true).await;
+    // B001 由需求 002 修；B002 由需求 090 修，090 拆成 001 和 003
+    commit_main(&f, &[
+        ("docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：修复中\n\n## 现象\n\n没反应\n"),
+        ("docs/bug/B002-金额不对.md", "# B002 金额不对\n用例：C-退款-001\n状态：修复中\n\n## 现象\n\n少一分\n"),
+        ("docs/需求/002-退款按钮.md", "# 002 退款按钮\n级别：M\n状态：设计\n\n## 目标\n\n按钮。\n"),
+        ("docs/需求/003-退款通知.md", "# 003 退款通知\n级别：M\n状态：设计\n\n## 目标\n\n通知。\n"),
+        ("docs/需求/090-退款.md", "# 090 退款\n级别：M\n状态：已拆分\n\n## 目标\n\n退款。\n"),
+    ]);
+    let event = |f: &mut Fixture, kind: &str, data: serde_json::Value| f.app.append_event(kind, Some(&f.project.id.clone()), data).unwrap();
+    event(&mut f, "bug_fixing", serde_json::json!({"bug": "B001", "chat": "v1"}));
+    event(&mut f, "vibe_closed", serde_json::json!({"chat": "v1", "requirement": "002"}));
+    event(&mut f, "bug_fixing", serde_json::json!({"bug": "B002", "chat": "v2"}));
+    event(&mut f, "vibe_closed", serde_json::json!({"chat": "v2", "requirement": "090"}));
+    event(&mut f, "requirement_divided", serde_json::json!({"requirement": "090", "into": ["001", "003"]}));
+    let status = |f: &Fixture, name: &str| std::fs::read_to_string(f.project.path.join("docs/bug").join(name)).unwrap();
+
+    flow::withdraw(&mut f.app, &f.project, "002", "不要了").await.unwrap();
+    assert!(status(&f, "B001-退款没反应.md").contains("状态：未修复") && status(&f, "B001-退款没反应.md").contains("需求 002 撤掉了"), "{}", status(&f, "B001-退款没反应.md"));
+    flow::withdraw(&mut f.app, &f.project, "003", "不要了").await.unwrap();
+    assert!(status(&f, "B002-金额不对.md").contains("状态：修复中"), "001 还没做完");
+
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.finish().await.unwrap();
+    assert!(status(&f, "B002-金额不对.md").contains("状态：待验证") && status(&f, "B002-金额不对.md").contains("需求 090 拆出的需求都已结束"), "{}", status(&f, "B002-金额不对.md"));
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+}
+
+/// 合进主分支没成功（主目录有没提交的改动）：不记“完成”，仍停在待审，显示原因；处理后点继续再合，地图不再让架构师重做。
+#[tokio::test]
+async fn a_failed_final_merge_stays_in_review_and_can_be_retried() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    let readme = f.project.path.join("AGENTS.md");
+    let before = std::fs::read_to_string(&readme).unwrap();
+    std::fs::write(&readme, format!("{before}\n人正在改\n")).unwrap();
+    let err = format!("{:#}", implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err());
+    assert!(err.contains("还停在待审") && err.contains("未提交的改动"), "{err}");
+    let view = f.view();
+    assert_eq!(view.summary.status, "待审", "没合进去就不是完成");
+    assert!(view.error.contains("还停在待审"), "界面看得到原因：{}", view.error);
+    let architect = f.runs("architect");
+
+    std::fs::write(&readme, before).unwrap();
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "完成");
+    assert_eq!(Repo::open(&f.project.path).unwrap().requirement("001").unwrap().status, "完成", "主分支上也是完成");
+    assert_eq!(f.runs("architect"), architect, "地图上次更新好了，不再重做");
+}

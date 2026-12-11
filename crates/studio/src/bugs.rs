@@ -8,6 +8,7 @@ use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::Repo;
 use serde::Serialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::Path;
 
 pub const OPEN: &str = "未修复";
@@ -186,7 +187,7 @@ pub(crate) fn fixing_bugs(app: &AppData, project: &Project, chat: &str) -> Resul
         .collect())
 }
 
-/// 修它的对话转成了需求：状态仍是修复中，记下由哪个需求接着修；需求合并后改为待验证（`requirement_finished`）。
+/// 修它的对话转成了需求：状态仍是修复中，记下由哪个需求接着修；需求结束后由 `settle` 改状态。
 pub(crate) async fn chat_converted(app: &AppData, project: &Project, chat: &str, requirement: &str) -> Result<()> {
     let repo = Repo::open(&project.path)?;
     for (id, _, _) in fixing_bugs(app, project, chat)? {
@@ -197,41 +198,75 @@ pub(crate) async fn chat_converted(app: &AppData, project: &Project, chat: &str,
     Ok(())
 }
 
-/// 需求合并进主分支：由它接着修的 bug（从对话转来的）改为待验证。
-/// 转来的需求又被拆分时，它自己不会合并：等拆出来的需求全部完成，算它做完了（拆了多层的往上逐层算）。
-pub(crate) async fn requirement_finished(app: &AppData, project: &Project, requirement: &str) -> Result<()> {
+/// 一个需求最后怎么样了（以主分支为准）：拆分的按拆出的需求算，有一个还没结束就算没结束，有一个完成就算完成，都撤掉了算撤掉。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Outcome {
+    Pending,
+    Done,
+    Withdrawn,
+}
+
+fn outcome(id: &str, statuses: &HashMap<String, String>, divided: &HashMap<String, Vec<String>>, depth: usize) -> Outcome {
+    let status = statuses.get(id).map(String::as_str).unwrap_or("");
+    if status == crate::flow::DONE {
+        return Outcome::Done;
+    }
+    if status == crate::flow::WITHDRAWN {
+        return Outcome::Withdrawn;
+    }
+    // 拆分以主分支上的状态或拆分记录为准（拆分时两处都记）
+    let Some(parts) = divided.get(id).filter(|_| depth < 16) else { return Outcome::Pending };
+    let parts: Vec<Outcome> = parts.iter().map(|c| outcome(c, statuses, divided, depth + 1)).collect();
+    if parts.is_empty() || parts.contains(&Outcome::Pending) {
+        Outcome::Pending
+    } else if parts.contains(&Outcome::Done) {
+        Outcome::Done
+    } else {
+        Outcome::Withdrawn
+    }
+}
+
+/// 拆出的需求（拆了多层的算到底）是不是全部完成、没有撤掉的。
+fn all_done(id: &str, statuses: &HashMap<String, String>, divided: &HashMap<String, Vec<String>>, depth: usize) -> bool {
+    match divided.get(id).filter(|_| depth < 16) {
+        Some(parts) => parts.iter().all(|c| all_done(c, statuses, divided, depth + 1)),
+        None => statuses.get(id).map(String::as_str) == Some(crate::flow::DONE),
+    }
+}
+
+/// 需求结束（完成、拆分、撤掉）后，由需求接着修的 bug（从对话转来的）跟着走：
+/// 需求完成（拆分的：拆出的需求都结束了、至少有一个完成）改为待验证，由集成测试确认；需求撤掉了（拆出的全撤掉了）退回未修复。
+/// 每次都按主分支上的状态把所有转来的 bug 过一遍，只改还在修复中的，重复调用没有副作用。
+pub(crate) async fn settle(app: &AppData, project: &Project) -> Result<()> {
     let events = app.events()?.events;
     let mine = |kind: &'static str| events.iter().filter(move |e| e.kind == kind && e.project_id.as_deref() == Some(project.id.as_str()));
     let repo = Repo::open(&project.path)?;
-    let done: Vec<String> = repo.requirements()?.into_iter().filter(|r| r.status == crate::flow::DONE).map(|r| r.id).collect();
-    let mut finished = vec![requirement.to_string()];
-    loop {
-        let parents: Vec<String> = mine("requirement_divided")
-            .filter_map(|e| {
-                let parent = e.data["requirement"].as_str()?.to_string();
-                let into: Vec<&str> = e.data["into"].as_array()?.iter().filter_map(|v| v.as_str()).collect();
-                let covers = into.iter().any(|c| finished.iter().any(|f| f == c));
-                (covers && into.iter().all(|c| done.iter().any(|d| d == c) || finished.iter().any(|f| f == c)) && !finished.contains(&parent)).then_some(parent)
-            })
-            .collect();
-        if parents.is_empty() {
-            break;
+    let statuses: HashMap<String, String> = repo.requirements()?.into_iter().map(|r| (r.id, r.status)).collect();
+    let mut divided: HashMap<String, Vec<String>> = Default::default();
+    for e in mine("requirement_divided") {
+        if let (Some(parent), Some(into)) = (e.data["requirement"].as_str(), e.data["into"].as_array()) {
+            divided.entry(parent.to_string()).or_default().extend(into.iter().filter_map(|v| v.as_str().map(str::to_string)));
         }
-        finished.extend(parents);
     }
-    for req in &finished {
-        let chats: Vec<String> = mine("vibe_closed").filter(|e| e.data["requirement"] == req.as_str()).filter_map(|e| e.data["chat"].as_str().map(str::to_string)).collect();
-        for chat in chats {
-            for id in fixing_in(app, project, &chat)? {
-                let Ok(bug) = repo.bug(&id) else { continue };
-                if bug.status != FIXING {
-                    continue;
-                }
-                let why = if req == requirement { format!("需求 {req} 已合并") } else { format!("需求 {req} 拆出的需求都已完成") };
-                repo.set_bug_status(&id, VERIFY)?;
-                append_record(&bug.path, &format!("{} {why}，等集成测试验证", now().await))?;
-                commit_file(&project.path, &bug.path, &format!("{id} {VERIFY}")).await?;
+    for e in mine("vibe_closed") {
+        let (Some(req), Some(chat)) = (e.data["requirement"].as_str(), e.data["chat"].as_str()) else { continue };
+        let was_divided = divided.contains_key(req) && statuses.get(req).map(String::as_str) != Some(crate::flow::DONE);
+        let (status, line) = match outcome(req, &statuses, &divided, 0) {
+            Outcome::Pending => continue,
+            Outcome::Done if was_divided && all_done(req, &statuses, &divided, 0) => (VERIFY, format!("需求 {req} 拆出的需求都已完成，等集成测试验证")),
+            Outcome::Done if was_divided => (VERIFY, format!("需求 {req} 拆出的需求都已结束（有的撤掉了），等集成测试验证")),
+            Outcome::Done => (VERIFY, format!("需求 {req} 已合并，等集成测试验证")),
+            Outcome::Withdrawn if was_divided => (OPEN, format!("需求 {req} 拆出的需求都撤掉了，退回未修复")),
+            Outcome::Withdrawn => (OPEN, format!("需求 {req} 撤掉了，退回未修复")),
+        };
+        for id in fixing_in(app, project, chat)? {
+            let Ok(bug) = repo.bug(&id) else { continue };
+            if bug.status != FIXING {
+                continue;
             }
+            repo.set_bug_status(&id, status)?;
+            append_record(&bug.path, &format!("{} {line}", now().await))?;
+            commit_file(&project.path, &bug.path, &format!("{id} {status}")).await?;
         }
     }
     Ok(())
