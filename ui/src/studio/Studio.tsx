@@ -45,7 +45,6 @@ const TIDY = "tidy:";
 type Tab = "总体设计" | "需求" | "用例" | "文档" | "目录" | "规范" | "会话";
 type Mode = "spec" | "vibe";
 type Dialog =
-  | { kind: "company" }
   | { kind: "project"; company: Company }
 
   | { kind: "standards"; company: Company };
@@ -460,8 +459,6 @@ export default function Studio() {
               {company && (
                 <div className="nav-company">
                   <span className="scope-name" title={company.name}>{company.name}</span>
-                  <button className="link" onClick={() => setDialog({ kind: "standards", company })} title="公司规范" aria-label="公司规范"><StateIcon name="shield" /></button>
-                  <button className="link" onClick={() => setDialog({ kind: "project", company })} title="新项目" aria-label="新项目"><StateIcon name="plus" /></button>
                 </div>
               )}
             </div>
@@ -594,8 +591,8 @@ export default function Studio() {
                 <img src="/logo.png" alt="" />
                 <h2>{!company ? "先创建一家公司" : ownProjects.length === 0 ? `${company.name} 还没有项目` : "选一个项目"}</h2>
                 <div className="hint">项目内容放在它自己仓库的 Markdown 里。</div>
-                {!company ? <button className="btn primary" onClick={() => setDialog({ kind: "company" })} title="新公司" aria-label="新公司"><StateIcon name="plus" /></button>
-                  : ownProjects.length === 0 && <button className="btn primary" onClick={() => setDialog({ kind: "project", company })} title="新项目" aria-label="新项目"><StateIcon name="plus" /></button>}
+                {/* 公司和项目的管理只在“公司和项目”弹窗里 */}
+                {(!company || ownProjects.length === 0) && <button className="btn primary" onClick={() => setCompanyMenu(true)} title="打开“公司和项目”" aria-label="打开公司和项目"><StateIcon name="plus" /> {!company ? "新公司" : "新项目"}</button>}
               </div>
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
@@ -727,11 +724,10 @@ export default function Studio() {
       )}
       {dialog && (
         <Dialogs
-          key={dialog.kind === "standards" || dialog.kind === "project" ? `${dialog.kind}/${dialog.company.id}` : dialog.kind}
+          key={`${dialog.kind}/${dialog.company.id}`}
           dialog={dialog}
           onClose={() => setDialog(null)}
           onProject={(id) => { setDialog(null); openProject(id); }}
-          onCompany={(id) => { setDialog(null); setCompanyId(id); remember("studio.company", id); openProject(""); void reload(); }}
           onDone={() => { setDialog(null); void reload(); }}
         />
       )}
@@ -805,11 +801,10 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
   );
 }
 
-function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
+function Dialogs({ dialog, onClose, onProject, onDone }: {
   dialog: Dialog;
   onClose: () => void;
   onProject: (id: string) => void;
-  onCompany: (id: string) => void;
   onDone: () => void;
 }) {
   const [name, setName] = useState("");
@@ -827,8 +822,7 @@ function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
   const submit = async () => {
     setBusy(true); setError("");
     try {
-      if (dialog.kind === "company") { onCompany((await api.createCompany(name, text)).id); }
-      else if (dialog.kind === "standards") { await api.setStandards(dialog.company.id, text); onDone(); }
+      if (dialog.kind === "standards") { await api.setStandards(dialog.company.id, text); onDone(); }
       else if (dialog.kind === "project") {
         const path = `${parent.replace(/\/$/, "")}/${folder.trim()}`;
         onProject((await api.createProject(dialog.company.id, name, text, scope, path)).id);
@@ -839,14 +833,13 @@ function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
     }
   };
 
-  const title = { company: "新公司", project: "新项目", standards: "公司工程规范" }[dialog.kind];
+  const title = { project: "新项目", standards: "公司工程规范" }[dialog.kind];
   const ready = dialog.kind === "standards" || (name.trim() !== "" && (dialog.kind !== "project" || (parent !== "" && folder.trim() !== "")));
 
   return (
     <Modal title={title} onClose={onClose} width={520}>
       <div className="form">
         {dialog.kind !== "standards" && <Field label="名称"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>}
-        {dialog.kind === "company" && <Field label="简介"><input value={text} onChange={(e) => setText(e.target.value)} /></Field>}
         {dialog.kind === "standards" && <Field label="工程规范" hint="最多 100 行、5000 字。只影响之后新建的项目。"><textarea rows={14} style={{ maxHeight: 360 }} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
         {dialog.kind === "project" && <>
           <Field label="简介"><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="这个项目给谁用、解决什么问题" /></Field>
