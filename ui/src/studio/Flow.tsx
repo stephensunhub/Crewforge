@@ -24,19 +24,18 @@ const BRANCHES: { no: number; step: number; problem: string; advice: string; you
   { no: 4, step: 1, problem: "测试说要改架构", advice: "架构师评估：改架构 / 改设计", you: "在卡片里确认推荐的" },
   { no: 5, step: 3, problem: "核对有问题", advice: "架构师汇总：交给架构师 / 交给测试 / 不用改", you: "在卡片里确认推荐的，改完自动再核对" },
   { no: 6, step: 5, problem: "开发说要改架构", advice: "架构师评估：改架构 / 退回设计 / 换做法", you: "在卡片里确认推荐的" },
-  { no: 7, step: 5, problem: "开发说测试有误", advice: "架构师评估：改测试 / 改用例 / 改实现 / 退回设计", you: "在卡片里确认推荐的" },
-  { no: 8, step: 6, problem: "测试不过", advice: "开发自动改实现，最多 3 次", you: "通常不用管" },
-  { no: 9, step: 6, problem: "检查被别的需求文档挡住", advice: "系统：改掉引用；建错的需求去整理", you: "在卡片里确认，再点继续" },
-  { no: 10, step: 7, problem: "和主分支有冲突", advice: "开发按“主分支为准”解决，再测一遍", you: "解决后再看一次改动" },
-  { no: 11, step: -1, problem: "建错了、不需要的需求", advice: "架构师整理需求（拆分、补前置后，或检查被挡住时自动）", you: "在需求页卡片里确认撤掉或保留" },
-  { no: 12, step: -1, problem: "额度到线、登录失效、命令行出错", advice: "系统停下写明原因（登录失效会说怎么办）", you: "处理后点继续" },
+  { no: 7, step: 5, problem: "开发说测试有误（测试一步提出、认不出是哪条用例的，挂在最后一个任务上）", advice: "架构师评估：改测试 / 改用例 / 改实现 / 退回设计", you: "在卡片里确认推荐的" },
+  { no: 8, step: 5, problem: "任务因为其他原因阻塞（比如开发改了测试）", advice: "架构师评估：改实现 / 改测试 / 改用例 / 退回设计", you: "在卡片里确认推荐的" },
+  { no: 9, step: 6, problem: "测试不过", advice: "开发自动改实现，最多 3 次", you: "通常不用管" },
+  { no: 10, step: 6, problem: "检查被别的需求文档挡住", advice: "系统：改掉引用；建错的需求去整理", you: "在卡片里确认，再点继续" },
+  { no: 11, step: 7, problem: "和主分支有冲突", advice: "开发按“主分支为准”解决，再测一遍", you: "解决后再看一次改动" },
+  { no: 12, step: -1, problem: "建错了、不需要的需求", advice: "架构师整理需求（拆分、补前置后，或检查被挡住时自动）", you: "在需求页卡片里确认撤掉或保留" },
+  { no: 13, step: -1, problem: "额度到线、登录失效、命令行出错", advice: "系统停下写明原因（登录失效会说怎么办）", you: "处理后点继续" },
 ];
 
 /** 现在还没有 AI 推荐、要你自己判断的情况。 */
 const OPEN = [
   "设计时架构师自己说要改架构（3）：没有评估卡片，去不去架构会话你定。",
-  "实现时任务因为别的原因阻塞：只显示原因，要你在输入框写意见交给开发或测试。",
-  "测试一步开发说测试有误，但认不出是哪条用例：只显示原因，要你决定用对话修还是另提需求。",
   "合并冲突开发解决不了：撤销合并后停下，要你手工处理。",
   "架构师的汇总没做成（5）：没有“重做汇总”，可以直接在卡片里选。",
 ];
@@ -49,8 +48,8 @@ function branchOf(view: View): number {
     case "待确认前置": case "等前置": return 2;
     case "待确认架构": return view.arch_by === "测试" ? 4 : 3;
     case "核对有问题": return 5;
-    case "实施中": return blocked?.blocked.startsWith("需要改架构：") ? 6 : blocked?.blocked.startsWith("开发认为测试有误：") ? 7 : 0;
-    default: return view.blocked_by.length > 0 ? 9 : 0;
+    case "实施中": return !blocked ? 0 : blocked.blocked.startsWith("需要改架构：") ? 6 : blocked.blocked.startsWith("开发认为测试有误：") ? 7 : blocked.blocked.startsWith("不改架构就要改设计") ? 6 : 8;
+    default: return view.blocked_by.length > 0 ? 10 : 0;
   }
 }
 

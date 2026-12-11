@@ -445,6 +445,13 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const reassess = <button className="btn" onClick={onReassess} title="让架构师重新评估这个提案（只看不改）"><StateIcon name="search" /> 重做评估</button>;
   /** 带评估去架构会话：评估里的方案也一起预填 */
   const toArch = (reason: string) => onGoArch(assessment && !assessment.error && assessment.text ? `${reason}\n\n架构师的评估：\n${assessment.text}` : reason);
+  /** 测试有误、其他原因阻塞时的几种解法：交给测试改测试或用例、交给开发改实现、退回设计（评估作为意见带过去） */
+  const fixChoices: Choice[] = [
+        { key: "改测试", label: "交给测试：改测试", description: "评估作为意见交给测试", disabled: !assessment || !!assessment.error, run: () => onUnblock("测试", `按架构师的评估改测试：\n${assessment?.text ?? ""}`) },
+        { key: "改用例", label: "交给测试：改用例", description: "改用例就是改业务规则；评估作为意见交给测试，改用例和测试", disabled: !assessment || !!assessment.error, run: () => onUnblock("测试", `你已确认按架构师的评估改用例（业务规则）和对应的测试：\n${assessment?.text ?? ""}`) },
+        { key: "改实现", label: "交给开发：改实现", description: "测试和用例没错，评估作为意见交给开发", disabled: !assessment || !!assessment.error, run: () => onUnblock("开发", `测试和用例没错，按架构师的评估改实现：\n${assessment?.text ?? ""}`) },
+        { key: "改设计", label: "退回设计", description: "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走", run: onReopenDesign },
+  ];
   /** 核对有问题：架构师把三方意见汇总成一个推荐（交给谁、带什么意见），人在卡片里确认 */
   const route = view.check_route;
   const routeComment = route && !route.error && route.comment && route.comment !== "无" ? route.comment : "";
@@ -506,13 +513,10 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         <button className="btn" disabled={!view.arch_updated} onClick={onResumeTaskArch} title={view.arch_updated ? "把新的总体设计并进来，测试核对后再实现" : "架构会话里还没有合并新的改动"}><StateIcon name="play" /> 架构已更新，继续</button>
         {reassess}
       </>] : blocked.blocked.startsWith(DISPUTE) ? [decision(`开发做任务 ${blocked.id} 时认为测试有误：${blocked.blocked.slice(DISPUTE.length)}。怎么办？`, [
-        { key: "改测试", label: "交给测试：改测试", description: "评估作为意见交给测试", disabled: !assessment || !!assessment.error, run: () => onUnblock("测试", `按架构师的评估改测试：\n${assessment?.text ?? ""}`) },
-        { key: "改用例", label: "交给测试：改用例", description: "改用例就是改业务规则；评估作为意见交给测试，改用例和测试", disabled: !assessment || !!assessment.error, run: () => onUnblock("测试", `你已确认按架构师的评估改用例（业务规则）和对应的测试：\n${assessment?.text ?? ""}`) },
-        { key: "改实现", label: "交给开发：改实现", description: "测试和用例没错，评估作为意见交给开发", disabled: !assessment || !!assessment.error, run: () => onUnblock("开发", `测试和用例没错，按架构师的评估改实现：\n${assessment?.text ?? ""}`) },
-        { key: "改设计", label: "退回设计", description: "取消批准、任务清单作废（已有实现保留），架构师按评估改设计后重走", run: onReopenDesign },
+        ...fixChoices,
       ], recommended === "改用例" && newRules(assessment!.text) ? <div className="note warn"><b>改用例就是改业务规则，先看新规则再确认：</b><Md text={newRules(assessment!.text)} compact /></div> : null), reassess] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、批准、拆任务、核对；也可以在下面写意见交给开发或测试。`,
         act("退回设计", onReopenDesign)]
-      : [<><div>任务 {blocked.id} 阻塞了：</div><Md text={blocked.blocked} compact /></>, null]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
+      : [decision(<>任务 {blocked.id} 阻塞了：<Md text={blocked.blocked} compact />怎么解开？</>, fixChoices), reassess]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : status === "完成" ? ["全部任务已实现并合进主分支。", null]
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
 

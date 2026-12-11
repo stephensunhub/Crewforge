@@ -391,7 +391,8 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
             MergeResolved { files: list("files"), reviewed: list("reviewed") }
         })
     };
-    let disputed = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(crate::assess::TEST_DISPUTE_PREFIX)));
+    // 测试有误或其他原因阻塞的任务：都有架构师的评估（要改架构的另算；不改架构后要改设计的结论已经有了）
+    let disputed = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| !b.starts_with(ARCH_PREFIX) && !b.starts_with(crate::implement::REDESIGN_PREFIX)));
     let (arch_reason, arch_by, arch_updated, assessment) = if requirement.status == CONFIRM_ARCH {
         let (reason, by, updated) = arch_needed(app, project, id)?;
         (reason, by, updated, crate::assess::latest(app, project, id, None)?)

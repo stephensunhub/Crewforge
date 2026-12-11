@@ -771,8 +771,10 @@ async fn the_developer_can_dispute_a_failing_unit_test_in_the_test_step() {
     assert!(view.assessment.is_some(), "架构师评估过");
 }
 
+/// 测试一步开发说测试有误，但失败的用例不属于这个需求的任务（或认不出是哪条）：不再只显示原因让人自己想，
+/// 挂在最后一个任务上，照样让架构师评估，界面给卡片。
 #[tokio::test]
-async fn a_dispute_about_another_requirements_test_stops_for_a_human() {
+async fn a_dispute_about_another_requirements_test_is_assessed_on_the_last_task() {
     let mut f = fixture("M", true).await;
     // 主分支上别的需求的单元用例 C-订单-001，它的测试是坏的
     let order_test = "import unittest\n\n\nclass O(unittest.TestCase):\n    def test_C_订单_001(self):\n        self.fail('坏的')\n";
@@ -780,10 +782,33 @@ async fn a_dispute_about_another_requirements_test_stops_for_a_human() {
     f.fake(WRITE_TEST, IMPLEMENT, "完成");
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    let architect = f.runs("architect");
     f.fake(WRITE_TEST, IMPLEMENT, "测试有误：C-订单-001 的测试和用例对不上");
     let error = format!("{:#}", f.run().await.unwrap_err());
-    assert!(error.contains("不属于这个需求的任务") && error.contains("C-订单-001"), "{error}");
-    assert_eq!(f.view().summary.status, "测试");
+    assert!(error.contains("任务 001-1 阻塞") && error.contains("不属于这个需求的任务") && error.contains("C-订单-001"), "{error}");
+    let view = f.view();
+    assert_eq!(view.summary.status, "实施中", "回到实施中，阻塞卡片在那里");
+    let task = view.tasks.iter().find(|t| t.id == "001-1").unwrap();
+    assert!(task.blocked.starts_with(assess::TEST_DISPUTE_PREFIX) && task.blocked.contains("挂在最后一个任务上"), "{:?}", task.blocked);
+    assert_eq!(f.runs("architect"), architect + 1, "架构师评估了一次");
+    assert!(view.assessment.is_some(), "界面拿得到评估，给卡片");
+}
+
+/// 任务因为其他原因阻塞（这里是开发改了测试）：停下之前也让架构师评估怎么解开，界面给卡片。
+#[tokio::test]
+async fn a_task_blocked_for_another_reason_is_assessed_too() {
+    let mut f = fixture("M", true).await;
+    // 开发每次都改测试文件：改了三次仍改动了不能改的文件，任务阻塞
+    f.fake(WRITE_TEST, &format!("{IMPLEMENT}; echo '# 改' >> tests/test_a.py"), "完成");
+    let architect = f.runs("architect");
+    assert!(f.run().await.is_err());
+    let view = f.view();
+    let task = view.tasks.iter().find(|t| t.id == "001-1").unwrap();
+    assert!(task.blocked.contains("不能改的文件"), "{:?}", task.blocked);
+    assert_eq!(f.runs("architect"), architect + 1, "架构师评估了一次");
+    assert!(view.assessment.is_some(), "界面拿得到评估，给卡片");
+    let asked = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "run_started" && e.data["role"] == "architect").unwrap();
+    assert!(asked.data["instruction"].as_str().unwrap_or("").contains("阻塞了，原因"), "给架构师的是阻塞的评估");
 }
 
 #[tokio::test]

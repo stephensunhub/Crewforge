@@ -434,11 +434,18 @@ async fn dispute_in_test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, w
     // 开发点名的优先
     let named: Vec<String> = failing.iter().filter(|id| crate::results::appears(why, id)).cloned().collect();
     let candidates = if named.is_empty() { failing.clone() } else { named };
-    let task = work.repo()?.tasks(work.id)?.into_iter().find(|t| t.cases.iter().any(|c| candidates.contains(c)));
-    let Some(task) = task else {
-        let which = if candidates.is_empty() { "认不出是哪条用例".to_string() } else { format!("失败的用例 {} 不属于这个需求的任务", candidates.join("、")) };
-        bail!("开发认为测试有误：{why}\n{which}，没法按任务处理，请你决定：可以用对话模式修，或另提一个修缺陷的需求。");
+    let tasks: Vec<Task> = work.repo()?.tasks(work.id)?.into_iter().filter(|t| t.state != TaskState::Cancelled).collect();
+    let found = tasks.iter().find(|t| t.cases.iter().any(|c| candidates.contains(c))).cloned();
+    // 认不出是哪条用例（或失败的用例不属于这个需求的任务）：挂在最后一个任务上，照样走架构师评估和卡片，不再只显示原因
+    let (task, why) = match found {
+        Some(task) => (task, why.to_string()),
+        None => {
+            let which = if candidates.is_empty() { "认不出是哪条用例".to_string() } else { format!("失败的用例 {} 不属于这个需求的任务", candidates.join("、")) };
+            let task = tasks.last().cloned().context("这个需求没有任务，没法处理测试有误")?;
+            (task, format!("{why}\n（测试一步提出，{which}，挂在最后一个任务上）"))
+        }
     };
+    let why = why.as_str();
     app.append_event(crate::assess::TEST_DISPUTED, Some(&work.project.id), json!({"requirement": work.id, "reason": why, "task": task.id}))?;
     // 回到实施中，阻塞卡片在那里
     flow::set_status(&work.worktree, work.id, BUILDING).await?;
@@ -829,12 +836,12 @@ async fn implement<A: Approver>(
             let touched: Vec<String> = work.changed_since(test_commit).await?.into_iter().filter(|p| role::is_test(p) || p.starts_with("docs/用例/")).collect();
             if !touched.is_empty() {
                 reason = format!("测试或用例在写完后被改过：{}", touched.join("、"));
-                return block(app, work, &task.id, &reason).await.map(|_| ());
+                return block_and_assess(app, work, &task, &reason, approver, observer).await;
             }
         }
         return Ok(());
     }
-    block(app, work, &task.id, &format!("开发改了 {ATTEMPTS} 次仍改动了不能改的文件：{reason}")).await.map(|_| ())
+    block_and_assess(app, work, &task, &format!("开发改了 {ATTEMPTS} 次仍改动了不能改的文件：{reason}"), approver, observer).await
 }
 
 async fn restore(work: &Work<'_>, from: &str, path: &str) -> Result<()> {
@@ -926,6 +933,16 @@ async fn block(app: &mut AppData, work: &Work<'_>, task: &str, reason: &str) -> 
     work.set_task(task, TaskState::Blocked, Some(&short_reason(reason))).await?;
     app.append_event("task_blocked", Some(&work.project.id), json!({"requirement": work.id, "task": task, "reason": reason}))?;
     bail!("任务 {task} 阻塞：{reason}")
+}
+
+/// 任务因为其他原因阻塞：停下之前先让架构师评估怎么解开、交给谁，人在卡片里确认（不再只显示原因）。
+async fn block_and_assess<A: Approver>(app: &mut AppData, work: &Work<'_>, task: &Task, reason: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    // block 总是返回“任务阻塞”的错误（停下的信号），先留着，评估完再交出去
+    let stopped = block(app, work, &task.id, reason).await;
+    observer.changed();
+    let proposal = crate::assess::Proposal { id: work.id, task: Some((&task.id, &task.title)), by: Role::Developer, reason, kind: crate::assess::Kind::Blocked };
+    crate::assess::run(app, work.project, &proposal, approver, observer).await?;
+    stopped.map(|_| ())
 }
 
 /// 写进任务文件的阻塞原因：压成一行，最多 300 字。

@@ -28,13 +28,16 @@ pub const FIX_CODE: &str = "改实现";
 pub const TEST_DISPUTE_PREFIX: &str = "开发认为测试有误：";
 /// 提出测试有误的事件（评估挂在它后面）；提出要改架构的是 `arch_needed`
 pub const TEST_DISPUTED: &str = "test_disputed";
-const RAISED: [&str; 2] = ["arch_needed", TEST_DISPUTED];
+/// 其他原因的阻塞也从 `task_blocked` 起算（要改架构、测试有误先记各自的事件，再记 `task_blocked`，起点照样在评估之前）
+const RAISED: [&str; 3] = ["arch_needed", TEST_DISPUTED, "task_blocked"];
 
 /// 提案是哪一种。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Arch,
     TestDispute,
+    /// 任务因为其他原因阻塞（测试或用例在写完后被改过、开发反复改了不能改的文件等）
+    Blocked,
 }
 
 const DONE: &str = "arch_assessed";
@@ -93,13 +96,29 @@ pub(crate) async fn run<A: Approver>(app: &mut AppData, project: &Project, propo
 
 fn allowed(proposal: &Proposal<'_>) -> &'static [&'static str] {
     match (proposal.kind, proposal.task.is_some()) {
-        (Kind::TestDispute, _) => &[FIX_TEST, FIX_CASES, FIX_CODE, CHANGE_DESIGN],
+        (Kind::TestDispute, _) | (Kind::Blocked, _) => &[FIX_TEST, FIX_CASES, FIX_CODE, CHANGE_DESIGN],
         (Kind::Arch, true) => &[CHANGE_ARCH, CHANGE_DESIGN, CHANGE_APPROACH],
         (Kind::Arch, false) => &[CHANGE_ARCH, CHANGE_DESIGN],
     }
 }
 
 fn instruction(proposal: &Proposal<'_>, design: &str) -> String {
+    if proposal.kind == Kind::Blocked {
+        let (task, title) = proposal.task.unwrap_or_default();
+        return format!(
+            "任务 {task} {title} 阻塞了，原因：\n{reason}\n\n\
+             你是架构师。在提出人决定之前，先评估这个阻塞该怎么解开、交给谁：只看不改任何文件，不裁决，由提出人定。对照这个需求的设计 {design}、docs/用例/ 里相关的用例、测试和分支上的代码（git log、git diff 看最近改了什么）。\n\n\
+             回复第一行写“结论：”加下面之一（只写一个）：\n\
+             - {FIX_CODE}：交给开发接着做，按现有的测试和用例改实现（比如开发不该改测试，改回去后照测试实现）。\n\
+             - {FIX_TEST}：测试本身要改，交给测试。\n\
+             - {FIX_CASES}：用例（业务规则）要改，交给测试改用例和测试。\n\
+             - {CHANGE_DESIGN}：设计本身有问题，要退回设计。\n\n\
+             之后写两段：\n\
+             理由：阻塞的原因是什么，为什么这样解开。\n\
+             方案：交出去要怎么改，能直接照做（{FIX_CASES}的另起一行写“新规则：”，之后写每条要改的用例编号和改后的规则原文）。",
+            reason = proposal.reason
+        );
+    }
     if proposal.kind == Kind::TestDispute {
         let (task, title) = proposal.task.unwrap_or_default();
         return format!(
@@ -183,11 +202,13 @@ pub async fn rerun<A: Approver>(app: &mut AppData, project: &Project, id: &str, 
                 let (kind, reason) = match (blocked.strip_prefix(ARCH_PREFIX), blocked.strip_prefix(TEST_DISPUTE_PREFIX)) {
                     (Some(r), _) => (Kind::Arch, r.trim().to_string()),
                     (_, Some(r)) => (Kind::TestDispute, r.trim().to_string()),
-                    _ => return None,
+                    // 架构师不改架构后要改设计：结论已经有了（退回设计），不再评估
+                    _ if blocked.starts_with(crate::implement::REDESIGN_PREFIX) => return None,
+                    _ => (Kind::Blocked, blocked.trim().to_string()),
                 };
                 Some((t, kind, reason))
             })
-            .context("没有要评估的提案：不在待确认架构，也没有因要改架构或测试有误而阻塞的任务")?;
+            .context("没有要评估的提案：不在待确认架构，也没有阻塞的任务")?;
         run(app, project, &Proposal { id, task: Some((&task.id, &task.title)), by: Role::Developer, reason: &reason, kind }, approver, observer).await
     }
     .await;
