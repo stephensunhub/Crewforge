@@ -112,9 +112,15 @@ pub fn keep(app: &mut AppData, project: &Project, id: &str) -> Result<()> {
     app.append_event(KEPT, Some(&project.id), json!({"requirement": id}))
 }
 
-/// 撤掉人勾选的需求，原因写架构师给的理由。返回撤掉了的编号；中途出错时前面撤掉的照样算，错误里写明停在哪个。
+/// 撤掉人勾选的需求，原因写架构师给的理由。只能撤架构师建议撤掉或要你定的：撤不撤由架构师建议、人拍板，没有手动撤掉。
+/// 返回撤掉了的编号；中途出错时前面撤掉的照样算，错误里写明停在哪个。
 pub async fn apply(app: &mut AppData, project: &Project, ids: &[String]) -> Result<Vec<String>> {
     let review = latest(app, project)?;
+    for id in ids {
+        if !review.items.iter().any(|i| &i.id == id && i.verdict != KEEP) {
+            anyhow::bail!("架构师没有建议撤掉需求 {id}，不能撤（先在“整理需求”里让架构师判断）");
+        }
+    }
     let mut done = Vec::new();
     for id in ids {
         let reason = review.items.iter().find(|i| &i.id == id).map(|i| format!("整理需求：{}", i.reason)).unwrap_or_else(|| "整理需求".into());

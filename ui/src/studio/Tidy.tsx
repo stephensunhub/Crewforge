@@ -1,17 +1,17 @@
 // 整理需求：架构师判断每个没结束的需求该撤掉、保留还是要你定，你勾选后一次撤掉。架构师只给建议，不会自己撤。
+// 只能撤架构师建议撤掉或要你定的需求，没有手动撤掉的入口：撤不撤由架构师建议、人拍板。
 import { useEffect, useState } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
-import { finished } from "./Work";
-import type { Summary, TidyItem, TidyView } from "./types";
+import type { TidyItem, TidyView } from "./types";
 
 const GROUPS: { verdict: TidyItem["verdict"]; title: string; hint: string }[] = [
   { verdict: "撤掉", title: "建议撤掉", hint: "目标不是要交付的东西（多半是别人回复里的理由），或和别的需求重复。默认勾上。" },
-  { verdict: "要你定", title: "要你定", hint: "要你做业务上的选择，理由里写了选什么、推荐哪个。要撤就勾上。" },
-  { verdict: "保留", title: "建议保留", hint: "有要交付的业务目标。" },
+  { verdict: "要你定", title: "要你定", hint: "要你做业务上的选择，理由里写了选什么、推荐哪个。要撤就勾上；要留就在需求页的卡片里选“保留”。" },
+  { verdict: "保留", title: "建议保留", hint: "有要交付的业务目标，或你决定保留的。" },
 ];
 
-export function TidyPage({ projectId, requirements, onOpen, onError }: { projectId: string; /** 项目的全部需求：架构师没给结论的列在最后，可以手动勾选撤掉 */ requirements: Summary[]; onOpen: (id: string) => void; onError: (e: unknown) => void }) {
+export function TidyPage({ projectId, onOpen, onError }: { projectId: string; onOpen: (id: string) => void; onError: (e: unknown) => void }) {
   const [view, setView] = useState<TidyView | null>(null);
   /** 勾选了要撤的；每次出新建议时按“撤掉”的默认勾上 */
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -28,11 +28,7 @@ export function TidyPage({ projectId, requirements, onOpen, onError }: { project
 
   if (!view) return <div className="center-body hint"><StateIcon name="spinner" label="加载中" spin /></div>;
   const { review, running } = view;
-  // 架构师没给结论（或还没判断过）的没结束需求：列在最后，默认不勾，确实不要了可以手动勾
-  const others: TidyItem[] = requirements
-    .filter((r) => !finished(r.status) && !review.items.some((i) => i.id === r.id))
-    .map((r) => ({ id: r.id, name: r.name, status: r.status, verdict: "保留", reason: review.at ? "架构师没给结论" : "还没判断" }));
-  const items = [...review.items, ...others];
+  const items = review.items;
   const chosen = items.filter((i) => picked.has(i.id)).map((i) => i.id);
   const toggle = (id: string) => setPicked((old) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const start = () => api.tidy(projectId).then(load).catch(onError);
@@ -62,8 +58,8 @@ export function TidyPage({ projectId, requirements, onOpen, onError }: { project
         {!running && review.at > 0 && !review.error && items.length === 0 && <div className="hint">没有没结束的需求。</div>}
         {!running && items.length > 0 && <>
           {review.at > 0 && <div className="hint">建议出自 {new Date(review.at).toLocaleString()}；之后撤掉、完成的需求不再列出。</div>}
-          {[...GROUPS, { verdict: "其他" as const, title: review.at ? "架构师没给结论" : "还没判断", hint: "确实不要了可以手动勾上撤掉。" }].map((g) => {
-            const list = g.verdict === "其他" ? others : review.items.filter((i) => i.verdict === g.verdict);
+          {GROUPS.map((g) => {
+            const list = items.filter((i) => i.verdict === g.verdict);
             if (list.length === 0) return null;
             return (
               <section key={g.verdict} className="studio-doc tidy-group">
@@ -71,7 +67,9 @@ export function TidyPage({ projectId, requirements, onOpen, onError }: { project
                 <div className="hint">{g.hint}</div>
                 {list.map((i) => (
                   <label key={i.id} className="tidy-item">
-                    <input type="checkbox" checked={picked.has(i.id)} onChange={() => toggle(i.id)} aria-label={`撤掉需求 ${i.id}`} />
+                    {/* 建议保留的不能勾：撤不撤由架构师建议 */}
+                    {i.verdict === "保留" ? <span className="tidy-keep"><StateIcon name="check" label="保留" /></span>
+                      : <input type="checkbox" checked={picked.has(i.id)} onChange={() => toggle(i.id)} aria-label={`撤掉需求 ${i.id}`} />}
                     <span>
                       <button className="link" onClick={(e) => { e.preventDefault(); onOpen(i.id); }} title="打开这个需求">{i.id} {i.name}</button>
                       <span className="hint"> · {i.status}</span>

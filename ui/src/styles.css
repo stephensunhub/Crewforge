@@ -456,5 +456,5 @@ button.u-cell:hover { background: var(--panel-2); }
 /* 整理需求 */
 .tidy-group { display: grid; gap: 6px; }
 .tidy-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); cursor: pointer; }
-.tidy-item input { margin-top: 3px; }
+.tidy-item input, .tidy-keep { margin-top: 3px; width: 16px; flex: none; }
 .tidy-item .link { font-weight: 600; padding: 0; }

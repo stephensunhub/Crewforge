@@ -28,8 +28,8 @@ export const api = {
   tidyApply: (projectId: string, ids: string[]) => invoke<string[]>("studio_tidy_apply", { projectId, ids }),
   /** 看了建议决定保留：这次整理里不再问 */
   tidyKeep: (projectId: string, requirement: string) => invoke<void>("studio_tidy_keep", { projectId, requirement }),
-  /** 撤掉需求，返回因此去掉了依赖的需求 */
-  withdraw: (projectId: string, requirement: string, reason: string) => invoke<string[]>("studio_withdraw", { projectId, requirement, reason }),
+  /** 撤掉架构师建议撤掉（或要你定）的需求；没有建议的后端拒绝 */
+  withdraw: (projectId: string, requirement: string) => invoke<string[]>("studio_withdraw", { projectId, requirement }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),
   implement: (projectId: string, requirement: string) => invoke<void>("studio_implement", { projectId, requirement }),

@@ -1065,5 +1065,7 @@ async fn the_architect_suggests_which_requirements_to_withdraw_and_people_confir
     let kept = tidy::latest(&f.app, &f.project).unwrap().items.into_iter().find(|i| i.id == "003").unwrap();
     assert_eq!(kept.verdict, "保留");
     assert!(kept.reason.starts_with("你决定保留"), "{}", kept.reason);
-    assert!(tidy::apply(&mut f.app, &f.project, &["002".to_string()]).await.unwrap_err().to_string().contains("撤掉需求 002 时出错"));
+    assert!(tidy::apply(&mut f.app, &f.project, &["002".to_string()]).await.unwrap_err().to_string().contains("架构师没有建议撤掉需求 002"), "撤掉了就不在建议里");
+    assert!(tidy::apply(&mut f.app, &f.project, &["001".to_string()]).await.unwrap_err().to_string().contains("架构师没有建议撤掉需求 001"), "建议保留的不能撤");
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap().iter().find(|s| s.id == "001").unwrap().status, "设计");
 }

@@ -384,8 +384,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onReopenDesign: () => void;
   /** 重做架构师对“需要改架构”的评估 */
   onReassess: () => void;
-  /** 撤掉这个需求（建错了或不再要了） */
-  onWithdraw: (reason: string) => Promise<void> | void;
+  /** 按架构师的建议撤掉这个需求 */
+  onWithdraw: () => Promise<void> | void;
   /** 看了架构师的撤掉建议，决定保留 */
   onKeep: () => void;
 }) {
@@ -534,7 +534,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
             question={suggest.verdict === "撤掉" ? `这个需求建错了或不再需要，建议撤掉：${suggest.reason}` : `这个需求要你定：${suggest.reason}`}
             recommended={suggest.verdict === "撤掉" ? "撤掉" : undefined}
             choices={[
-              { key: "撤掉", label: "撤掉这个需求", description: "主分支上只留占位、编号不再分配；依赖它的需求去掉这项依赖；工作区删掉，分支留着", run: () => void onWithdraw(`整理需求：${suggest.reason}`) },
+              { key: "撤掉", label: "撤掉这个需求", description: "主分支上只留占位、编号不再分配；依赖它的需求去掉这项依赖；工作区删掉，分支留着", run: () => void onWithdraw() },
               { key: "保留", label: "保留", description: "这次整理里不再问，之后照常点继续", run: onKeep },
             ]} />}
           {!suggest && detail.tidying && <div className="hint"><StateIcon name="spinner" label="判断中" spin /> 架构师正在整理需求，判断这个需求该不该留</div>}

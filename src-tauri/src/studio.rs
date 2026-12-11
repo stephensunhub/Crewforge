@@ -542,9 +542,9 @@ pub async fn studio_decline_prereq(handle: AppHandle, studio: State<'_, Studio>,
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
-/// 撤掉需求（建错了或不再要了）。正在执行或终端接管时不能撤。返回因此去掉了依赖的需求。
+/// 撤掉需求页卡片里架构师建议撤掉（或要你定）的需求，原因写架构师的理由；没有建议的不能撤。正在执行或终端接管时不能撤。
 #[tauri::command]
-pub async fn studio_withdraw(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, reason: String) -> Result<Vec<String>> {
+pub async fn studio_withdraw(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<Vec<String>> {
     let key = (project_id.clone(), requirement.clone());
     if studio.0.lock().unwrap().running.contains(&key) {
         return Err("这个需求正在执行，先停下再撤掉".into());
@@ -554,9 +554,9 @@ pub async fn studio_withdraw(handle: AppHandle, studio: State<'_, Studio>, proje
     }
     let mut app = data()?;
     let target = project(&app, &project_id)?;
-    let updated = flow::withdraw(&mut app, &target, &requirement, &reason).await.map_err(text)?;
+    let result = tidy::apply(&mut app, &target, std::slice::from_ref(&requirement)).await.map_err(text);
     let _ = handle.emit("studio://changed", ());
-    Ok(updated)
+    result
 }
 
 /// 自动让架构师整理一次需求（拆分、补前置建出新需求后；文档检查被别的需求文件挡住时）：建错的需求在需求页标出来，由人确认撤不撤。
