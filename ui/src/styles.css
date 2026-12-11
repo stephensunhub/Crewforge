@@ -228,7 +228,7 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .splitter:hover, body.resizing .splitter { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 body.resizing { cursor: col-resize; user-select: none; }
 body.resizing iframe, body.resizing .terminal-body { pointer-events: none; }
-.chat { width: clamp(330px, 34vw, 520px); flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-left: 1px solid var(--line); }
+.chat { width: clamp(420px, 40vw, 640px); flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-left: 1px solid var(--line); }
 .chat-head { flex: none; padding: 10px 14px 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
 .wide-seg { display: flex; }
 .wide-seg button { flex: 1; padding: 3px 0; }
