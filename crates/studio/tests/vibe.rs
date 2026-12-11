@@ -325,3 +325,30 @@ async fn refusals_are_known_before_anything_runs() {
     assert_eq!(bugs::view(&f.project).unwrap().into_iter().find(|b| b.id == "B002").unwrap().status, bugs::OPEN);
     assert_eq!(f.runs(), runs);
 }
+
+/// 对话里开发改了不能改的文件（总体设计）：还原它、其余改动留着，让开发重做；之后照常检查和合并，不会每轮原地打转。
+#[tokio::test]
+async fn a_forbidden_change_in_a_chat_is_reverted_and_redone() {
+    let mut f = fixture(true);
+    // 第一次连总体设计一起改，之后只改实现
+    let once = f.tmp.path().join("once");
+    f.fake(&format!("if [ -f '{0}' ]; then {CHANGE}; else touch '{0}'; mkdir -p docs/技术设计; echo '# 改了' > docs/技术设计/总体设计.md; {CHANGE}; fi", once.display()), "改好了");
+    f.send("f 返回 1").await.unwrap();
+    assert_eq!(f.runs(), 2, "第一次越界，重做了一次");
+    assert!(f.main_has("src/a.py"), "改动照常检查并合并");
+    assert!(!f.main_has("docs/技术设计/总体设计.md"), "总体设计没进主分支");
+    let view = f.view();
+    assert!(view.messages.iter().any(|m| m.from == "系统" && m.text.contains("已经还原") && m.text.contains("总体设计")), "对话里写明还原了什么");
+    assert_eq!(view.error, "");
+
+    // 每次都改：试满次数后转为需升级，不再重试
+    f.fake(&format!("mkdir -p docs/技术设计; echo '# 改了' > docs/技术设计/总体设计.md; {CHANGE}"), "改好了");
+    let runs = f.runs();
+    f.send("再改一次").await.unwrap();
+    assert_eq!(f.runs(), runs + 2, "对话最多试两次");
+    let view = f.view();
+    assert_eq!(view.status, vibe::ESCALATE);
+    assert!(view.reason.contains("不能改的文件"), "{}", view.reason);
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, &view.id);
+    assert!(!worktree.join("docs/技术设计/总体设计.md").exists(), "越界的文件不留在工作区");
+}

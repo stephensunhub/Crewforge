@@ -195,6 +195,18 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, chat: &str, mes
         }
         say(app, project, chat, "开发", &out.result.text)?;
         observer.changed();
+        if !out.forbidden.is_empty() {
+            // 改了对话里不能改的文件（比如总体设计）：会话没提交，改动都留在工作区。不能改的还原，其余的留着，下一轮一起提交；
+            // 不处理的话每一轮都被退回、合并时又被“工作区不干净”挡住
+            flow::discard(&work.worktree, &out.forbidden).await?;
+            let note = format!("开发改了对话里不能改的文件，已经还原：{}", out.forbidden.join("、"));
+            say(app, project, chat, "系统", &note)?;
+            if attempt == ATTEMPTS {
+                return set_state(app, project, chat, ESCALATE, &format!("{note}。连续 {ATTEMPTS} 次都要改，超出小改动范围"), json!({}));
+            }
+            instruction = format!("{note}。这些文件在对话里不能改（总体设计只有架构会话能改），只改别的文件，把要做的事重新做完：\n{message}");
+            continue;
+        }
         if out.result.text.trim_start().starts_with(TOO_BIG) {
             let why = out.result.text.trim_start().trim_start_matches(TOO_BIG).trim_start_matches(['：', ':']).trim();
             return set_state(app, project, chat, ESCALATE, &format!("开发认为超出小改动范围：{why}"), json!({}));

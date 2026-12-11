@@ -1515,7 +1515,7 @@ pub(crate) fn record(app: &mut AppData, project: &Project, id: &str, result: Res
 }
 
 /// 撤掉这次执行没有提交的改动（会话已经退回到执行前的提交）：原来有的文件恢复，新建的删掉。
-async fn discard(worktree: &Path, paths: &[String]) -> Result<()> {
+pub(crate) async fn discard(worktree: &Path, paths: &[String]) -> Result<()> {
     for path in paths {
         if git(worktree, &["cat-file", "-e", &format!("HEAD:{path}")]).await.is_ok() {
             git(worktree, &["checkout", "-q", "HEAD", "--", path]).await?;
