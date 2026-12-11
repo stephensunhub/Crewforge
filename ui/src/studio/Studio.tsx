@@ -443,15 +443,7 @@ export default function Studio() {
           ))}
           <i className="spacer" />
           <button className={companyMenu ? "on" : ""} onClick={() => setCompanyMenu((v) => !v)} title={company ? `公司和项目（当前公司：${company.name}）：切换、新建、编辑、删除` : "公司和项目"} aria-haspopup="dialog" aria-expanded={companyMenu}><Icon name="company" /><span>公司</span></button>
-          {companyMenu && (
-            <CompanyManager companies={overview.companies} projects={overview.projects} current={company?.id ?? ""} currentProject={project?.id ?? ""}
-              onSwitch={(id) => openCompany(id)}
-              onOpenProject={(cid, pid) => { setCompanyMenu(false); setCompanyId(cid); remember("studio.company", cid); openProject(pid); }}
-              onNewProject={(c) => { setCompanyMenu(false); setDialog({ kind: "project", company: c }); }}
-              onStandards={(c) => { setCompanyMenu(false); setDialog({ kind: "standards", company: c }); }}
-              onChanged={reload}
-              onClose={() => setCompanyMenu(false)} />
-          )}
+
           {PAGES.map((x) => (
             <button key={x.page} className={page === x.page ? "on" : ""} onClick={() => setPage(x.page)}><Icon name={x.icon} /><span>{x.label}</span></button>
           ))}
@@ -723,6 +715,16 @@ export default function Studio() {
           </aside>
         )}
       </div>
+      {/* 放在最外层：放进左侧图标栏会套上图标栏的按钮样式（图标在上、居中、悬停高亮） */}
+      {companyMenu && (
+        <CompanyManager companies={overview.companies} projects={overview.projects} current={company?.id ?? ""} currentProject={project?.id ?? ""}
+          onSwitch={(id) => openCompany(id)}
+          onOpenProject={(cid, pid) => { setCompanyMenu(false); setCompanyId(cid); remember("studio.company", cid); openProject(pid); }}
+          onNewProject={(c) => { setCompanyMenu(false); setDialog({ kind: "project", company: c }); }}
+          onStandards={(c) => { setCompanyMenu(false); setDialog({ kind: "standards", company: c }); }}
+          onChanged={reload}
+          onClose={() => setCompanyMenu(false)} />
+      )}
       {dialog && (
         <Dialogs
           key={dialog.kind === "standards" || dialog.kind === "project" ? `${dialog.kind}/${dialog.company.id}` : dialog.kind}
