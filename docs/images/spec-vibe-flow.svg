@@ -37,10 +37,10 @@
 <text x="120.0" y="139.0" text-anchor="middle" font-size="12" fill="#222">几件事或要改架构：你确认</text>
 <path d="M120,100 L120,116" fill="none" stroke="#555" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#a)"/>
 <rect x="490" y="118" width="180" height="32" rx="8" fill="#f2f2f2" stroke="#777777" stroke-width="1.5" stroke-dasharray="5 4"/>
-<text x="580.0" y="139.0" text-anchor="middle" font-size="12" fill="#222">有问题：你定交给谁改</text>
+<text x="580.0" y="139.0" text-anchor="middle" font-size="12" fill="#222">有问题：架构师推荐，你确认</text>
 <path d="M740,100 L672,128" fill="none" stroke="#555" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#a)"/>
 <rect x="720" y="248" width="180" height="32" rx="8" fill="#f2f2f2" stroke="#777777" stroke-width="1.5" stroke-dasharray="5 4"/>
-<text x="810.0" y="269.0" text-anchor="middle" font-size="12" fill="#222">测试有误：阻塞，你决定</text>
+<text x="810.0" y="269.0" text-anchor="middle" font-size="12" fill="#222">测试有误：架构师评估后你定</text>
 <path d="M810,230 L810,246" fill="none" stroke="#555" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#a)"/>
 <text x="30" y="300" text-anchor="start" font-size="12" fill="#555">vibe</text>
 <rect x="30" y="316" width="180" height="60" rx="8" fill="#f2f2f2" stroke="#777777" stroke-width="1.5"/>
