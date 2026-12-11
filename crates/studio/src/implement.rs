@@ -433,7 +433,12 @@ async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A
         if !test_commit.is_empty() {
             let touched: Vec<String> = work.changed_since(&test_commit).await?.into_iter().filter(|p| role::is_test(p) || p.starts_with("docs/用例/")).collect();
             if !touched.is_empty() {
-                bail!("测试或用例在写完后被改过：{}。请决定是让测试核对测试，还是让开发改实现", touched.join("、"));
+                // 和实施时一样：任务阻塞、架构师评估，人在卡片里定交给测试核对还是让开发改实现。
+                // 测试一步认不出是哪个任务的，挂在最后一个任务上，回到实施中（卡片在那里）
+                let task = work.repo()?.tasks(work.id)?.into_iter().rfind(|t| t.state != TaskState::Cancelled).context("这个需求没有任务，没法处理测试被改过")?;
+                flow::set_status(&work.worktree, work.id, BUILDING).await?;
+                let reason = format!("测试或用例在写完后被改过：{}（测试一步发现，挂在最后一个任务上）", touched.join("、"));
+                return block_and_assess(app, work, &task, &reason, approver, observer).await;
             }
         }
     }

@@ -969,3 +969,29 @@ async fn the_design_is_not_reopened_without_a_blocked_task() {
     assert!(err.contains("没有阻塞的任务"), "{err}");
     assert_eq!(f.view().summary.status, "实施中", "没动");
 }
+
+/// 测试一步发现测试在写完后被改过（这里是人在终端里改了测试并提交）：不再每次停在同一个错误上，
+/// 和实施时一样，任务阻塞、回到实施中，架构师评估，人在卡片里定。
+#[tokio::test]
+async fn tests_changed_after_writing_are_assessed_in_the_test_step_too() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    // 实现坏了，测试也被改过（提交在需求分支上）
+    let dir = worktree(&f);
+    let test = std::fs::read_to_string(dir.join("tests/test_a.py")).unwrap();
+    write(&dir, "tests/test_a.py", &format!("{test}\n# 人改的\n"));
+    write(&dir, "src/a.py", "def f():\n    return 2\n");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "改测试和实现"]);
+    let architect = f.runs("architect");
+    let err = format!("{:#}", f.run().await.unwrap_err());
+    assert!(err.contains("阻塞"), "{err}");
+    let view = f.view();
+    assert_eq!(view.summary.status, "实施中", "回到实施中，阻塞卡片在那里");
+    let task = view.tasks.iter().find(|t| t.id == "001-1").unwrap();
+    assert!(task.blocked.contains("测试或用例在写完后被改过") && task.blocked.contains("tests/test_a.py"), "{:?}", task.blocked);
+    assert_eq!(f.runs("architect"), architect + 1, "架构师评估了一次");
+    assert!(view.assessment.is_some(), "界面拿得到评估，给卡片");
+}

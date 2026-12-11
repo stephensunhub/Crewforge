@@ -24,7 +24,7 @@ const BRANCHES: { no: number; step: number; problem: string; advice: string; you
   { no: 5, step: 3, problem: "核对有问题", advice: "架构师汇总：交给架构师 / 交给测试 / 不用改", you: "在卡片里确认推荐的，改完自动再核对" },
   { no: 6, step: 5, problem: "开发说要改架构", advice: "架构师评估：改架构 / 退回设计 / 换做法", you: "在卡片里确认推荐的" },
   { no: 7, step: 5, problem: "开发说测试有误（测试一步提出、认不出是哪条用例的，挂在最后一个任务上）", advice: "架构师评估：改测试 / 改用例 / 改实现 / 退回设计", you: "在卡片里确认推荐的" },
-  { no: 8, step: 5, problem: "任务因为其他原因阻塞（比如开发改了测试）", advice: "架构师评估：改实现 / 改测试 / 改用例 / 退回设计", you: "在卡片里确认推荐的" },
+  { no: 8, step: 5, problem: "任务因为其他原因阻塞（比如开发改了测试；测试一步发现测试被改过的，挂在最后一个任务上）", advice: "架构师评估：改实现 / 改测试 / 改用例 / 退回设计", you: "在卡片里确认推荐的" },
   { no: 9, step: 6, problem: "测试不过", advice: "开发自动改实现，最多 3 次", you: "通常不用管" },
   { no: 10, step: 6, problem: "检查被别的需求文档挡住", advice: "系统：改掉引用；建错的需求去整理", you: "在卡片里确认，再点继续" },
   { no: 11, step: 7, problem: "和主分支有冲突", advice: "开发按“主分支为准”解决，再测一遍", you: "解决后再看一次改动" },
