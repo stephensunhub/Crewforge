@@ -80,7 +80,7 @@ export function FlowGuide({ view }: { /** 当前选中的需求；没有是 null
     </div>
     <div className="center-body flow-guide">
       <div className="hint">每一步做完都停下，等你点“继续”（点继续就是认可上一步）。AI 给建议、要你拍板的地方用卡片，推荐的默认选中。小改动走右边的 Vibe 对话，超出小事范围会转成需求。</div>
-      <svg className="flow-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="主流程">
+      <svg className="flow-svg" viewBox={`0 0 ${width} ${height}`} style={{ aspectRatio: `${width} / ${height}` }} role="img" aria-label="主流程">
         <defs>
           <marker id="flow-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--text-3, #888)" /></marker>
         </defs>
