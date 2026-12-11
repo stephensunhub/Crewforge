@@ -3107,3 +3107,14 @@ QA 的测试经验可以被全栈工程师检索。
 - 界面：`Gates.tsx` 显示在门禁状态页：第一次打开自动判断，过期提示和重新判断，接入 / 不适用默认勾上，“交给开发改”后打开对话窗口。
 - 测试：解析的单元测试；集成测试 `the_architect_suggests_what_to_do_with_gates_that_are_not_wired`（告诉架构师远程仓库和没接入的门禁、读出建议、交出去的话只带勾选的要动手的、改配置后过期且接入的不再列）。全工作区测试、前端类型检查、桌面端编译通过。
 - 没验证：真实架构师的判断质量；页面实际样子。
+
+### 20.194 公司和项目的增删改
+
+用户：公司和项目只能新建，名称、简介、边界改不了，也删不掉。基础资料属于 Crewforge，项目文档在项目目录里。见[决策记录](决策记录/公司和项目的基础资料归Crewforge.md)（已采纳）。
+
+- `store`：`Project.scope`（边界，旧数据默认空）；`update_company`（重名拦住）、`delete_company`（名下有项目拒绝，公司规范一起删）、`create_project_with_scope`（`create_project` 调它，边界写进第一版 docs/范围.md）、`update_project`（名称、简介、边界、所属公司；不动仓库）、`delete_project`（只删登记）。模板 `范围.md` 的“做 / 不做”换成 `{{边界}}`，空时仍写“待补充”。
+- `studio`：`manage::delete_project`：注销并删掉 Crewforge 建的工作区（分支保留），`git worktree prune`，再删登记。
+- Tauri：四个命令；删项目时有东西在执行或终端接管（`Terminals::holds_project`）就拒绝。
+- 界面：公司菜单每家公司一个编辑（名称、简介、删除）；公司名右侧“项目设置”（名称、简介、边界、所属公司、只读的仓库位置、删除）；新建项目多一个“边界”，“目标”改叫“简介”。
+- 测试：`companies_and_projects_can_be_edited_and_removed`（store）、`removing_a_project_cleans_up_crewforges_worktrees_but_keeps_the_repository`（studio）。全工作区测试、前端类型检查、桌面端编译通过。
+- 没验证：界面实际操作。

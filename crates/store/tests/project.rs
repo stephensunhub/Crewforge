@@ -259,3 +259,47 @@ fn written_documents_pass_link_check_and_broken_links_fail() {
     fails(root, "python3", &links, "重复");
     assert!(repo.cases().is_err());
 }
+
+/// 公司和项目的基础资料属于 Crewforge：能改能删，只动 Crewforge 的数据，不动项目仓库。
+#[test]
+fn companies_and_projects_can_be_edited_and_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = AppData::open(tmp.path().join("data")).unwrap();
+    let a = app.create_company("甲公司", "做电商").unwrap();
+    let b = app.create_company("乙公司", "").unwrap();
+    app.set_standards(&a.id, "提交信息用中文").unwrap();
+
+    // 新建项目时的边界写进项目第一版 docs/范围.md
+    let path = tmp.path().join("shop");
+    let project = app.create_project_with_scope(&a.id, "商店", "卖东西", "做：下单、退款\n\n不做：物流", &path).unwrap();
+    let scope_doc = std::fs::read_to_string(path.join("docs/范围.md")).unwrap();
+    assert!(scope_doc.contains("目标用户与问题：卖东西") && scope_doc.contains("做：下单、退款") && scope_doc.contains("不做：物流"), "{scope_doc}");
+    let plain = app.create_project(&b.id, "官网", "", &tmp.path().join("site")).unwrap();
+    assert!(std::fs::read_to_string(tmp.path().join("site/docs/范围.md")).unwrap().contains("做：待补充"), "没填边界写待补充");
+
+    // 改公司：重名拦住
+    assert!(app.update_company(&b.id, "甲公司", "").is_err());
+    let renamed = app.update_company(&a.id, "甲集团", "做电商和物流").unwrap();
+    assert_eq!((renamed.name.as_str(), renamed.description.as_str()), ("甲集团", "做电商和物流"));
+    assert_eq!(app.companies().unwrap().iter().find(|c| c.id == a.id).unwrap().name, "甲集团");
+
+    // 改项目：名称、简介、边界、所属公司；项目里的文档不动
+    let updated = app.update_project(&project.id, "商城", "卖更多东西", "做：下单\n\n不做：退款", &b.id).unwrap();
+    assert_eq!((updated.name.as_str(), updated.description.as_str(), updated.scope.as_str(), updated.company_id.as_str()), ("商城", "卖更多东西", "做：下单\n\n不做：退款", b.id.as_str()));
+    assert_eq!(std::fs::read_to_string(path.join("docs/范围.md")).unwrap(), scope_doc, "只改 Crewforge 的数据");
+    assert!(app.update_project(&project.id, " ", "", "", &b.id).is_err(), "名称不能为空");
+    assert!(app.update_project(&project.id, "商城", "", "", "不存在").is_err(), "公司要存在");
+
+    // 删公司：名下还有项目不能删
+    let err = app.delete_company(&b.id).unwrap_err().to_string();
+    assert!(err.contains("名下还有项目") && err.contains("商城") && err.contains("官网"), "{err}");
+    app.delete_company(&a.id).unwrap();
+    assert!(app.companies().unwrap().iter().all(|c| c.id != a.id));
+    assert!(!tmp.path().join("data/companies").join(&a.id).exists(), "公司规范一起删");
+
+    // 删项目：只删登记，仓库不动
+    app.delete_project(&plain.id).unwrap();
+    assert!(app.projects().unwrap().iter().all(|p| p.id != plain.id));
+    assert!(tmp.path().join("site/.git").exists(), "仓库不动");
+    assert!(app.delete_project(&plain.id).is_err());
+}

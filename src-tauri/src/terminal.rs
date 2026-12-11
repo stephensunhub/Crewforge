@@ -95,6 +95,11 @@ impl Terminals {
         self.0.lock().unwrap().values().any(|o| o.hold.as_ref().is_some_and(|(p, t)| p == project_id && t == thread))
     }
 
+    /// 这个项目有终端在接管某个会话。
+    pub fn holds_project(&self, project_id: &str) -> bool {
+        self.0.lock().unwrap().values().any(|o| o.hold.as_ref().is_some_and(|(p, _)| p == project_id))
+    }
+
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
         let mut all = self.0.lock().unwrap();
         let open = all.get_mut(id).ok_or("终端已经关闭")?;

@@ -24,6 +24,9 @@ pub struct Project {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// 边界：做什么、不做什么（Crewforge 的基础资料；新建时用来生成项目里第一版 docs/范围.md，之后两边各自维护）
+    #[serde(default)]
+    pub scope: String,
     pub path: PathBuf,
 }
 
@@ -111,6 +114,43 @@ impl AppData {
         self.companies()?.into_iter().find(|c| c.id == id).with_context(|| format!("公司不存在：{id}"))
     }
 
+    /// 改公司的名称和简介（Crewforge 的基础资料，不动任何项目）。
+    pub fn update_company(&mut self, id: &str, name: &str, description: &str) -> Result<Company> {
+        let name = name.trim();
+        if name.is_empty() {
+            bail!("公司名称不能为空");
+        }
+        let mut all = self.load::<Companies>("companies.toml")?;
+        if all.company.iter().any(|c| c.name == name && c.id != id) {
+            bail!("已有同名公司：{name}");
+        }
+        let company = all.company.iter_mut().find(|c| c.id == id).with_context(|| format!("公司不存在：{id}"))?;
+        company.name = name.into();
+        company.description = description.trim().into();
+        let updated = company.clone();
+        self.save("companies.toml", &all)?;
+        self.append_event("company_updated", None, serde_json::json!({ "company_id": id, "name": updated.name }))?;
+        Ok(updated)
+    }
+
+    /// 删公司。名下还有项目时不能删（先删掉或移走项目，免得留下没有主人的项目）；公司规范一起删。
+    pub fn delete_company(&mut self, id: &str) -> Result<()> {
+        let company = self.company(id)?;
+        let owned: Vec<String> = self.projects()?.into_iter().filter(|p| p.company_id == id).map(|p| p.name).collect();
+        if !owned.is_empty() {
+            bail!("公司“{}”名下还有项目：{}。先删掉或移到别的公司", company.name, owned.join("、"));
+        }
+        let mut all = self.load::<Companies>("companies.toml")?;
+        all.company.retain(|c| c.id != id);
+        self.save("companies.toml", &all)?;
+        let dir = self.root.join("companies").join(id);
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir).with_context(|| format!("无法删除 {}", dir.display()))?;
+        }
+        self.append_event("company_deleted", None, serde_json::json!({ "company_id": id, "name": company.name }))?;
+        Ok(())
+    }
+
     /// 公司工程规范；没写过返回空串。
     pub fn standards(&self, company_id: &str) -> Result<String> {
         self.company(company_id)?;
@@ -130,6 +170,11 @@ impl AppData {
 
     /// 在 path 建项目仓库（目录须不存在或为空）并登记。
     pub fn create_project(&mut self, company_id: &str, name: &str, description: &str, path: &Path) -> Result<Project> {
+        self.create_project_with_scope(company_id, name, description, "", path)
+    }
+
+    /// 同 [`create_project`]，带上边界（做什么、不做什么），写进项目第一版 docs/范围.md。
+    pub fn create_project_with_scope(&mut self, company_id: &str, name: &str, description: &str, scope: &str, path: &Path) -> Result<Project> {
         let name = name.trim();
         if name.is_empty() || name.contains('\n') {
             bail!("项目名称不能为空，也不能换行");
@@ -144,17 +189,48 @@ impl AppData {
         }
         let standards = self.standards(company_id)?;
         scaffold::check_standards_budget(&standards)?;
-        scaffold::create(path, &scaffold::Spec { name, description: description.trim(), standards: &standards })?;
+        scaffold::create(path, &scaffold::Spec { name, description: description.trim(), scope: scope.trim(), standards: &standards })?;
         let project = Project {
             id: new_id(),
             company_id: company_id.into(),
             name: name.into(),
             description: description.trim().into(),
+            scope: scope.trim().into(),
             path: path.into(),
         };
         all.project.push(project.clone());
         self.save("projects.toml", &all)?;
         self.append_event("project_created", Some(&project.id), serde_json::json!({ "path": project.path }))?;
+        Ok(project)
+    }
+
+    /// 改项目的基础资料：名称、简介、边界、所属公司。只改 Crewforge 的数据，不动项目仓库（项目里的文档由角色维护）。
+    pub fn update_project(&mut self, id: &str, name: &str, description: &str, scope: &str, company_id: &str) -> Result<Project> {
+        let name = name.trim();
+        if name.is_empty() || name.contains('\n') {
+            bail!("项目名称不能为空，也不能换行");
+        }
+        self.company(company_id)?;
+        let mut all = self.load::<Projects>("projects.toml")?;
+        let project = all.project.iter_mut().find(|p| p.id == id).with_context(|| format!("项目不存在：{id}"))?;
+        project.name = name.into();
+        project.description = description.trim().into();
+        project.scope = scope.trim().into();
+        project.company_id = company_id.into();
+        let updated = project.clone();
+        self.save("projects.toml", &all)?;
+        self.append_event("project_updated", Some(id), serde_json::json!({ "name": updated.name, "company_id": company_id }))?;
+        Ok(updated)
+    }
+
+    /// 从 Crewforge 移除项目：只删登记，项目仓库、分支和提交都不动（按原路径不能直接再“新建”，目录不为空）。
+    /// Crewforge 自己建的工作区由调用方先清掉。事件记录保留。
+    pub fn delete_project(&mut self, id: &str) -> Result<Project> {
+        let mut all = self.load::<Projects>("projects.toml")?;
+        let project = all.project.iter().find(|p| p.id == id).cloned().with_context(|| format!("项目不存在：{id}"))?;
+        all.project.retain(|p| p.id != id);
+        self.save("projects.toml", &all)?;
+        self.append_event("project_deleted", Some(id), serde_json::json!({ "name": project.name, "path": project.path }))?;
         Ok(project)
     }
 

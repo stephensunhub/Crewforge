@@ -420,8 +420,41 @@ pub async fn studio_set_standards(company_id: String, content: String) -> Result
 }
 
 #[tauri::command]
-pub async fn studio_create_project(company_id: String, name: String, description: String, path: String) -> Result<Project> {
-    data()?.create_project(&company_id, &name, &description, &PathBuf::from(path)).map_err(text)
+pub async fn studio_create_project(company_id: String, name: String, description: String, scope: Option<String>, path: String) -> Result<Project> {
+    data()?.create_project_with_scope(&company_id, &name, &description, scope.as_deref().unwrap_or(""), &PathBuf::from(path)).map_err(text)
+}
+
+/// 改公司的名称和简介（Crewforge 的基础资料）。
+#[tauri::command]
+pub async fn studio_update_company(id: String, name: String, description: String) -> Result<Company> {
+    data()?.update_company(&id, &name, &description).map_err(text)
+}
+
+/// 删公司：名下还有项目时拒绝。
+#[tauri::command]
+pub async fn studio_delete_company(id: String) -> Result<()> {
+    data()?.delete_company(&id).map_err(text)
+}
+
+/// 改项目的基础资料：名称、简介、边界、所属公司（只改 Crewforge 的数据，不动项目仓库）。
+#[tauri::command]
+pub async fn studio_update_project(id: String, name: String, description: String, scope: String, company_id: String) -> Result<Project> {
+    data()?.update_project(&id, &name, &description, &scope, &company_id).map_err(text)
+}
+
+/// 从 Crewforge 移除项目：清掉 Crewforge 建的工作区，删登记；项目仓库不动。有东西在执行或终端接管时拒绝。
+#[tauri::command]
+pub async fn studio_delete_project(handle: AppHandle, studio: State<'_, Studio>, id: String) -> Result<()> {
+    if let Some((_, what)) = studio.0.lock().unwrap().running.iter().find(|(p, _)| p == &id) {
+        return Err(format!("这个项目还有在执行的（{what}），先停下再删"));
+    }
+    if tauri::Manager::try_state::<Terminals>(&handle).is_some_and(|t| t.holds_project(&id)) {
+        return Err("这个项目有终端在接管会话，先结束接管再删".into());
+    }
+    let mut app = data()?;
+    crewforge_studio::manage::delete_project(&mut app, &id).await.map_err(text)?;
+    let _ = handle.emit("studio://changed", ());
+    Ok(())
 }
 
 #[tauri::command]

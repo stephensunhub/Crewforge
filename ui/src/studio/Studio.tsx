@@ -18,7 +18,7 @@ import { TerminalPanel } from "./Terminal";
 import { TidyPage } from "./Tidy";
 import { FlowGuide } from "./Flow";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
-import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
+import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, Project, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -46,6 +46,8 @@ type Mode = "spec" | "vibe";
 type Dialog =
   | { kind: "company" }
   | { kind: "project"; company: Company }
+  | { kind: "companyEdit"; company: Company }
+  | { kind: "projectEdit"; project: Project }
   | { kind: "standards"; company: Company };
 type Page = "" | "models" | "usage" | "settings";
 
@@ -442,9 +444,12 @@ export default function Studio() {
             <div className="menu-shade" onClick={() => setCompanyMenu(false)} />
             <div className="company-menu" role="menu" aria-label="公司">
               {overview.companies.map((c) => (
-                <button key={c.id} role="menuitemradio" aria-checked={c.id === company?.id} onClick={() => openCompany(c.id)} title={c.description || c.name}>
-                  <span className="scope-name">{c.name}</span>{c.id === company?.id && <span aria-hidden="true">✓</span>}
-                </button>
+                <div key={c.id} className="company-row">
+                  <button role="menuitemradio" aria-checked={c.id === company?.id} onClick={() => openCompany(c.id)} title={c.description || c.name}>
+                    <span className="scope-name">{c.name}</span>{c.id === company?.id && <span aria-hidden="true">✓</span>}
+                  </button>
+                  <button className="link" onClick={() => { setCompanyMenu(false); setDialog({ kind: "companyEdit", company: c }); }} title="编辑公司：名称、简介，或删除" aria-label={`编辑公司 ${c.name}`}><StateIcon name="pencil" /></button>
+                </div>
               ))}
               <button role="menuitem" className="new" onClick={() => { setCompanyMenu(false); setDialog({ kind: "company" }); }} title="新公司" aria-label="新公司"><StateIcon name="plus" /></button>
             </div>
@@ -464,6 +469,7 @@ export default function Studio() {
                 <div className="nav-company">
                   <span className="scope-name" title={company.name}>{company.name}</span>
                   <button className="link" onClick={() => setDialog({ kind: "standards", company })} title="公司规范" aria-label="公司规范"><StateIcon name="shield" /></button>
+                  {project && <button className="link" onClick={() => setDialog({ kind: "projectEdit", project })} title="项目设置：名称、简介、边界、所属公司，或删除" aria-label="项目设置"><StateIcon name="gear" /></button>}
                   <button className="link" onClick={() => setDialog({ kind: "project", company })} title="新项目" aria-label="新项目"><StateIcon name="plus" /></button>
                 </div>
               )}
@@ -719,11 +725,14 @@ export default function Studio() {
       </div>
       {dialog && (
         <Dialogs
+          key={dialog.kind === "companyEdit" || dialog.kind === "standards" || dialog.kind === "project" ? `${dialog.kind}/${dialog.company.id}` : dialog.kind === "projectEdit" ? `${dialog.kind}/${dialog.project.id}` : dialog.kind}
           dialog={dialog}
           onClose={() => setDialog(null)}
           onProject={(id) => { setDialog(null); openProject(id); }}
           onCompany={(id) => { setDialog(null); setCompanyId(id); remember("studio.company", id); openProject(""); void reload(); }}
           onDone={() => { setDialog(null); void reload(); }}
+          companies={overview.companies}
+          onDeleted={(what) => { setDialog(null); if (what === "company") { const next = overview.companies.find((c) => c.id !== company?.id); if (next) { setCompanyId(next.id); remember("studio.company", next.id); } } openProject(""); void reload(); }}
         />
       )}
     </div>
@@ -796,15 +805,21 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
   );
 }
 
-function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
+function Dialogs({ dialog, companies, onClose, onProject, onCompany, onDone, onDeleted }: {
   dialog: Dialog;
+  companies: Company[];
   onClose: () => void;
   onProject: (id: string) => void;
   onCompany: (id: string) => void;
   onDone: () => void;
+  /** 删了公司或项目之后 */
+  onDeleted: (what: "company" | "project") => void;
 }) {
-  const [name, setName] = useState("");
-  const [text, setText] = useState("");
+  // 编辑时带上现有的资料
+  const [name, setName] = useState(dialog.kind === "companyEdit" ? dialog.company.name : dialog.kind === "projectEdit" ? dialog.project.name : "");
+  const [text, setText] = useState(dialog.kind === "companyEdit" ? dialog.company.description : dialog.kind === "projectEdit" ? dialog.project.description : "");
+  const [scope, setScope] = useState(dialog.kind === "projectEdit" ? dialog.project.scope : "");
+  const [owner, setOwner] = useState(dialog.kind === "projectEdit" ? dialog.project.company_id : "");
   const [parent, setParent] = useState("");
   const [folder, setFolder] = useState("");
   const [error, setError] = useState("");
@@ -818,10 +833,12 @@ function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
     setBusy(true); setError("");
     try {
       if (dialog.kind === "company") { onCompany((await api.createCompany(name, text)).id); }
+      else if (dialog.kind === "companyEdit") { await api.updateCompany(dialog.company.id, name, text); onDone(); }
+      else if (dialog.kind === "projectEdit") { await api.updateProject(dialog.project.id, name, text, scope, owner); onDone(); }
       else if (dialog.kind === "standards") { await api.setStandards(dialog.company.id, text); onDone(); }
       else if (dialog.kind === "project") {
         const path = `${parent.replace(/\/$/, "")}/${folder.trim()}`;
-        onProject((await api.createProject(dialog.company.id, name, text, path)).id);
+        onProject((await api.createProject(dialog.company.id, name, text, scope, path)).id);
       }
     } catch (e) {
       setError(String(e));
@@ -829,17 +846,39 @@ function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
     }
   };
 
-  const title = { company: "新公司", project: "新项目", standards: "公司工程规范" }[dialog.kind];
+  const remove = async () => {
+    const sure = dialog.kind === "companyEdit"
+      ? `删除公司“${dialog.company.name}”？名下还有项目时不能删；公司规范会一起删。`
+      : dialog.kind === "projectEdit" ? `从 Crewforge 移除项目“${dialog.project.name}”？\n\n项目仓库（${dialog.project.path}）里的文件、分支和提交都不动；Crewforge 建的需求工作区会删掉，里面没提交的改动会丢。` : "";
+    if (!sure || !window.confirm(sure)) return;
+    setBusy(true); setError("");
+    try {
+      if (dialog.kind === "companyEdit") { await api.deleteCompany(dialog.company.id); onDeleted("company"); }
+      else if (dialog.kind === "projectEdit") { await api.deleteProject(dialog.project.id); onDeleted("project"); }
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  };
+
+  const title = { company: "新公司", project: "新项目", standards: "公司工程规范", companyEdit: "编辑公司", projectEdit: "项目设置" }[dialog.kind];
   const ready = dialog.kind === "standards" || (name.trim() !== "" && (dialog.kind !== "project" || (parent !== "" && folder.trim() !== "")));
 
   return (
     <Modal title={title} onClose={onClose} width={520}>
       <div className="form">
         {dialog.kind !== "standards" && <Field label="名称"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>}
-        {dialog.kind === "company" && <Field label="说明"><input value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+        {(dialog.kind === "company" || dialog.kind === "companyEdit") && <Field label="简介"><input value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+        {dialog.kind === "projectEdit" && <>
+          <Field label="简介" hint="给谁用、解决什么问题。只改 Crewforge 里的资料，项目里的 docs/范围.md 由角色维护。"><textarea value={text} onChange={(e) => setText(e.target.value)} /></Field>
+          <Field label="边界"><textarea value={scope} onChange={(e) => setScope(e.target.value)} placeholder={"做：…\n不做：…"} /></Field>
+          <Field label="所属公司"><select value={owner} onChange={(e) => setOwner(e.target.value)}>{companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></Field>
+          <Field label="仓库位置" hint="项目仓库放在这里，不能改。"><input value={dialog.project.path} readOnly /></Field>
+        </>}
         {dialog.kind === "standards" && <Field label="工程规范" hint="最多 100 行、5000 字。只影响之后新建的项目。"><textarea rows={14} style={{ maxHeight: 360 }} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
         {dialog.kind === "project" && <>
-          <Field label="目标"><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="这个项目给谁用、解决什么问题" /></Field>
+          <Field label="简介"><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="这个项目给谁用、解决什么问题" /></Field>
+          <Field label="边界" hint="做什么、不做什么。和简介一起写进项目第一版 docs/范围.md，之后由角色维护。"><textarea value={scope} onChange={(e) => setScope(e.target.value)} placeholder={"做：…\n不做：…"} /></Field>
           <Field label="放在哪个文件夹下">
             <div className="row">
               <input value={parent} onChange={(e) => setParent(e.target.value)} placeholder="/Users/…/workspace" />
@@ -850,6 +889,8 @@ function Dialogs({ dialog, onClose, onProject, onCompany, onDone }: {
         </>}
         {error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
         <div className="form-btns">
+          {(dialog.kind === "companyEdit" || dialog.kind === "projectEdit") && <button className="btn danger" disabled={busy} onClick={remove} title={dialog.kind === "companyEdit" ? "删除公司" : "从 Crewforge 移除项目（仓库不动）"} aria-label="删除"><StateIcon name="trash" /> 删除</button>}
+          <span className="spacer" />
           <button className="btn" onClick={onClose} title="取消" aria-label="取消"><StateIcon name="x" /></button>
           <button className="btn primary" disabled={!ready || busy} onClick={submit} title="确定" aria-label="确定"><StateIcon name="check" /></button>
         </div>

@@ -79,6 +79,8 @@ const EXECUTABLES: &[(&str, &str)] = &[
 pub(crate) struct Spec<'a> {
     pub name: &'a str,
     pub description: &'a str,
+    /// 边界（做什么、不做什么）；空的写“待补充”
+    pub scope: &'a str,
     pub standards: &'a str,
 }
 
@@ -117,6 +119,7 @@ pub(crate) fn create(root: &Path, spec: &Spec) -> Result<()> {
                 .replace("{{框架版本}}", PLAYBOOK_VERSION)
                 .replace("{{项目名}}", spec.name)
                 .replace("{{目标}}", description)
+                .replace("{{边界}}", if spec.scope.is_empty() { "做：待补充\n\n不做：待补充" } else { spec.scope })
         };
         files::write_atomic(&root.join(path), &content)?;
     }

@@ -388,7 +388,7 @@ mod tests {
             event("run_finished", NOW - 10 * DAY, json!({"role": "developer", "purpose": "implement", "engine": "claude", "cost_usd": 1.0, "duration_ms": 1000})),
             event("run_started", NOW, json!({})),
         ];
-        let projects = [Project { id: "p".into(), company_id: "c".into(), name: "商店".into(), description: String::new(), path: "/shop".into() }];
+        let projects = [Project { id: "p".into(), company_id: "c".into(), name: "商店".into(), description: String::new(), scope: String::new(), path: "/shop".into() }];
         records_from_files(&events, &projects, since, until)
     }
 

@@ -7,8 +7,13 @@ export const api = {
   createCompany: (name: string, description: string) => invoke<Company>("studio_create_company", { name, description }),
   standards: (companyId: string) => invoke<string>("studio_standards", { companyId }),
   setStandards: (companyId: string, content: string) => invoke<void>("studio_set_standards", { companyId, content }),
-  createProject: (companyId: string, name: string, description: string, path: string) =>
-    invoke<Project>("studio_create_project", { companyId, name, description, path }),
+  createProject: (companyId: string, name: string, description: string, scope: string, path: string) =>
+    invoke<Project>("studio_create_project", { companyId, name, description, scope, path }),
+  /** 公司和项目的基础资料（存在 Crewforge 里，不动项目仓库） */
+  updateCompany: (id: string, name: string, description: string) => invoke<Company>("studio_update_company", { id, name, description }),
+  deleteCompany: (id: string) => invoke<void>("studio_delete_company", { id }),
+  updateProject: (id: string, name: string, description: string, scope: string, companyId: string) => invoke<Project>("studio_update_project", { id, name, description, scope, companyId }),
+  deleteProject: (id: string) => invoke<void>("studio_delete_project", { id }),
   requirements: (projectId: string) => invoke<Summary[]>("studio_requirements", { projectId }),
   requirement: (projectId: string, requirement: string) => invoke<Detail>("studio_requirement", { projectId, requirement }),
   createRequirement: (projectId: string, name: string, level: string, goal: string) =>

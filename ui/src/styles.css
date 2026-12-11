@@ -503,3 +503,8 @@ button.u-cell:hover { background: var(--panel-2); }
 .gates-advice { margin: 14px auto; max-height: none; }
 .gates-advice .ask-head .spacer { flex: 1; }
 .gates-advice .btns { align-items: center; }
+
+/* 公司菜单里每家公司一行：名字 + 编辑 */
+.company-row { display: flex; align-items: center; }
+.company-row > button[role="menuitemradio"] { flex: 1; min-width: 0; }
+.form-btns .spacer { flex: 1; }

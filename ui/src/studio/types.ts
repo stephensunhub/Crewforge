@@ -1,6 +1,6 @@
 // crates/store、crates/studio 和 src-tauri/src/studio.rs 里结构的镜像
 export interface Company { id: string; name: string; description: string }
-export interface Project { id: string; company_id: string; name: string; description: string; path: string }
+export interface Project { id: string; company_id: string; name: string; description: string; /** 边界：做什么、不做什么（Crewforge 的基础资料） */ scope: string; path: string }
 export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string }
 export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "prereq" | "arch" | "stopped" | "chat" | "check" }
 export interface Quota { status: string; five_hour: number | null; seven_day: number | null; at: number }

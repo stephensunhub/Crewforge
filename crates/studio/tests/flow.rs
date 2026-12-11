@@ -1175,3 +1175,22 @@ async fn the_architect_suggests_what_to_do_with_gates_that_are_not_wired() {
     assert!(review.stale);
     assert!(!review.items.iter().any(|i| i.gate == "guard"));
 }
+
+/// 从 Crewforge 移除项目：Crewforge 建的工作区注销并删掉，分支和仓库都还在，登记删掉。
+#[tokio::test]
+async fn removing_a_project_cleans_up_crewforges_worktrees_but_keeps_the_repository() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    assert!(worktree.exists());
+
+    crewforge_studio::manage::delete_project(&mut f.app, &f.project.id).await.unwrap();
+    assert!(!worktree.exists() && !worktree.parent().unwrap().exists(), "工作区删掉");
+    assert!(!git(&f.project.path, &["worktree", "list"]).contains("001"), "从仓库里注销");
+    assert!(!git(&f.project.path, &["branch", "--list", "req/001"]).is_empty(), "分支保留");
+    assert!(f.project.path.join("docs/需求").is_dir(), "仓库不动");
+    assert!(f.app.projects().unwrap().is_empty(), "登记删掉");
+}
