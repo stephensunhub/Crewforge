@@ -6,6 +6,7 @@ import { api } from "./api";
 import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
+import { HumanText } from "./HumanText";
 import { DecisionCard, type Choice } from "./Question";
 import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
@@ -533,7 +534,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   return (
     <>
       <Stream version={`${status}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.error}`}>
-        {goal && <Bubble from="你"><Md text={goal} compact /></Bubble>}
+        {goal && <Bubble from="你"><HumanText text={goal} /></Bubble>}
         {/* 旧需求没有执行记录时，仍给出旧流程的复核意见 */}
         {entries.length === 0 && view.review && (
           <details className="chat-fold">
@@ -621,7 +622,7 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
           和架构师讨论项目的语言、版本、框架、基础设施和总体架构，也在这里改。只有这一个会话，之前聊过的选型和原因它都记得；会话太大会自动压缩，也可以手动压缩。它只改总体设计、技术地图和现行设计，改动列给你看，同意后才写进项目。会消耗模型额度。
         </div>
         {entries.length === 0
-          ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}><Md text={m.text} compact /></Bubble>)
+          ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}>{m.from === "人" ? <HumanText text={m.text} /> : <Md text={m.text} compact />}</Bubble>)
           : <Transcript entries={entries} live={live} running={running} />}
         {running && <Running onStop={onStop} />}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
@@ -684,7 +685,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
           {view.protected.length === 0 ? " 还没有登记高风险路径（quality-gates.json 的 protected），现在不会按路径拦截。" : ` 高风险路径：${view.protected.join("、")}。`}
         </div>
         {entries.length === 0
-          ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}><Md text={m.text} compact /></Bubble>)
+          ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}>{m.from === "人" ? <HumanText text={m.text} /> : <Md text={m.text} compact />}</Bubble>)
           : <Transcript entries={entries} live={live} running={running} />}
         {running && <Running onStop={onStop} />}
         {!running && view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}

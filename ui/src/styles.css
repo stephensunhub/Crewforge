@@ -252,6 +252,12 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .attachment-file > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .attachment-x { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 999px; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 85%, transparent); color: var(--fg, inherit); opacity: 0; }
 .attachment:hover .attachment-x, .attachment-x:focus-visible { opacity: 1; }
+.studio-message .attachments { margin-top: 6px; }
+.studio-message .attachment { height: 96px; max-width: 240px; }
+.studio-message .attachment img { max-width: 240px; }
+.attachment-pic { padding: 0; cursor: zoom-in; }
+.image-viewer { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 32px; background: color-mix(in srgb, #000 75%, transparent); cursor: zoom-out; }
+.image-viewer img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: var(--radius); }
 .composer.locked { opacity: .55; }
 .composer.locked:focus-within { border-color: var(--line-strong); box-shadow: none; }
 .composer > textarea:disabled { cursor: not-allowed; }

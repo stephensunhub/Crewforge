@@ -2,6 +2,7 @@
 import { useState, type ReactNode } from "react";
 import { Md, ROLE_ICON, StateIcon } from "../common";
 import type { Entry, Live } from "./types";
+import { HumanText } from "./HumanText";
 
 const ROLE: Record<string, string> = { architect: "架构师", tester: "测试", developer: "开发" };
 export const PURPOSE: Record<string, string> = { design: "写设计", review: "复核设计", check: "核对", cases: "写用例", split: "拆任务", revise: "按意见修改", discuss: "讨论", arch: "架构会话", compact: "压缩会话", setup: "搭测试框架", test: "写测试", implement: "实现", maps: "更新地图", vibe: "小改动", manual: "手动执行" };
@@ -98,7 +99,7 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
             const instruction = text(e.data.instruction);
             // 小改动里第一句就是人说的话；其余指令由系统生成，收起来
             if (purpose === "vibe" && !instruction.startsWith("系统检查")) {
-              return <div key={i} className="studio-message me"><div className="hint"><StateIcon name="person" label="你" /></div><Md text={instruction} compact /></div>;
+              return <div key={i} className="studio-message me"><div className="hint"><StateIcon name="person" label="你" /></div><HumanText text={instruction} /></div>;
             }
             return (
               <details key={i} className="run-start">

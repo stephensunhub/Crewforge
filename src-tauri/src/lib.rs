@@ -52,6 +52,7 @@ pub fn run() {
             studio::studio_arch_send,
             studio::studio_save_attachment,
             studio::studio_clipboard_files,
+            studio::studio_read_image,
             studio::studio_arch_accept,
             studio::studio_arch_compact,
             studio::studio_arch_discard,

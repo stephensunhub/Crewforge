@@ -57,6 +57,8 @@ export const api = {
   saveAttachment: async (file: File) => invoke<string>("studio_save_attachment", new Uint8Array(await file.arrayBuffer()), { headers: { "x-name": encodeURIComponent(file.name || "附件") } }),
   /** 剪贴板里 Finder 复制的文件路径；没有就是空的 */
   clipboardFiles: () => invoke<string[]>("studio_clipboard_files"),
+  /** 附件图片的字节，用来在对话里显示 */
+  readImage: (path: string) => invoke<ArrayBuffer>("studio_read_image", { path }),
   archAccept: (projectId: string) => invoke<void>("studio_arch_accept", { projectId }),
   archCompact: (projectId: string) => invoke<void>("studio_arch_compact", { projectId }),
   archResume: (projectId: string, requirement: string) => invoke<void>("studio_arch_resume", { projectId, requirement }),

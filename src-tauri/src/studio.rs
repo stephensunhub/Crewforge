@@ -1289,6 +1289,23 @@ pub async fn studio_clipboard_files() -> Result<Vec<String>> {
     serde_json::from_slice(&out.stdout).map_err(|e| format!("剪贴板内容格式不对：{e}"))
 }
 
+/// 对话里显示附件图片：只读常见图片扩展名、不超过 20 MB 的文件，原样返回字节。
+#[tauri::command]
+pub async fn studio_read_image(path: String) -> Result<tauri::ipc::Response> {
+    const IMAGE: [&str; 9] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "tif", "tiff"];
+    let p = PathBuf::from(&path);
+    let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    if !p.is_absolute() || !IMAGE.contains(&ext.as_str()) {
+        return Err("不是图片附件".into());
+    }
+    let meta = std::fs::metadata(&p).map_err(|e| format!("图片读不了：{e}"))?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err("图片太大，不显示".into());
+    }
+    let bytes = std::fs::read(&p).map_err(|e| format!("图片读不了：{e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
 /// 附件文件名：去掉路径分隔和控制字符，空的用“附件”。
 fn attachment_name(raw: &str) -> String {
     let n: String = raw.chars().filter(|c| !c.is_control()).map(|c| if c == '/' || c == '\\' || c == ':' { '-' } else { c }).collect();
