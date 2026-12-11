@@ -996,7 +996,11 @@ async fn a_wrongly_created_requirement_can_be_withdrawn() {
     std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("能下单和支付", "补 C-退款-029 的测试")).unwrap();
     commit_all(&f.project.path, "改目标");
 
+    // 002 停下过：撤掉后不再显示之前停下的原因
+    f.app.append_event("flow_failed", Some(&f.project.id), serde_json::json!({"requirement": "002", "error": "文档之间的引用或格式有问题"})).unwrap();
+    assert!(!flow::view(&f.app, &f.project, "002").unwrap().error.is_empty());
     let updated = flow::withdraw(&mut f.app, &f.project, "002", "架构师的理由被建成了需求").await.unwrap();
+    assert_eq!(flow::view(&f.app, &f.project, "002").unwrap().error, "", "撤掉的需求不显示旧的停下原因");
     assert_eq!(updated, ["001"], "依赖它的需求去掉这一项");
     assert_eq!(f.view().waiting_on, ["003"]);
     let text = std::fs::read_to_string(&path).unwrap();

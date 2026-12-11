@@ -292,7 +292,8 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         .and_then(|e| e.data["text"].as_str().map(str::to_string))
         .unwrap_or_default();
     let checks = latest_checks(app, project, id)?;
-    let error = stopped_because(app, project, id)?.or(broken).unwrap_or_default();
+    // 已经结束（撤掉、拆分、完成）的需求不再显示之前停下的原因：已经不会再继续了
+    let error = if finished(&requirement.status) { String::new() } else { stopped_because(app, project, id)?.or(broken).unwrap_or_default() };
     let proposals = match requirement.status.as_str() {
         CONFIRM_SPLIT => proposed(app, project, id, "split_suggested")?,
         CONFIRM_PREREQ => proposed(app, project, id, "prereq_suggested")?,
