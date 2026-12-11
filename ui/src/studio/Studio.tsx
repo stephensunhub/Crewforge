@@ -475,8 +475,8 @@ export default function Studio() {
                     显示不再做的需求（{droppedCount}）
                   </label>
                 )}
-                {/* 不再做的默认不显示；正在看的那个照样列出，免得点开后找不到 */}
-                {requirements.filter((r) => showDropped || !dropped(r.status) || r.id === requirement).map((r) => (
+                {/* 不再做的默认不显示（正在看的也一样） */}
+                {requirements.filter((r) => showDropped || !dropped(r.status)).map((r) => (
                   <div key={r.id}>
                     <button className={`nav-item ${dropped(r.status) ? "dropped" : ""} ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
                       <span className="scope-name">{r.id} {r.name}</span>
