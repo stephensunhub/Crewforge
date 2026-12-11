@@ -3143,7 +3143,7 @@ QA 的测试经验可以被全栈工程师检索。
   - `bugs_go_back_to_open_when_the_requirement_fixing_them_is_withdrawn`
   - `a_failed_final_merge_stays_in_review_and_can_be_retried`
 
-  全工作区测试、桌面端编译通过；clippy 在 studio 上没有新警告。
+  全工作区测试、桌面端编译通过。（更正：当时说 clippy 没有新警告不对，`requirement_ended` 的文档注释多了一条警告，20.197 改掉了。）
 - 没验证：
   - 界面实际操作。
   - 旧数据不自动修复：之前就被拆分了的前置，等它的需求要人在需求文件里改依赖；已经卡在“完成”的需求界面仍没有入口。
@@ -3159,4 +3159,14 @@ QA 的测试经验可以被全栈工程师检索。
 - 界面：bug 页点“修复”成功后才打开对话；交不了时停在 bug 页。
 - 测试：新增 `refusals_are_known_before_anything_runs`。全工作区测试、前端类型检查、桌面端编译通过。
 - 没做：后台已经跑起来之后的少见出错（比如提交 bug 状态时 git 失败）仍只写进动态。
+- 没验证：界面实际操作。
+
+### 20.197 其他原因阻塞时也能退回设计
+
+用户：在全局检查结果里选了下一条。症状：任务因为其他原因阻塞（比如开发改了测试），卡片里有“退回设计”，架构师的评估也可能推荐“改设计”，可一点就报“没有因要改架构或测试有误而阻塞的任务”。
+
+根因（实现层）：`reopen_design` 只认“需要改架构”“测试有误”和旧版“不改架构就要改设计”三种开头的阻塞，比卡片给出的选项窄。
+
+- `flow::reopen_design`：接受任意阻塞的任务。带给架构师的原因有评估时用评估，没有评估时用阻塞原因（去掉开头）。没有阻塞的任务时报“没有阻塞的任务，不用退回设计”。
+- 测试：新增 `a_task_blocked_for_another_reason_can_reopen_the_design`、`the_design_is_not_reopened_without_a_blocked_task`。全工作区测试通过。顺手改掉 20.195 留下的一条 clippy 文档注释警告。
 - 没验证：界面实际操作。

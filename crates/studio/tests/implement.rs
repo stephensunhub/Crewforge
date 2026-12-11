@@ -937,3 +937,35 @@ async fn a_failed_final_merge_stays_in_review_and_can_be_retried() {
     assert_eq!(Repo::open(&f.project.path).unwrap().requirement("001").unwrap().status, "完成", "主分支上也是完成");
     assert_eq!(f.runs("architect"), architect, "地图上次更新好了，不再重做");
 }
+
+/// 任务因为其他原因阻塞（开发改了测试），架构师评估说要改设计：卡片里的“退回设计”能用，带给架构师的是评估。
+#[tokio::test]
+async fn a_task_blocked_for_another_reason_can_reopen_the_design() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, &format!("{IMPLEMENT}; echo '# 改' >> tests/test_a.py"), "完成");
+    assert!(f.run().await.is_err());
+    let task = f.view().tasks.into_iter().find(|t| t.id == "001-1").unwrap();
+    assert!(task.blocked.contains("不能改的文件"), "{:?}", task.blocked);
+    f.fake(WRITE_TEST, IMPLEMENT, "结论：改设计。方案：设计里把测试夹具的位置写清楚");
+    assess::rerun(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().assessment.unwrap().verdict, "改设计");
+    flow::reopen_design(&mut f.app, &f.project, "001").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "设计", "{}", view.error);
+    assert!(view.tasks.is_empty(), "任务清单作废");
+    let reopened = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "design_reopened").unwrap();
+    assert_eq!(reopened.data["task"], "001-1");
+    assert!(reopened.data["reason"].as_str().unwrap().contains("测试夹具的位置"), "退回原因是评估全文");
+}
+
+/// 没有阻塞的任务时不能退回设计。
+#[tokio::test]
+async fn the_design_is_not_reopened_without_a_blocked_task() {
+    let mut f = fixture("M", true).await;
+    // 实施中、任务都没阻塞
+    Repo::open(&f.project.path).unwrap().set_requirement_status("001", flow::BUILDING).unwrap();
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-a", "--no-verify", "-m", "实施中"]);
+    let err = flow::reopen_design(&mut f.app, &f.project, "001").await.unwrap_err().to_string();
+    assert!(err.contains("没有阻塞的任务"), "{err}");
+    assert_eq!(f.view().summary.status, "实施中", "没动");
+}

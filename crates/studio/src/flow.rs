@@ -763,6 +763,7 @@ pub(crate) async fn dependents(app: &AppData, project: &Project, id: &str) -> Re
 /// 需求结束（完成、拆分、撤掉）后的统一收尾（docs/决策记录/需求结束后统一收尾.md），返回改了依赖的需求：
 /// - 依赖它的需求：拆分的改成依赖拆出的需求，撤掉的去掉这一项；完成的不用改（`unmet` 认完成）。
 /// - 由它接着修的 bug：按主分支上的结果改为待验证或退回未修复（`bugs::settle`）。
+///
 /// 状态要先在主分支上记好再调用；`dependents` 是动手前用 `dependents` 找齐的。
 pub(crate) async fn requirement_ended(app: &AppData, project: &Project, id: &str, ending: Ending<'_>, dependents: Vec<(PathBuf, Requirement)>) -> Result<Vec<String>> {
     let mut updated = Vec::new();
@@ -902,17 +903,18 @@ pub async fn reopen_design(app: &mut AppData, project: &Project, id: &str) -> Re
         bail!("现在的状态是“{}”，只有实施中才能退回设计", requirement.status);
     }
     let repo = Repo::open(&work.worktree)?;
-    // 因要改架构或测试有误而阻塞的任务（评估后人选了改设计），或旧版留下的“不改架构就要改设计”
+    // 阻塞的任务（要改架构、测试有误或其他原因，评估后人选了改设计），或旧版留下的“不改架构就要改设计”。
+    // 带给架构师的原因：有评估用评估，没有用阻塞原因
     let Some((task, reason)) = repo.tasks(id)?.into_iter().find_map(|t| {
         let blocked = t.blocked.as_deref().filter(|_| t.state == TaskState::Blocked)?;
         if let Some(reason) = blocked.strip_prefix(crate::implement::REDESIGN_PREFIX) {
             return Some((t.id, reason.trim().to_string()));
         }
-        let why = blocked.strip_prefix(ARCH_PREFIX).or_else(|| blocked.strip_prefix(crate::assess::TEST_DISPUTE_PREFIX))?.trim().to_string();
+        let why = blocked.strip_prefix(ARCH_PREFIX).or_else(|| blocked.strip_prefix(crate::assess::TEST_DISPUTE_PREFIX)).unwrap_or(blocked).trim().to_string();
         let assessed = crate::assess::latest(app, project, id, Some(&t.id)).ok().flatten().filter(|a| a.error.is_empty()).map(|a| a.text);
         Some((t.id, assessed.unwrap_or(why)))
     }) else {
-        bail!("没有因要改架构或测试有误而阻塞的任务");
+        bail!("没有阻塞的任务，不用退回设计");
     };
     ensure_clean(&work.worktree).await?;
     let text = std::fs::read_to_string(&requirement.path)?;
