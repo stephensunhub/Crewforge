@@ -999,13 +999,14 @@ async fn a_wrongly_created_requirement_can_be_withdrawn() {
     // 002 停下过：撤掉后不再显示之前停下的原因
     f.app.append_event("flow_failed", Some(&f.project.id), serde_json::json!({"requirement": "002", "error": "文档之间的引用或格式有问题"})).unwrap();
     assert!(!flow::view(&f.app, &f.project, "002").unwrap().error.is_empty());
-    let updated = flow::withdraw(&mut f.app, &f.project, "002", "架构师的理由被建成了需求").await.unwrap();
+    let updated = flow::withdraw(&mut f.app, &f.project, "002", "架构师的理由被建成了需求，C-退款-028 由 001 写").await.unwrap();
     assert_eq!(flow::view(&f.app, &f.project, "002").unwrap().error, "", "撤掉的需求不显示旧的停下原因");
     assert_eq!(updated, ["001"], "依赖它的需求去掉这一项");
     assert_eq!(f.view().waiting_on, ["003"]);
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("状态：已撤掉") && text.contains("架构师的理由被建成了需求") && text.contains("git show"), "{text}");
     assert!(!text.contains("C-退款-029"), "正文去掉，不再挡住文档检查");
+    assert!(text.contains("退款-028 由 001 写") && !text.contains("C-退款-028"), "原因里的用例编号去掉“C-”：占位留在主分支上，不能再挡住检查");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
     let all = flow::list(f.app.root(), &f.project).unwrap();
     assert_eq!(all.iter().find(|s| s.id == "002").unwrap().status, "已撤掉");
@@ -1103,9 +1104,11 @@ async fn requirements_on_main_do_not_cite_cases_that_main_does_not_have() {
     let view = f.view();
     assert_eq!(view.blocked_by.len(), 1);
     assert_eq!((view.blocked_by[0].id.as_str(), view.blocked_by[0].cases.clone()), ("002", vec!["C-退款-029".to_string()]));
-    assert_eq!(flow::fix_case_refs(&f.project, &["002".to_string()]).await.unwrap(), ["002"]);
+    assert_eq!(flow::fix_case_refs(&mut f.app, &f.project, "001", &["002".to_string()]).await.unwrap(), ["002"]);
+    assert_eq!(f.view().error, "", "改掉之后停下的原因算处理了，卡片和旧报错都不再显示");
+    assert!(f.view().blocked_by.is_empty());
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("补 退款-029 的测试") && !text.contains("C-退款-029"), "{text}");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "", "改完提交了");
-    assert!(flow::fix_case_refs(&f.project, &["002".to_string()]).await.unwrap().is_empty(), "没得改就不提交");
+    assert!(flow::fix_case_refs(&mut f.app, &f.project, "001", &["002".to_string()]).await.unwrap().is_empty(), "没得改就不提交");
 }

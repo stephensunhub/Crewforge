@@ -633,7 +633,9 @@ pub async fn withdraw(app: &mut AppData, project: &Project, id: &str, reason: &s
 
     let before = git(&project.path, &["rev-parse", "--short", "HEAD"]).await?;
     let relative = original.path.strip_prefix(&project.path).unwrap_or(&original.path).to_string_lossy().into_owned();
-    let reason = reason.trim();
+    // 占位里不写用例编号：它留在主分支上，引用的用例多半不在主分支上，会挡住检查（理由常引自架构师的回复）
+    let reason = without_case_ids(reason.trim());
+    let reason = reason.as_str();
     main.withdraw_requirement(id, reason, &format!("见提交 {before}（`git show {before}:{relative}`）。编号保留，不再分配。"))?;
     commit_file(&project.path, &original.path, &format!("撤掉需求 {id}：{}", if reason.is_empty() { original.name.as_str() } else { reason })).await?;
 
@@ -840,7 +842,7 @@ pub async fn decline_split(app: &mut AppData, project: &Project, id: &str) -> Re
 /// 一步走成了（停下过之后才记），见 [`record`]。
 const FLOW_OK: &str = "flow_ok";
 
-/// 最近一次停下的原因；之后又开始执行过、或有一步走成了就没有。
+/// 最近一次停下的原因；之后又开始执行过、有一步走成了、或原因已经处理了就没有。
 pub(crate) fn stopped_because(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
     Ok(app
         .events()?
@@ -848,7 +850,7 @@ pub(crate) fn stopped_because(app: &AppData, project: &Project, id: &str) -> Res
         .into_iter()
         .rev()
         .filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
-        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_started" | FLOW_OK))
+        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_started" | FLOW_OK | STOP_RESOLVED))
         .filter(|e| e.kind == "flow_failed")
         .and_then(|e| e.data["error"].as_str().map(str::to_string)))
 }
@@ -973,9 +975,17 @@ fn blockers(error: &str, id: &str, all: &[Requirement]) -> Vec<Blocker> {
     found
 }
 
+/// 文字里的用例编号都去掉“C-”前缀（C-功能-029 → 功能-029）：意思不变，检查脚本不再把它当引用。
+fn without_case_ids(text: &str) -> String {
+    case_refs(text).iter().fold(text.to_string(), |t, c| t.replace(c.as_str(), &c[2..]))
+}
+
+/// 停下的原因已经处理（比如挡住检查的引用已经改掉）：不再显示，点继续重试。
+const STOP_RESOLVED: &str = "stop_resolved";
+
 /// 把这些需求在主分支上的文档里、主分支上还没有的用例编号去掉“C-”前缀（C-功能-029 → 功能-029），各提交一次。
-/// 需求本身（状态、目标的意思）不变；挡住的需求下次检查前会把主分支并进来。返回改了的需求。
-pub async fn fix_case_refs(project: &Project, ids: &[String]) -> Result<Vec<String>> {
+/// 需求本身（状态、目标的意思）不变；被挡住的需求 `blocked` 的停下原因记为已处理，下次检查前会把主分支并进来。返回改了的需求。
+pub async fn fix_case_refs(app: &mut AppData, project: &Project, blocked: &str, ids: &[String]) -> Result<Vec<String>> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _guard = LOCK.lock().await;
     ensure_clean(&project.path).await?;
@@ -992,6 +1002,8 @@ pub async fn fix_case_refs(project: &Project, ids: &[String]) -> Result<Vec<Stri
         commit_file(&project.path, &path, &format!("需求 {id}：去掉主分支上还没有的用例编号 {}", missing.join("、"))).await?;
         changed.push(id.clone());
     }
+    // 这些需求的文档里已经没有挡路的引用（这次改掉的，或之前已经改过的）：停下的原因处理完了
+    app.append_event(STOP_RESOLVED, Some(&project.id), json!({"requirement": blocked, "fixed": ids}))?;
     Ok(changed)
 }
 

@@ -848,7 +848,7 @@ async fn a_test_step_blocked_by_another_requirements_document_does_not_go_to_the
     assert_eq!(f.view().blocked_by.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["002"]);
 
     // 系统在主分支上改掉编号；再继续时先并主分支，检查通过
-    assert_eq!(flow::fix_case_refs(&f.project, &["002".to_string()]).await.unwrap(), ["002"]);
+    assert_eq!(flow::fix_case_refs(&mut f.app, &f.project, "001", &["002".to_string()]).await.unwrap(), ["002"]);
     assert!(!std::fs::read_to_string(&path).unwrap().contains("C-退款-029"));
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);

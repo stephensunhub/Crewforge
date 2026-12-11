@@ -3031,3 +3031,10 @@ QA 的测试经验可以被全栈工程师检索。
 - `flow.rs`：`record` 在一步走成、而之前停下过时记 `flow_ok`；`stopped_because` 遇到它就不再给原因。集成测试 `a_test_step_blocked_by_another_requirements_document_does_not_go_to_the_developer` 补了断言。
 - 已经停在待审的旧数据（如 009）要等下一步（合并）走成后才清掉。
 - 验证：全工作区测试通过。
+
+### 20.186 撤掉的占位不再带用例编号；改掉引用后卡片消失
+
+用户：点系统建议卡片的“确认”没反应。查下来确认其实生效了（主分支上有去掉编号的提交，009 分支检查 0 个问题），但：①卡片按旧的停下原因显示，改完原因没清，看起来没反应；②这次挡路的是“已撤掉”的占位：撤掉时把架构师的理由原样写进占位，理由里带着 C-小镇迷宫-028/029，撤掉自己又造出了挡路的文件。
+
+- `flow.rs`：`withdraw` 写进占位的原因先去掉用例编号的“C-”（`without_case_ids`）；`fix_case_refs` 多了被挡住的需求，改完记 `stop_resolved`，`stopped_because` 遇到它不再给原因（卡片和旧报错一起消失，点继续重试）。Tauri `studio_fix_case_refs` 多一个 `requirement` 参数。
+- 测试：撤掉的原因里的编号去掉“C-”；改掉引用后 `error`、`blocked_by` 为空。全工作区测试通过。

@@ -675,7 +675,7 @@ export default function Studio() {
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
                   onWithdraw={() => act(() => api.withdraw(project.id, detail.view.summary.id))}
                   onKeep={() => act(() => api.tidyKeep(project.id, detail.view.summary.id))}
-                  onFixCaseRefs={(ids) => act(() => api.fixCaseRefs(project.id, ids))}
+                  onFixCaseRefs={(ids) => act(() => api.fixCaseRefs(project.id, detail.view.summary.id, ids))}
                   onOpenTidy={() => show(TIDY)}
                   onReassess={() => act(() => api.archReassess(project.id, detail.view.summary.id))}
                 />

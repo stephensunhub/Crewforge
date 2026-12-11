@@ -27,7 +27,7 @@ export const api = {
   /** 撤掉整理建议里勾选的需求，返回撤掉了的 */
   tidyApply: (projectId: string, ids: string[]) => invoke<string[]>("studio_tidy_apply", { projectId, ids }),
   /** 把挡住检查的别的需求文档里、主分支上还没有的用例编号去掉“C-” */
-  fixCaseRefs: (projectId: string, ids: string[]) => invoke<string[]>("studio_fix_case_refs", { projectId, ids }),
+  fixCaseRefs: (projectId: string, requirement: string, ids: string[]) => invoke<string[]>("studio_fix_case_refs", { projectId, requirement, ids }),
   /** 看了建议决定保留：这次整理里不再问 */
   tidyKeep: (projectId: string, requirement: string) => invoke<void>("studio_tidy_keep", { projectId, requirement }),
   /** 撤掉架构师建议撤掉（或要你定）的需求；没有建议的后端拒绝 */
