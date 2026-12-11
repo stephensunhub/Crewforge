@@ -114,6 +114,28 @@ export default function Studio() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [resumable, setResumable] = useState<ResumeTarget[]>([]);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  /** 右侧窗口的宽度：拖中间和右侧之间的分隔线改，记住；没拖过是 0（按默认规则） */
+  const [chatWidth, setChatWidth] = useState(() => Number(remembered("studio.chatWidth", "0")) || 0);
+  const dragChat = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const bar = e.currentTarget;
+    bar.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    let width = chatWidth;
+    const move = (ev: PointerEvent) => {
+      // 右侧窗口贴着窗口右边：宽度就是指针到右边的距离；最窄 300，最宽到窗口的 70%，中间还留得下
+      width = Math.round(Math.min(Math.max(window.innerWidth - ev.clientX, 300), window.innerWidth * 0.7));
+      setChatWidth(width);
+    };
+    const up = () => {
+      bar.removeEventListener("pointermove", move);
+      bar.removeEventListener("pointerup", up);
+      document.body.classList.remove("resizing");
+      if (width) remember("studio.chatWidth", String(width));
+    };
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", up);
+  };
   /** 代码块里点“在终端运行”的命令；key 每次加一，同一条命令再点也会再跑 */
   const [termRun, setTermRun] = useState<{ key: number; command: string }>({ key: 0, command: "" });
   /** 按“项目/需求或对话”存正在生成的文字 */
@@ -610,8 +632,9 @@ export default function Studio() {
             />
           )}
         </main>
+        {chatShown && <div className="splitter" onPointerDown={dragChat} onDoubleClick={() => { setChatWidth(0); remember("studio.chatWidth", "0"); }} title="拖动调整右侧窗口的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整右侧窗口宽度" />}
         {chatShown && (
-          <aside className="chat">
+          <aside className="chat" style={chatWidth ? { width: chatWidth } : undefined}>
             <div className="chat-head">
               {archChat ? (
                 <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? <StateIcon name="spinner" label="执行中" spin /> : "基础设施和总体架构"}</span></div>
