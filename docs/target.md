@@ -3115,6 +3115,6 @@ QA 的测试经验可以被全栈工程师检索。
 - `store`：`Project.scope`（边界，旧数据默认空）；`update_company`（重名拦住）、`delete_company`（名下有项目拒绝，公司规范一起删）、`create_project_with_scope`（`create_project` 调它，边界写进第一版 docs/范围.md）、`update_project`（名称、简介、边界、所属公司；不动仓库）、`delete_project`（只删登记）。模板 `范围.md` 的“做 / 不做”换成 `{{边界}}`，空时仍写“待补充”。
 - `studio`：`manage::delete_project`：注销并删掉 Crewforge 建的工作区（分支保留），`git worktree prune`，再删登记。
 - Tauri：四个命令；删项目时有东西在执行或终端接管（`Terminals::holds_project`）就拒绝。
-- 界面：公司菜单每家公司一个编辑（名称、简介、删除）；公司名右侧“项目设置”（名称、简介、边界、所属公司、只读的仓库位置、删除）；新建项目多一个“边界”，“目标”改叫“简介”。
+- 界面：公司菜单每家公司一个编辑（名称、简介、删除）；公司名右侧“项目设置”（名称、简介、边界、所属公司、只读的仓库位置、删除；补：同日挪到项目下拉框右边、改用笔图标，用户找不到齿轮）；新建项目多一个“边界”，“目标”改叫“简介”。
 - 测试：`companies_and_projects_can_be_edited_and_removed`（store）、`removing_a_project_cleans_up_crewforges_worktrees_but_keeps_the_repository`（studio）。全工作区测试、前端类型检查、桌面端编译通过。
 - 没验证：界面实际操作。

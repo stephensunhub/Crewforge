@@ -461,15 +461,17 @@ export default function Studio() {
         {leftOpen && (
           <aside className="nav">
             <div className="nav-project">
-              <select value={project ? projectId : ""} onChange={(e) => openProject(e.target.value)} aria-label="当前项目">
-                {!project && <option value="">{ownProjects.length > 0 ? "选一个项目" : "还没有项目"}</option>}
-                {ownProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </select>
+              <div className="nav-project-row">
+                <select value={project ? projectId : ""} onChange={(e) => openProject(e.target.value)} aria-label="当前项目">
+                  {!project && <option value="">{ownProjects.length > 0 ? "选一个项目" : "还没有项目"}</option>}
+                  {ownProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+                {project && <button className="link" onClick={() => setDialog({ kind: "projectEdit", project })} title="编辑项目：名称、简介、边界、所属公司，或删除" aria-label="编辑项目"><StateIcon name="pencil" /></button>}
+              </div>
               {company && (
                 <div className="nav-company">
                   <span className="scope-name" title={company.name}>{company.name}</span>
                   <button className="link" onClick={() => setDialog({ kind: "standards", company })} title="公司规范" aria-label="公司规范"><StateIcon name="shield" /></button>
-                  {project && <button className="link" onClick={() => setDialog({ kind: "projectEdit", project })} title="项目设置：名称、简介、边界、所属公司，或删除" aria-label="项目设置"><StateIcon name="gear" /></button>}
                   <button className="link" onClick={() => setDialog({ kind: "project", company })} title="新项目" aria-label="新项目"><StateIcon name="plus" /></button>
                 </div>
               )}

@@ -508,3 +508,7 @@ button.u-cell:hover { background: var(--panel-2); }
 .company-row { display: flex; align-items: center; }
 .company-row > button[role="menuitemradio"] { flex: 1; min-width: 0; }
 .form-btns .spacer { flex: 1; }
+
+/* 项目下拉框和它右边的“编辑项目” */
+.nav-project-row { display: flex; align-items: center; gap: 4px; }
+.nav-project-row select { flex: 1; min-width: 0; }
