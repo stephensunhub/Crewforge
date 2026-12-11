@@ -24,4 +24,4 @@
 
 ## 影响
 
-- `store`：`Project.scope`；`update_company`、`delete_company`、`create_project_with_scope`、`update_project`、`delete_project`；模板 `范围.md` 的 `{{边界}}`。`studio`：`manage::delete_project`（清工作区）。Tauri：`studio_update_company`、`studio_delete_company`、`studio_update_project`、`studio_delete_project`，`studio_create_project` 多了 `scope`。界面：公司菜单的编辑、项目设置、新建项目填边界。
+- `store`：`Project.scope`；`update_company`、`delete_company`、`create_project_with_scope`、`update_project`、`delete_project`；模板 `范围.md` 的 `{{边界}}`。`studio`：`manage::delete_project`（清工作区）。Tauri：`studio_update_company`、`studio_delete_company`、`studio_update_project`、`studio_delete_project`，`studio_create_project` 多了 `scope`。界面：左下角“公司”打开的“公司和项目”弹窗（`Companies.tsx`），增删改查和切换都在这里；新建项目填边界。

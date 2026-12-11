@@ -512,3 +512,12 @@ button.u-cell:hover { background: var(--panel-2); }
 /* 项目下拉框和它右边的“编辑项目” */
 .nav-project-row { display: flex; align-items: center; gap: 4px; }
 .nav-project-row select { flex: 1; min-width: 0; }
+
+/* 公司和项目的管理弹窗 */
+.manager { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; min-height: 360px; }
+.manager-list { display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); padding-right: 10px; }
+.manager-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; max-height: 70vh; overflow: auto; }
+.manager-section { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; }
+.manager-project { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
+.manager-project-head { display: flex; align-items: center; gap: 8px; }
+.manager-project-head .spacer, .manager .form-btns .spacer { flex: 1; }
