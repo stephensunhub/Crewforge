@@ -32,6 +32,8 @@ const ALL_CASES = "all-cases";
 const DOC = "doc:";
 const FILE = "file:";
 const STD = "std:";
+/** 规范里的“开发流程”页 */
+const FLOW = "flow:";
 const OVR = "ovr:";
 const SES = "ses:";
 const CAS = "cas:";
@@ -54,7 +56,6 @@ const ICONS = {
   left: "M2.5 3h11v10h-11zM6 3v10",
   right: "M2.5 3h11v10h-11zM10 3v10",
   bell: "M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3zM6.5 14a1.6 1.6 0 0 0 3 0",
-  flow: "M2 3.5h4v3H2zM10 3.5h4v3h-4zM6 5h4M12 6.5v3M10 9.5h4v3h-4zM2 9.5h4v3H2zM6 11h4",
   plus: "M8 3.5v9M3.5 8h9",
   spec: "M3 4l1.2 1.2L6.5 3M3 10l1.2 1.2L6.5 9M9 4h4.5M9 10h4.5",
   doc: "M4 2h5l3 3v9H4zM9 2v3h3M6 8.5h4M6 11h4",
@@ -121,8 +122,6 @@ export default function Studio() {
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
   const [inbox, setInbox] = useState(false);
-  /** 右上角“开发流程”面板 */
-  const [flowOpen, setFlowOpen] = useState(false);
   /** 没打开项目时的当前公司；打开项目后以项目所属公司为准 */
   const [companyId, setCompanyId] = useState(() => remembered("studio.company", ""));
   const [companyMenu, setCompanyMenu] = useState(false);
@@ -306,9 +305,10 @@ export default function Studio() {
   const casPicked = shown.startsWith(CAS) ? shown.slice(CAS.length) : null;
   const bugPicked = shown.startsWith(BUG) ? shown.slice(BUG.length) : null;
   const tidyPicked = shown === TIDY;
+  const flowPicked = shown === FLOW;
   const [showDropped, setShowDropped] = useState(() => remembered("crewforge.showDropped", "0") === "1");
   const droppedCount = requirements.filter((r) => dropped(r.status)).length;
-  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !tidyPicked && !shown.startsWith(OVR) && !shown.startsWith(SES);
+  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !tidyPicked && !flowPicked && !shown.startsWith(OVR) && !shown.startsWith(SES);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
   const sesPicked = shown.startsWith(SES) ? shown.slice(SES.length) : null;
@@ -378,14 +378,12 @@ export default function Studio() {
               ))}
             </div>
           )}
-          <button className={`icon-btn ${flowOpen ? "on" : ""}`} onClick={() => { setInbox(false); setFlowOpen((v) => !v); }} title="开发流程：每一步、会遇到的问题和分支，标出当前需求走到哪" aria-label="开发流程"><Icon name="flow" /></button>
-          <button className={`icon-btn ${inbox ? "on" : ""}`} onClick={() => { setFlowOpen(false); setInbox((v) => !v); }} title="待你处理" aria-label="待你处理">
+          <button className={`icon-btn ${inbox ? "on" : ""}`} onClick={() => setInbox((v) => !v)} title="待你处理" aria-label="待你处理">
             <Icon name="bell" />{waiting > 0 && <span className="count">{waiting}</span>}
           </button>
           <button className={`icon-btn ${terminalOpen ? "on" : ""}`} onClick={() => { setPage(""); setTerminalOpen((v) => !v); }} title={terminalOpen ? "收起终端（Ctrl+`）" : "打开终端（Ctrl+`）"} aria-label="终端"><Icon name="terminal" /></button>
           <button className={`icon-btn ${rightOpen ? "on" : ""}`} onClick={() => setRightOpen((v) => !v)} title={rightOpen ? "收起对话窗口" : "打开对话窗口"} aria-label="对话窗口"><Icon name="right" /></button>
         </div>
-        {flowOpen && <FlowGuide view={tab === "需求" && !composing && detail ? detail.view : null} onClose={() => setFlowOpen(false)} />}
         {inbox && (
           <div className="inbox">
             <div className="inbox-head">
@@ -545,6 +543,7 @@ export default function Studio() {
                   );
                 })}
               </> : tab === "规范" ? (standards ? <>
+                <button className={`nav-item ${!page && flowPicked ? "on" : ""}`} onClick={() => show(FLOW)} title="开发流程：每一步、会遇到的问题和分支，标出当前需求走到哪"><span className="scope-name">开发流程</span></button>
                 {["项目约定", "通用协议"].map((group) => (
                   <details key={group} className="nav-group" open>
                     <summary>{group}{group === "通用协议" && standards.version && <span className="nav-state">{standards.version}</span>}</summary>
@@ -581,6 +580,7 @@ export default function Studio() {
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
+            : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
             : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
             : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)} />

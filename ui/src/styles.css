@@ -474,10 +474,8 @@ button.u-cell:hover { background: var(--panel-2); }
 .tidy-item input, .tidy-keep { margin-top: 3px; width: 16px; flex: none; }
 .tidy-item .link { font-weight: 600; padding: 0; }
 
-/* 开发流程面板（右上角） */
-.flow-guide { position: absolute; right: 12px; top: calc(100% + 4px); z-index: 20; width: min(980px, calc(100vw - 48px)); max-height: 80vh; overflow: auto; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); padding: 12px 14px; box-shadow: 0 12px 32px rgba(0,0,0,.28); display: grid; gap: 10px; }
-.flow-head { display: flex; align-items: center; gap: 10px; }
-.flow-head .hint { flex: 1; }
+/* 开发流程（规范里的页面） */
+.flow-guide { display: grid; gap: 12px; align-content: start; }
 .flow-svg { width: 100%; height: auto; }
 .flow-node rect { fill: var(--bg); stroke: var(--line-strong); stroke-width: 1.2; }
 .flow-node.done rect { fill: color-mix(in srgb, var(--accent) 12%, var(--bg)); stroke: color-mix(in srgb, var(--accent) 45%, var(--line)); }

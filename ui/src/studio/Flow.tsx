@@ -1,6 +1,5 @@
 // 开发流程：主流程图（标出当前需求走到哪一步）+ 每一步会遇到的问题和分支（谁给建议、你做什么）+ 还要你自己处理的情况。
 // 流程变了要同步改这里和 docs/design-spec-vibe.md 第 5 节、docs/images/spec-vibe-flow.svg。
-import { StateIcon } from "../common";
 import type { View } from "./types";
 
 /** 主流程的步骤：状态 → 显示的名字。和需求页的进度条一致，多了“看改动合并”。 */
@@ -62,21 +61,24 @@ function stepOfView(view: View): number {
 
 const W = 96, H = 46, GAP = 22, PAD = 10;
 
-export function FlowGuide({ view, onClose }: { /** 当前打开的需求；没有是 null */ view: View | null; onClose: () => void }) {
+/** 规范里的“开发流程”页（中间区域）。 */
+export function FlowGuide({ view }: { /** 当前选中的需求；没有是 null */ view: View | null }) {
   const now = view ? stepOfView(view) : -1;
   const branch = view ? branchOf(view) : 0;
   const width = PAD * 2 + MAIN.length * W + (MAIN.length - 1) * GAP;
   const height = PAD * 2 + H + 30;
   const x = (i: number) => PAD + i * (W + GAP);
   return (
-    <div className="flow-guide" role="dialog" aria-label="开发流程">
-      <div className="flow-head">
+    <>
+    <div className="center-head">
+      <div className="center-title">
         <b>开发流程</b>
         <span className="hint">
-          {view ? <>需求 {view.summary.id} {view.summary.name}：{now >= 0 ? `在“${MAIN[now].label}”` : `“${view.summary.status}”，不在主流程上`}{branch > 0 && `，卡在分支 ${branch}`}</> : "打开一个需求，这里会标出它走到哪一步"}
+          {view ? <>需求 {view.summary.id} {view.summary.name}：{now >= 0 ? `在“${MAIN[now].label}”` : `“${view.summary.status}”，不在主流程上`}{branch > 0 && `，卡在分支 ${branch}`}</> : "在“需求”里选一个需求，这里会标出它走到哪一步"}
         </span>
-        <button className="link" onClick={onClose} title="关闭" aria-label="关闭"><StateIcon name="x" /></button>
       </div>
+    </div>
+    <div className="center-body flow-guide">
       <div className="hint">每一步做完都停下，等你点“继续”（点继续就是认可上一步）。AI 给建议、要你拍板的地方用卡片，推荐的默认选中。小改动走右边的 Vibe 对话，超出小事范围会转成需求。</div>
       <svg className="flow-svg" viewBox={`0 0 ${width} ${height}`} role="img" aria-label="主流程">
         <defs>
@@ -115,5 +117,6 @@ export function FlowGuide({ view, onClose }: { /** 当前打开的需求；没�
         <ul>{OPEN.map((o) => <li key={o}>{o}</li>)}</ul>
       </div>
     </div>
+    </>
   );
 }
