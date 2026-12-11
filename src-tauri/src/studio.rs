@@ -10,7 +10,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::{ARCH, REVIEW};
-use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, implement, sessions, standards, tidy, transcript, upgrade, vibe};
+use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, sessions, standards, tidy, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -174,6 +174,7 @@ enum Action {
     FixBug(String),
     Reassess,
     Tidy,
+    GatesReview,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -239,6 +240,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::FixBug(bug) => vibe::fix_bug(&mut app, &target, &bug, &host, &host).await,
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
             Action::Tidy => tidy::run(&mut app, &target, &host, &host).await,
+            Action::GatesReview => gates::run(&mut app, &target, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         let tidy = matches!(&result, Err(e) if e.downcast_ref::<flow::StructureProblems>().is_some_and(|p| p.in_other_requirements(&id)));
@@ -1018,6 +1020,37 @@ pub async fn studio_chat(studio: State<'_, Studio>, project_id: String) -> Resul
         view.diff = implement::diff(&app, &target, &view.id).await.map_err(text)?;
     }
     Ok(ChatDetail { view, running, activity })
+}
+
+/// 门禁建议：让架构师判断还没接入的门禁该接入、不适用还是保持待定（只看不改）。和整理需求共用只读工作区，不能同时跑。
+#[tauri::command]
+pub async fn studio_gates_review(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, REVIEW.to_string(), Action::GatesReview)
+}
+
+#[derive(Serialize)]
+pub struct GatesView {
+    review: gates::Review,
+    running: bool,
+}
+
+#[tauri::command]
+pub async fn studio_gates_view(studio: State<'_, Studio>, project_id: String) -> Result<GatesView> {
+    let app = data()?;
+    let review = gates::latest(&app, &project(&app, &project_id)?).map_err(text)?;
+    let running = studio.0.lock().unwrap().running.contains(&(project_id, REVIEW.to_string()));
+    Ok(GatesView { review, running })
+}
+
+/// 把人勾选的门禁建议交给开发，在对话模式里改（改检查配置会停下给人看）。
+#[tauri::command]
+pub async fn studio_gates_apply(handle: AppHandle, studio: State<'_, Studio>, project_id: String, gates: Vec<String>) -> Result<()> {
+    let app = data()?;
+    let review = gates::latest(&app, &project(&app, &project_id)?).map_err(text)?;
+    if gates.is_empty() {
+        return Err("没有勾选要改的门禁".into());
+    }
+    start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(gates::instruction_for(&review, &gates)))
 }
 
 #[tauri::command]

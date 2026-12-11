@@ -9,7 +9,7 @@ use std::path::Path;
 
 const GATES_FILE: &str = "quality-gates.json";
 const PROTOCOL: &[&str] = &["agent-playbook/core.md", "agent-playbook/playbooks/standards.md"];
-const GATES: &[(&str, &str)] = &[("unit", "单元测试"), ("arch", "架构检查"), ("guard", "规则守卫"), ("e2e", "端到端测试"), ("ci", "持续集成")];
+pub(crate) const GATES: &[(&str, &str)] = &[("unit", "单元测试"), ("arch", "架构检查"), ("guard", "规则守卫"), ("e2e", "端到端测试"), ("ci", "持续集成")];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Doc {

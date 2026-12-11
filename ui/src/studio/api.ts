@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView } from "./types";
+import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -26,6 +26,11 @@ export const api = {
   tidyView: (projectId: string) => invoke<TidyView>("studio_tidy_view", { projectId }),
   /** 撤掉整理建议里勾选的需求，返回撤掉了的 */
   tidyApply: (projectId: string, ids: string[]) => invoke<string[]>("studio_tidy_apply", { projectId, ids }),
+  /** 门禁建议：架构师判断还没接入的门禁 */
+  gatesReview: (projectId: string) => invoke<void>("studio_gates_review", { projectId }),
+  gatesView: (projectId: string) => invoke<GatesView>("studio_gates_view", { projectId }),
+  /** 把勾选的门禁建议交给开发在对话里改 */
+  gatesApply: (projectId: string, gates: string[]) => invoke<void>("studio_gates_apply", { projectId, gates }),
   /** 把挡住检查的别的需求文档里、主分支上还没有的用例编号去掉“C-” */
   fixCaseRefs: (projectId: string, requirement: string, ids: string[]) => invoke<string[]>("studio_fix_case_refs", { projectId, requirement, ids }),
   /** 看了建议决定保留：这次整理里不再问 */

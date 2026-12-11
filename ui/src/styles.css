@@ -498,3 +498,8 @@ button.u-cell:hover { background: var(--panel-2); }
 .flow-table td:nth-child(-n+2), .flow-table th:nth-child(-n+2) { white-space: nowrap; }
 .flow-table tr.hit td { background: var(--accent-soft); }
 .flow-open ul { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--text-2); }
+
+/* 门禁建议 */
+.gates-advice { margin: 14px auto; max-height: none; }
+.gates-advice .ask-head .spacer { flex: 1; }
+.gates-advice .btns { align-items: center; }

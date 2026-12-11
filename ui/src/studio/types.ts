@@ -151,3 +151,6 @@ export interface AgentSession {
 /** 整理需求：架构师对一个需求的建议 */
 export interface TidyItem { id: string; name: string; status: string; verdict: "撤掉" | "保留" | "要你定"; reason: string }
 export interface TidyView { review: { items: TidyItem[]; text: string; error: string; at: number }; running: boolean; activity: string[] }
+
+/** 门禁建议 */
+export interface GatesView { review: { items: { gate: string; label: string; verdict: string; reason: string }[]; text: string; error: string; at: number; stale: boolean }; running: boolean }

@@ -1144,3 +1144,34 @@ async fn check_problems_are_summed_up_by_the_architect_into_one_recommendation()
     assert!(f.view().check_route.is_none());
     assert!(f.messages().lines().last().unwrap_or("").contains("集成测试的分工"), "改的时候也知道集成测试的分工");
 }
+
+/// 门禁建议：架构师的名单。
+const GATES_ADVICE: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"- guard 接入：scripts/check 里已经调用 guard.py\n- e2e 不适用：集成测试由 AI 测试员按用例实测\n- ci 保持待定：没有远程仓库\n- arch 保持待定：还没有能机检的约束","usage":{}}'; exit 0"#;
+
+#[tokio::test]
+async fn the_architect_suggests_what_to_do_with_gates_that_are_not_wired() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    assert_eq!(crewforge_studio::gates::latest(&f.app, &f.project).unwrap(), crewforge_studio::gates::Review::default(), "还没判断过");
+    f.fake(GATES_ADVICE, "true", TESTER, SPLIT);
+    crewforge_studio::gates::run(&mut f.app, &f.project, &Deny, &seen).await.unwrap();
+    assert!(f.messages().contains("没有远程仓库") && f.messages().contains("guard（规则守卫）"), "告诉架构师有没有远程仓库、哪些门禁没接入");
+    let review = crewforge_studio::gates::latest(&f.app, &f.project).unwrap();
+    assert!(review.error.is_empty() && !review.stale, "{review:?}");
+    let got: Vec<(&str, &str)> = review.items.iter().map(|i| (i.gate.as_str(), i.verdict.as_str())).collect();
+    assert_eq!(got, [("guard", "接入"), ("e2e", "不适用"), ("ci", "保持待定"), ("arch", "保持待定")]);
+
+    // 交给开发的话：只带勾选的、要动手的（保持待定的不带）
+    let text = crewforge_studio::gates::instruction_for(&review, &["guard".to_string(), "e2e".to_string(), "ci".to_string()]);
+    assert!(text.contains("规则守卫（guard）：接入") && text.contains("端到端测试（e2e）：标为不适用，原因写：集成测试由 AI 测试员按用例实测"), "{text}");
+    assert!(!text.contains("持续集成"), "保持待定的不交出去");
+
+    // 门禁配置改过：建议标为过期；接入了的不再列
+    let path = f.project.path.join("quality-gates.json");
+    let mut config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["gates"]["guard"]["status"] = serde_json::json!("已接入");
+    std::fs::write(&path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
+    let review = crewforge_studio::gates::latest(&f.app, &f.project).unwrap();
+    assert!(review.stale);
+    assert!(!review.items.iter().any(|i| i.gate == "guard"));
+}

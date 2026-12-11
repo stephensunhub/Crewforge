@@ -9,6 +9,7 @@ pub mod cases;
 pub mod docs;
 pub mod files;
 pub mod flow;
+pub mod gates;
 pub mod implement;
 pub mod maps;
 pub mod prompt;
