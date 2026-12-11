@@ -837,7 +837,10 @@ pub async fn decline_split(app: &mut AppData, project: &Project, id: &str) -> Re
     set_status(&worktree, id, DESIGN).await
 }
 
-/// 最近一次停下的原因；之后又开始执行过就没有。
+/// 一步走成了（停下过之后才记），见 [`record`]。
+const FLOW_OK: &str = "flow_ok";
+
+/// 最近一次停下的原因；之后又开始执行过、或有一步走成了就没有。
 pub(crate) fn stopped_because(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
     Ok(app
         .events()?
@@ -845,7 +848,7 @@ pub(crate) fn stopped_because(app: &AppData, project: &Project, id: &str) -> Res
         .into_iter()
         .rev()
         .filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
-        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_started"))
+        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_started" | FLOW_OK))
         .filter(|e| e.kind == "flow_failed")
         .and_then(|e| e.data["error"].as_str().map(str::to_string)))
 }
@@ -1347,8 +1350,11 @@ async fn step<A: Approver>(
 }
 
 pub(crate) fn record(app: &mut AppData, project: &Project, id: &str, result: Result<()>, observer: &dyn Observer) -> Result<()> {
-    if let Err(e) = &result {
-        app.append_event("flow_failed", Some(&project.id), json!({"requirement": id, "error": format!("{e:#}"), "not_run": e.is::<NotRun>()}))?;
+    match &result {
+        Err(e) => app.append_event("flow_failed", Some(&project.id), json!({"requirement": id, "error": format!("{e:#}"), "not_run": e.is::<NotRun>()}))?,
+        // 这一步走成了：之前停下的原因不再显示。有的步骤不启动角色（比如测试一步只跑检查），光看“又开始执行”清不掉
+        Ok(()) if stopped_because(app, project, id)?.is_some() => app.append_event(FLOW_OK, Some(&project.id), json!({"requirement": id}))?,
+        Ok(()) => {}
     }
     observer.changed();
     result

@@ -3023,3 +3023,11 @@ QA 的测试经验可以被全栈工程师检索。
 - Tauri：`studio_fix_case_refs`。界面：下一步一栏的“系统建议”卡片（改掉这些引用（推荐）/ 先去整理需求）。
 - 测试：`case_refs` 单元测试；集成测试 `requirements_on_main_do_not_cite_cases_that_main_does_not_have`（新建拒绝、补前置一个不建、认出挡住的需求、改掉并提交、没得改不提交）、`a_test_step_blocked_by_another_requirements_document_does_not_go_to_the_developer`（真实检查脚本：不调开发、改掉后先并主分支再检查、进入待审；去掉这次的检查后该测试失败）。全工作区测试、前端类型检查、桌面端编译通过。
 - 没验证：Three.js 小游戏上的实际效果（009 下一步一栏应出现卡片）。
+
+### 20.185 一步走成了就不再显示之前停下的原因
+
+用户截图：009 测试通过、进入待审，上面还显示之前开发那段“测试有误、请人决定”的红色报错。停下的原因原来只在“又开始执行”（`run_started`）后清掉，测试一步通过时只跑检查、不启动角色，清不掉。
+
+- `flow.rs`：`record` 在一步走成、而之前停下过时记 `flow_ok`；`stopped_because` 遇到它就不再给原因。集成测试 `a_test_step_blocked_by_another_requirements_document_does_not_go_to_the_developer` 补了断言。
+- 已经停在待审的旧数据（如 009）要等下一步（合并）走成后才清掉。
+- 验证：全工作区测试通过。

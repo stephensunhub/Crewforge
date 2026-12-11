@@ -853,4 +853,6 @@ async fn a_test_step_blocked_by_another_requirements_document_does_not_go_to_the
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
     assert_eq!(f.runs("developer"), developer);
+    assert_eq!(f.view().error, "", "这一步走成了，之前停下的原因不再显示（测试一步不启动角色，光看“又开始执行”清不掉）");
+    assert!(f.view().blocked_by.is_empty());
 }
