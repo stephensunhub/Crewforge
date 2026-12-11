@@ -58,6 +58,10 @@ pub const DECISIONS: &str = "## 待提出人决定";
 /// 回复以它开头表示需要先改架构，后面写原因。设计阶段是架构师说，实施阶段是开发说。
 pub const ARCH_PREFIX: &str = "需要改架构：";
 
+/// 集成测试由谁做（docs/决策记录/集成测试只由AI驱动.md）。测试角色写用例时照此做；架构师写设计、拆任务、核对时也要知道，
+/// 否则会在停止条件和任务里要求集成用例有自动测试、安排人写 e2e，和测试角色的分工对不上，核对时三方都报出来。
+pub const INTEGRATION_RULE: &str = "集成测试的分工：类型是“集成”的用例只写用例文档，不写自动测试代码（不写 e2e 脚本），由 AI 测试员对照用例操作真实的产品来测；只有“单元”用例写单元测试。所以需求的停止条件里不要要求集成用例“有自动测试”，写成“AI 测试员按用例实测通过”；任务里也不要安排谁写 e2e 测试，验证写“AI 测试员按用例实测”。项目里已有的 e2e 脚本不用删，AI 测试员可以拿来用。";
+
 /// 写用例和测试最多让测试角色做几次
 const CASE_ATTEMPTS: usize = 3;
 const SPLIT_PREFIX: &str = "需要拆需求：";
@@ -132,6 +136,22 @@ pub struct CaseItem {
     pub result: String,
 }
 
+/// 核对有问题后架构师的汇总：交给谁、带什么意见（docs/决策记录/核对有问题由架构师汇总推荐.md）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct CheckRoute {
+    /// 交给架构师 | 交给测试 | 不用改；认不出是空
+    pub verdict: String,
+    /// 交给那个角色的修改意见（能直接照做）
+    pub comment: String,
+    pub reason: String,
+    /// 汇总没做成的原因；做成了是空
+    pub error: String,
+}
+
+pub const ROUTE_ARCHITECT: &str = "交给架构师";
+pub const ROUTE_TESTER: &str = "交给测试";
+pub const ROUTE_NONE: &str = "不用改";
+
 /// 三方核对里一个角色的意见。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CheckItem {
@@ -192,6 +212,8 @@ pub struct View {
     pub review: String,
     /// 最近一轮三方核对的意见；还没核对过是空
     pub checks: Vec<CheckItem>,
+    /// 核对有问题时架构师的汇总推荐；不在“核对有问题”或还没汇总是 None
+    pub check_route: Option<CheckRoute>,
     /// 最近一次停下的原因；之后又开始执行就清掉
     pub error: String,
     /// 停下的原因是别的需求文档引用了主分支上还没有的用例：是哪些需求、哪些编号（可以让系统改掉）
@@ -349,6 +371,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         .and_then(|e| e.data["text"].as_str().map(str::to_string))
         .unwrap_or_default();
     let checks = latest_checks(app, project, id)?;
+    let check_route = if requirement.status == CHECK_ISSUES { latest_route(app, project, id)? } else { None };
     // 已经结束（撤掉、拆分、完成）的需求不再显示之前停下的原因：已经不会再继续了
     let error = if finished(&requirement.status) { String::new() } else { stopped_because(app, project, id)?.or(broken).unwrap_or_default() };
     let blocked_by = if error.is_empty() { Vec::new() } else { blockers(&error, id, &Repo::open(&project.path)?.requirements()?) };
@@ -421,6 +444,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         },
         review,
         checks,
+        check_route,
         error,
         blocked_by,
         branch: format!("req/{id}"),
@@ -442,6 +466,73 @@ fn latest_checks(app: &AppData, project: &Project, id: &str) -> Result<Vec<Check
         Some(event) => serde_json::from_value(event.data["results"].clone()).context("核对意见的记录读不出来"),
         None => Ok(Vec::new()),
     }
+}
+
+/// 最近一次核对之后的汇总（之前核对的汇总不算）。
+fn latest_route(app: &AppData, project: &Project, id: &str) -> Result<Option<CheckRoute>> {
+    let event = app
+        .events()?
+        .events
+        .into_iter()
+        .rev()
+        .filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
+        .find(|e| matches!(e.kind.as_str(), "check" | "check_routed" | "check_route_failed"));
+    Ok(event.and_then(|e| match e.kind.as_str() {
+        "check_routed" => Some(CheckRoute {
+            verdict: e.data["verdict"].as_str().unwrap_or_default().into(),
+            comment: e.data["comment"].as_str().unwrap_or_default().into(),
+            reason: e.data["reason"].as_str().unwrap_or_default().into(),
+            error: String::new(),
+        }),
+        "check_route_failed" => Some(CheckRoute { error: e.data["error"].as_str().unwrap_or_default().into(), ..Default::default() }),
+        _ => None,
+    }))
+}
+
+/// 核对有问题：让架构师（只看不改）把三方意见汇总成一个推荐，人在卡片里确认。汇总做不成只记原因，不影响已经停下的状态。
+pub(crate) async fn route_check<A: Approver>(app: &mut AppData, project: &Project, id: &str, results: &[CheckItem], approver: &A, observer: &dyn Observer) -> Result<()> {
+    let issues: Vec<String> = results.iter().filter(|c| !c.ok).map(|c| format!("## {}的意见\n\n{}", c.role, c.text)).collect();
+    let instruction = format!(
+        "三方核对发现了问题，下面是各方的意见。你是架构师，在提出人决定之前把它们汇总成一个推荐：只看不改任何文件，不裁决，由提出人定。\n\n\
+         {INTEGRATION_RULE}按这条分工判断意见是否成立：要求集成用例写自动测试的意见不成立，问题在停止条件或任务写错了。\n\n\
+         回复第一行写“结论：”加下面之一（只写一个）：\n\
+         - {ROUTE_ARCHITECT}：要改设计、任务清单或需求的停止条件（同时涉及测试的，也先交给架构师，测试之后跟着改）。\n\
+         - {ROUTE_TESTER}：只要改用例或单元测试。\n\
+         - {ROUTE_NONE}：意见都不成立，或不影响实施。\n\n\
+         之后写两段：\n\
+         意见：交给那个角色的修改意见，逐条写清改哪份文件、改成什么，能直接照做（{ROUTE_NONE}的写“无”）。\n\
+         理由：为什么这样推荐，哪些意见成立、哪些不成立。\n\n{}",
+        issues.join("\n\n")
+    );
+    let request = Request { project, target: id, role: Role::Architect, instruction: &instruction, mode: Mode::ReadOnly, purpose: "check_route" };
+    observer.changed();
+    let outcome = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await;
+    let failed = match &outcome {
+        Err(e) => Some(format!("{e:#}")),
+        Ok(out) if out.result.is_error => Some(format!("架构师的会话以错误结束：{}", out.result.error_reason())),
+        Ok(out) if !out.forbidden.is_empty() => Some(format!("架构师改了文件（汇总只看不改）：{}", out.forbidden.join("、"))),
+        Ok(_) => None,
+    };
+    if let Ok(out) = &outcome {
+        discard(&prepare_worktree(app.root(), &project.path, id).await?.0, &out.forbidden).await?;
+    }
+    match (failed, outcome) {
+        (Some(error), _) => app.append_event("check_route_failed", Some(&project.id), json!({"requirement": id, "error": error}))?,
+        (None, Ok(out)) => {
+            let text = out.result.text.trim().to_string();
+            let first = text.lines().next().unwrap_or("").trim().trim_start_matches("结论").trim_start_matches(['：', ':']).trim();
+            let verdict = [ROUTE_ARCHITECT, ROUTE_TESTER, ROUTE_NONE].into_iter().find(|v| first.starts_with(v)).unwrap_or("");
+            let part = |name: &str, next: &str| {
+                let after = text.split_once(&format!("{name}：")).or_else(|| text.split_once(&format!("{name}:"))).map(|(_, rest)| rest).unwrap_or("");
+                let end = [format!("\n{next}："), format!("\n{next}:")].iter().filter_map(|m| after.find(m.as_str())).min().unwrap_or(after.len());
+                after[..end].trim().to_string()
+            };
+            app.append_event("check_routed", Some(&project.id), json!({"requirement": id, "verdict": verdict, "comment": part("意见", "理由"), "reason": part("理由", "意见"), "text": text}))?
+        }
+        (None, Err(_)) => unreachable!("没出错就有结果"),
+    }
+    observer.changed();
+    Ok(())
 }
 
 /// `heading` 那一行之后、下一个一级或二级标题之前的内容（去掉首尾空行）；没有这一节是空。
@@ -909,7 +1000,7 @@ pub async fn revise<A: Approver>(
             bail!("现在的状态是“{status}”，拆任务之后只有核对时能在这里修改设计、任务、用例和测试");
         }
         let design = design_path(&repo.requirement(id)?)?;
-        let mut instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档（测试角色还包括按用例写的测试），并说明改了什么。这个需求的设计是 {design}。不要改状态。");
+        let mut instruction = format!("需求提出人的意见：\n{comment}\n\n按意见修改你负责的文档（测试角色还包括按用例写的测试），并说明改了什么。这个需求的设计是 {design}。不要改状态。\n\n{INTEGRATION_RULE}");
         if checking {
             let file = repo.requirement(id)?.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
             instruction.push_str(&format!("\n\n任务已经拆好（docs/任务/{file}）。改了设计或用例时，架构师要同时改任务清单（格式不变，每个用例至少被一个任务覆盖）。"));
@@ -1102,7 +1193,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             let mut instruction = if scaffold {
                 format!("整理这个需求并写设计。这是搭项目骨架的需求，需求和它的任务都由你（架构师）来做。依据是总体设计（docs/技术设计/总体设计.md，已经定好，不要改它）。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：要建哪些目录、模块和配置，构建、运行、测试的命令，测试框架和测试门禁怎么接（scripts/check、quality-gates.json、knowledge-map.json），怎么验证骨架可用。这一步不改 docs/技术设计/ 和地图，不写代码，不拆任务，不改状态。总体设计里没说清、你替提出人定下的地方要列出来。")
             } else {
-                format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。")
+                format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。\n\n{INTEGRATION_RULE}")
             };
             let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
             let arch_declined = app.events()?.events.iter().any(|e| e.kind == "arch_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
@@ -1252,6 +1343,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 } else {
                     instruction
                 };
+                instruction.push_str(&format!("\n\n{INTEGRATION_RULE}"));
                 instruction.push_str(&format!("\n\n替提出人定下、要他确认的事项，写在任务清单最后的 `{DECISIONS}` 一节（每项一行；没有就不写这一节），开始实施前会单独列给他看。"));
                 let all = list(app.root(), project)?;
                 let declined_here = app.events()?.events.iter().any(|e| e.kind == "prereq_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id && e.data["stage"] == "split");
@@ -1301,7 +1393,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             let design = design_path(&requirement)?;
             let common = format!(
                 "任务已经拆好，开始实现之前，架构师、测试、开发一起核对一遍。核对的内容：总体设计（docs/技术设计/总体设计.md，没有就跳过）、需求文件、这个需求的设计 {design}、任务清单 docs/任务/{file}、用例（docs/用例/ 里“需求”是 {id} 的）和按用例写的测试。只看不改。\n\
-                 回复第一行只写“{CHECK_PASS}”或“有问题”。有问题时之后逐条列出：问题在哪份文档、是什么、严重程度、建议谁改（架构师改设计或任务，测试改用例或测试）。不是问题的建议不要列。"
+                 回复第一行只写“{CHECK_PASS}”或“有问题”。有问题时之后逐条列出：问题在哪份文档、是什么、严重程度、建议谁改（架构师改设计或任务，测试改用例或测试）。不是问题的建议不要列。\n\n{INTEGRATION_RULE}集成用例没有自动测试不算问题；停止条件或任务里要求集成用例写自动测试，才是问题（建议架构师改）。"
             );
             let focus = [
                 (Role::Architect, "你重点看：需求、设计和总体设计是否一致；任务是否覆盖设计里的全部改动，和设计对得上。"),
@@ -1322,6 +1414,10 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             let passed = results.iter().all(|c| c.ok);
             app.append_event("check", Some(&project.id), json!({"requirement": id, "results": results}))?;
             set_status(&worktree, id, if passed { READY } else { CHECK_ISSUES }).await?;
+            if !passed {
+                // 先停在“核对有问题”，再让架构师汇总推荐：汇总做不成也不影响停下的状态
+                route_check(app, project, id, &results, approver, observer).await?;
+            }
         }
         CHECK_ISSUES => {
             // 人看过核对意见，决定不改：进入任务就绪

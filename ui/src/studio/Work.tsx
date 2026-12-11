@@ -445,6 +445,25 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const reassess = <button className="btn" onClick={onReassess} title="让架构师重新评估这个提案（只看不改）"><StateIcon name="search" /> 重做评估</button>;
   /** 带评估去架构会话：评估里的方案也一起预填 */
   const toArch = (reason: string) => onGoArch(assessment && !assessment.error && assessment.text ? `${reason}\n\n架构师的评估：\n${assessment.text}` : reason);
+  /** 核对有问题：架构师把三方意见汇总成一个推荐（交给谁、带什么意见），人在卡片里确认 */
+  const route = view.check_route;
+  const routeComment = route && !route.error && route.comment && route.comment !== "无" ? route.comment : "";
+  const checkCard = (
+    <DecisionCard key={`check/${route?.verdict ?? ""}/${route?.comment.length ?? 0}/${route?.error ?? ""}`} who="架构师" recommended={route && !route.error ? route.verdict : undefined}
+      question="三方核对发现了问题（各方意见在中间的“核对意见”）。怎么处理？"
+      detail={<>
+        {view.checks.filter((c) => !c.ok).map((c) => <details key={c.role} className="chat-fold"><summary>{c.role}：有问题</summary><Md text={c.text} compact /></details>)}
+        {!route ? <div className="note warn">架构师还没汇总（可能还在汇总，或这次核对出自旧版本）。可以直接选，意见会带上全部核对意见。</div>
+          : route.error ? <div className="note warn">架构师的汇总没做成：{route.error}。可以直接选，意见会带上全部核对意见。</div>
+          : <details className="chat-fold" open><summary>汇总：{route.verdict || "（没写出明确结论）"}</summary>{route.reason && <Md text={`**理由**\n\n${route.reason}`} compact />}{routeComment && <Md text={`**要交出去的意见**\n\n${routeComment}`} compact />}</details>}
+      </>}
+      choices={[
+        { key: "交给架构师", label: "交给架构师：改设计、任务或停止条件", description: "带着汇总的意见和全部核对意见；改完回到核对再看一轮", run: () => void onRevise("架构师", routeComment || "按核对意见修改设计和任务。") },
+        { key: "交给测试", label: "交给测试：改用例或测试", description: "带着汇总的意见和全部核对意见；改完回到核对再看一轮", run: () => void onRevise("测试", routeComment || "按核对意见修改用例和测试。") },
+        { key: "不用改", label: "不用改，进入任务就绪", description: "意见不影响实施，直接开始", run: onAdvance },
+      ]}
+      footnote="不想照这些选项做，也可以在下面的输入框写自己的意见交给架构师或测试。" />
+  );
   const [say, button]: [ReactNode, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
     : status === "待确认前置" ? ["架构师认为这个需求缺前置需求：它用到的能力，别的需求还没有做出来。建议先补下面的需求并做完，这个需求等着。可以改名称和目标、去掉不要的，或者不补，按现有的写：", null]
     : status === "等前置" ? (view.waiting_on.length > 0
@@ -468,10 +487,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "用例" ? ["设计写好了，在左边看。点继续就等于认可设计，下一步：测试写用例和测试代码（先让它们失败）。想改设计，直接在下面说。", act("继续：写用例和测试", onAdvance)]
     : status === "拆任务" || status === "待批准" || status === "复核" ? ["用例和测试写好了，在左边看。点继续就等于认可设计、用例和测试，下一步：架构师拆任务，拆完三方核对。想改，直接在下面说。", act("继续：拆任务", onAdvance)]
     : status === "核对" ? ["任务拆好了，在左边看。下一步：架构师、测试、开发一起核对总体设计、需求、设计、任务和用例（只看不改），都通过就进入任务就绪。想先改，直接在下面说。", act("继续：三方核对", onAdvance)]
-    : status === "核对有问题" ? [<>
-        <div>核对发现了问题，详细看中间的“核对意见”。在下面写意见交给架构师（设计、任务）或测试（用例、测试），核对意见会一起带上，改完回到核对再看一轮；觉得不用改，点继续进入任务就绪。</div>
-        {view.checks.map((c) => <div key={c.role} className={`note ${c.ok ? "" : "warn"}`}><b>{c.role}：{c.ok ? "核对通过" : "有问题"}</b>{!c.ok && <Md text={c.text} compact />}</div>)}
-      </>, act("不用改，进入任务就绪", onAdvance)]
+    : status === "核对有问题" ? [checkCard, null]
     : status === "待实施" ? (view.decisions
       ? [<><div>任务清单就绪。架构师替你定下了这些事，开始实施前请看过，点继续就等于认可。</div><div className="note warn"><b>待提出人决定</b><Md text={view.decisions} compact /></div></>, act("看过待决定事项，继续：执行全部任务", onImplement)]
       : ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)])

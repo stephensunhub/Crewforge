@@ -1112,3 +1112,35 @@ async fn requirements_on_main_do_not_cite_cases_that_main_does_not_have() {
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "", "改完提交了");
     assert!(flow::fix_case_refs(&mut f.app, &f.project, "001", &["002".to_string()]).await.unwrap().is_empty(), "没得改就不提交");
 }
+
+/// 核对有问题时架构师的汇总：结论第一行，之后“意见：”“理由：”。只在汇总的提示里回这一段。
+const ROUTE: &str = r#"case "$line" in *汇总*) printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"结论：交给测试\n\n意见：把 tests/test_refund.py 里 C-退款-001 的期望值改成 2。\n\n理由：开发说得对，测试的期望值写反了。","usage":{}}' ;; *) mkdir -p docs/设计; echo '# 退款' > docs/设计/001-退款.md ;; esac"#;
+
+#[tokio::test]
+async fn check_problems_are_summed_up_by_the_architect_into_one_recommendation() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    f.fake(ROUTE, PROBLEM, TESTER, SPLIT);
+    for _ in 0..4 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    let view = f.view();
+    assert_eq!(view.summary.status, "核对有问题", "{}", view.error);
+    let route = view.check_route.expect("核对有问题后架构师汇总了");
+    assert_eq!(route.verdict, "交给测试");
+    assert_eq!(route.comment, "把 tests/test_refund.py 里 C-退款-001 的期望值改成 2。");
+    assert_eq!(route.reason, "开发说得对，测试的期望值写反了。");
+    assert!(route.error.is_empty());
+    let messages = f.messages();
+    assert!(messages.contains("测试的期望值写反了，建议测试改"), "汇总时把各方意见给架构师");
+    // 写设计、拆任务、核对、汇总时都告诉角色集成测试的分工，免得在停止条件和任务里要求集成用例写自动测试
+    assert!(messages.matches("集成测试的分工").count() >= 4, "{}", messages.matches("集成测试的分工").count());
+
+    // 人照推荐交给测试改：回到核对，之前的汇总不再显示
+    f.fake(ROUTE, "true", "printf '# C-退款-001 改过\n' > tests/test_refund.py", SPLIT);
+    flow::revise(&mut f.app, &f.project, "001", Role::Tester, &route.comment, &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "核对");
+    assert!(f.view().check_route.is_none());
+    assert!(f.messages().lines().last().unwrap_or("").contains("集成测试的分工"), "改的时候也知道集成测试的分工");
+}

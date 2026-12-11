@@ -54,6 +54,8 @@ export interface View {
   review: string;
   /** 最近一轮三方核对的意见 */
   checks: { role: string; ok: boolean; text: string }[];
+  /** 核对有问题时架构师的汇总推荐：交给谁、带什么意见 */
+  check_route: { verdict: string; comment: string; reason: string; error: string } | null;
   error: string;
   /** 停下是因为别的需求文档引用了主分支上还没有的用例：是哪些需求、哪些编号 */
   blocked_by: { id: string; name: string; cases: string[] }[];
