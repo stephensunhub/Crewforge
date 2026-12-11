@@ -1,7 +1,7 @@
 // 左边用图标标签切换需求、文档、目录、规范；中间看内容；右边是 Spec / Vibe 对话窗口。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Field, Modal, StateIcon, formatApprovalInput } from "../common";
+import { Field, Modal, RunInTerminal, StateIcon, formatApprovalInput } from "../common";
 import { ModelsView } from "../ModelsView";
 import { SettingsView } from "../SettingsView";
 import { useNavHistory } from "../useNav";
@@ -113,6 +113,8 @@ export default function Studio() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [resumable, setResumable] = useState<ResumeTarget[]>([]);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  /** 代码块里点“在终端运行”的命令；key 每次加一，同一条命令再点也会再跑 */
+  const [termRun, setTermRun] = useState<{ key: number; command: string }>({ key: 0, command: "" });
   /** 按“项目/需求或对话”存正在生成的文字 */
   const [lives, setLives] = useState<Record<string, Live>>({});
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -358,6 +360,7 @@ export default function Studio() {
   const workspaceLabel = workspace ? (workspace.startsWith("v") ? "对话分支" : `需求 ${workspace} 的分支`) : "项目主目录";
 
   return (
+    <RunInTerminal.Provider value={project ? (command: string) => { setPage(""); setTerminalOpen(true); setTermRun((old) => ({ key: old.key + 1, command })); } : null}>
     <div className="app">
       <header className="topbar">
         <button className={`icon-btn ${leftOpen ? "on" : ""}`} onClick={() => setLeftOpen((v) => !v)} title={leftOpen ? "收起左栏" : "展开左栏"} aria-label="左栏"><Icon name="left" /></button>
@@ -601,6 +604,7 @@ export default function Studio() {
               workspace={terminalWorkspace}
               label={terminalWorkspace ? `${terminalWorkspace.startsWith("v") ? "对话" : `需求 ${terminalWorkspace}`} 的工作区` : "项目主目录"}
               resumable={resumable}
+              run={termRun}
               onHide={() => setTerminalOpen(false)}
               onError={setError}
             />
@@ -700,6 +704,7 @@ export default function Studio() {
         />
       )}
     </div>
+    </RunInTerminal.Provider>
   );
 }
 

@@ -9,13 +9,15 @@ import type { ResumeTarget } from "./types";
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-export function TerminalPanel({ visible, projectId, workspace, label, resumable, onHide, onError }: {
+export function TerminalPanel({ visible, projectId, workspace, label, resumable, run, onHide, onError }: {
   visible: boolean;
   projectId: string;
   workspace: string;
   label: string;
   /** 当前需求或对话里可以接管的会话 */
   resumable: ResumeTarget[];
+  /** 代码块里点“在终端运行”的命令（key 变了就跑一次） */
+  run: { key: number; command: string };
   onHide: () => void;
   onError: (message: string) => void;
 }) {
@@ -89,6 +91,19 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
   }, [visible, at, projectId, workspace, label, start]);
 
   const moved = at && (at.projectId !== projectId || at.workspace !== workspace);
+
+  // 运行代码块里的命令：终端开在当前工作区、还活着、不在接管中就直接在里面执行；否则在当前工作区重开再执行
+  const ran = useRef(0);
+  useEffect(() => {
+    if (!run.key || run.key === ran.current || !term.current) return;
+    ran.current = run.key;
+    if (id.current && !exited && !moved && !at?.takeover) {
+      term.current.focus();
+      void api.termWrite(id.current, `${run.command}\r`).catch((e) => onError(String(e)));
+    } else {
+      void start({ projectId, workspace, label }, run.command);
+    }
+  }, [run.key]);
 
   return (
     <section className="terminal" hidden={!visible} aria-label="终端">

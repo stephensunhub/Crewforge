@@ -337,6 +337,11 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .md h4, .md h5 { font-size: 13px; font-weight: 600; }
 .md > :first-child { margin-top: 0 !important; }
 .md code { background: var(--panel-2); padding: 1px 5px; border-radius: 4px; }
+.md-code-wrap { position: relative; }
+.md-code-wrap .md-code { padding-right: 64px; }
+.md-code-actions { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; opacity: .6; }
+.md-code-wrap:hover .md-code-actions, .md-code-actions:focus-within { opacity: 1; }
+.md-code-actions .link { padding: 3px 5px; border-radius: 6px; background: var(--panel); }
 .md-code { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; overflow-x: auto; margin: 10px 0; font: 12px/1.6 ui-monospace, "SF Mono", Menlo, monospace; }
 .md-table { border-collapse: collapse; margin: 8px 0; max-width: 100%; }
 .md-table th, .md-table td { border: 1px solid var(--line); padding: 5px 10px; text-align: left; vertical-align: top; }

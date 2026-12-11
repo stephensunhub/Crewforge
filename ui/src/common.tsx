@@ -1,4 +1,42 @@
-import { type ReactNode } from "react";
+import { createContext, useContext, useState, type ReactNode } from "react";
+
+/** 在应用底部的终端里、当前工作区执行一条命令；没有终端可用（比如没选项目）时是 null，代码块就不显示“运行”。 */
+export const RunInTerminal = createContext<((command: string) => void) | null>(null);
+
+/** 当作命令、可以“在终端运行”的代码块语言；没写语言的也算 */
+const SHELL_LANGS = ["", "bash", "sh", "zsh", "shell", "console", "terminal"];
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // 拿不到剪贴板接口时退回老办法
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    document.execCommand("copy");
+    area.remove();
+  }
+}
+
+/** 代码块：右上角“复制”；命令类的还有“在终端运行”（在应用底部的终端里、当前工作区执行）。 */
+function CodeBlock({ code, lang }: { code: string; lang: string }) {
+  const run = useContext(RunInTerminal);
+  const [copied, setCopied] = useState(false);
+  const shell = SHELL_LANGS.includes(lang.toLowerCase()) && code.trim() !== "";
+  return (
+    <div className="md-code-wrap">
+      <pre className="md-code">{code}</pre>
+      <div className="md-code-actions">
+        <button className="link" onClick={() => void copyText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); })} title={copied ? "已复制" : "复制"} aria-label="复制">
+          <StateIcon name={copied ? "check" : "copy"} />
+        </button>
+        {shell && run && <button className="link" onClick={() => run(code)} title="在终端运行：打开底部终端，在当前工作区执行" aria-label="在终端运行"><StateIcon name="play" /></button>}
+      </div>
+    </div>
+  );
+}
 
 /** 审批卡片里展示被请求的操作。命令按原样显示（保留换行），不要当成一行 JSON 字符串让人去读转义。 */
 export function formatApprovalInput(tool: string, input: Record<string, unknown> | undefined): string {
@@ -30,6 +68,7 @@ const ICONS: Record<string, ReactNode> = {
   trash: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" />,
   refresh: <path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3" />,
   send: <path d="M2.5 8l11-5-4 10-2.2-4.2z" />,
+  copy: <><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2" /></>,
   paperclip: <path d="M11.5 7.5 7.3 11.7a2.6 2.6 0 0 1-3.7-3.7l4.6-4.6a1.75 1.75 0 0 1 2.5 2.5L6.2 10.4a.9.9 0 0 1-1.3-1.3L9 5" />,
   undo: <path d="M5.5 4L3 6.5 5.5 9M3 6.5h6a3.5 3.5 0 0 1 0 7H7" />,
   prev: <path d="M10 3.5 5.5 8l4.5 4.5" />,
@@ -139,9 +178,10 @@ export function Md({ text, compact }: { text: string; compact?: boolean }) {
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
     if (l.startsWith("```")) {
+      const lang = l.slice(3).trim();
       const buf: string[] = [];
       for (i++; i < lines.length && !lines[i].startsWith("```"); i++) buf.push(lines[i]);
-      out.push(<pre key={i} className="md-code">{buf.join("\n")}</pre>);
+      out.push(<CodeBlock key={i} code={buf.join("\n")} lang={lang} />);
     } else if (/^#{1,4} /.test(l)) {
       const n = l.match(/^#+/)![0].length;
       const Tag = (`h${Math.min(n + 1, 5)}`) as "h2";
