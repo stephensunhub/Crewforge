@@ -194,6 +194,8 @@ pub struct View {
     pub checks: Vec<CheckItem>,
     /// 最近一次停下的原因；之后又开始执行就清掉
     pub error: String,
+    /// 停下的原因是别的需求文档引用了主分支上还没有的用例：是哪些需求、哪些编号（可以让系统改掉）
+    pub blocked_by: Vec<Blocker>,
     pub branch: String,
     /// 等人看过再合并时的改动内容
     pub diff: String,
@@ -201,8 +203,63 @@ pub struct View {
     pub waivers: Vec<String>,
 }
 
-/// 建需求并提交到项目当前分支（会话的需求分支从这里拉出）。
+/// 文字里引用的用例编号，和项目检查脚本 check_links.py 的 CASE_ID 认法一致：前面不是字母数字的“C-”，
+/// 接着是功能名（字母、数字、汉字、“-”“_”），以“-”加至少三位数字结尾，后面不再是数字（C-退款-001）。
+pub fn case_refs(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i + 1 < chars.len() {
+        let starts = chars[i] == 'C' && chars[i + 1] == '-' && (i == 0 || !chars[i - 1].is_ascii_alphanumeric());
+        if !starts || !chars.get(i + 2).is_some_and(|c| word(*c)) {
+            i += 1;
+            continue;
+        }
+        // 最短的“…-数字”结尾：找第一个后面跟着至少三位数字、数字之后不再是数字的“-”
+        let mut j = i + 3;
+        let mut hit = None;
+        while j < chars.len() && (word(chars[j]) || chars[j] == '-') {
+            if chars[j] == '-' {
+                let digits = chars[j + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+                if digits >= 3 {
+                    hit = Some(j + 1 + digits);
+                    break;
+                }
+            }
+            j += 1;
+        }
+        match hit {
+            Some(end) => {
+                let id: String = chars[i..end].iter().collect();
+                if !found.contains(&id) {
+                    found.push(id);
+                }
+                i = end;
+            }
+            None => i += 2,
+        }
+    }
+    found
+}
+
+/// 名称或目标里引用了主分支上还没有的用例：需求文件写在主分支上，引用的用例要在主分支上存在，
+/// 否则项目的文档检查会挡住所有需求（docs/决策记录/需求文档不引用主分支上没有的用例.md）。
+fn ensure_case_refs_exist(project: &Project, name: &str, goal: &str) -> Result<()> {
+    let known: Vec<String> = Repo::open(&project.path)?.cases().unwrap_or_default().into_iter().map(|c| c.id).collect();
+    let missing: Vec<String> = case_refs(&format!("{name}\n{goal}")).into_iter().filter(|c| !known.contains(c)).collect();
+    if !missing.is_empty() {
+        bail!(
+            "需求“{name}”的名称或目标里引用了主分支上还没有的用例 {}。需求文件写在主分支上，这会挡住所有需求的文档检查；请改成不带编号的说法（比如把“C-功能-029”写成“功能 029”），用例由这个需求自己去写",
+            missing.join("、")
+        );
+    }
+    Ok(())
+}
+
+/// 建需求并提交到项目当前分支（会话的需求分支从这里拉出）。名称和目标里不能引用主分支上还没有的用例。
 pub async fn create_requirement(project: &Project, name: &str, level: &str, goal: &str) -> Result<Summary> {
+    ensure_case_refs_exist(project, name, goal)?;
     let requirement = Repo::open(&project.path)?.create_requirement(&NewRequirement {
         name: name.into(),
         level: level.into(),
@@ -294,6 +351,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
     let checks = latest_checks(app, project, id)?;
     // 已经结束（撤掉、拆分、完成）的需求不再显示之前停下的原因：已经不会再继续了
     let error = if finished(&requirement.status) { String::new() } else { stopped_because(app, project, id)?.or(broken).unwrap_or_default() };
+    let blocked_by = if error.is_empty() { Vec::new() } else { blockers(&error, id, &Repo::open(&project.path)?.requirements()?) };
     let proposals = match requirement.status.as_str() {
         CONFIRM_SPLIT => proposed(app, project, id, "split_suggested")?,
         CONFIRM_PREREQ => proposed(app, project, id, "prereq_suggested")?,
@@ -364,6 +422,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         review,
         checks,
         error,
+        blocked_by,
         branch: format!("req/{id}"),
         diff: String::new(),
         waivers: app
@@ -526,6 +585,9 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
     // 先确认后面记状态时能提交，再建新需求：建了一半才出错，再点一次会建出重复的需求
     ensure_clean(&project.path).await?;
     ensure_clean(&worktree).await?;
+    for p in &proposals {
+        ensure_case_refs_exist(project, &p.name, &p.goal)?;
+    }
     let mut made = Vec::new();
     for p in &proposals {
         made.push(create_requirement(project, &p.name, &requirement.level, &p.goal).await?);
@@ -641,6 +703,9 @@ pub async fn confirm_prereq(app: &mut AppData, project: &Project, id: &str, edit
     ensure_clean(&project.path).await?;
     ensure_clean(&worktree).await?;
     let mut made = Vec::new();
+    for p in proposals.iter().filter(|p| p.existing.is_empty()) {
+        ensure_case_refs_exist(project, &p.name, &p.goal)?;
+    }
     for p in proposals.iter().filter(|p| p.existing.is_empty()) {
         made.push(create_requirement(project, &p.name, &requirement.level, &p.goal).await?);
     }
@@ -872,6 +937,61 @@ fn has_cases(repo: &Repo, requirement: &Requirement, id: &str) -> bool {
     !requirement.cases.is_empty() || repo.cases().is_ok_and(|all| all.iter().any(|c| c.requirements.iter().any(|r| r == id)))
 }
 
+/// 挡住这个需求文档检查的别的需求：它的文档引用了主分支上还没有的用例。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Blocker {
+    pub id: String,
+    pub name: String,
+    pub cases: Vec<String>,
+}
+
+/// 从停下的原因里找出：哪些别的需求文档引用了不存在的用例（check_links 的“引用的用例不存在”）。
+fn blockers(error: &str, id: &str, all: &[Requirement]) -> Vec<Blocker> {
+    let mut found: Vec<Blocker> = Vec::new();
+    for line in error.lines().filter(|l| l.contains("引用的用例不存在")) {
+        let Some(rest) = line.split("docs/需求/").nth(1) else { continue };
+        let number: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if number.is_empty() || number == id {
+            continue;
+        }
+        let Some(r) = all.iter().find(|r| r.id == number) else { continue };
+        let cases = case_refs(line.rsplit(['：', ':']).next().unwrap_or(""));
+        match found.iter_mut().find(|b| b.id == number) {
+            Some(b) => {
+                for c in cases {
+                    if !b.cases.contains(&c) {
+                        b.cases.push(c);
+                    }
+                }
+            }
+            None => found.push(Blocker { id: number, name: r.name.clone(), cases }),
+        }
+    }
+    found
+}
+
+/// 把这些需求在主分支上的文档里、主分支上还没有的用例编号去掉“C-”前缀（C-功能-029 → 功能-029），各提交一次。
+/// 需求本身（状态、目标的意思）不变；挡住的需求下次检查前会把主分支并进来。返回改了的需求。
+pub async fn fix_case_refs(project: &Project, ids: &[String]) -> Result<Vec<String>> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = LOCK.lock().await;
+    ensure_clean(&project.path).await?;
+    let repo = Repo::open(&project.path)?;
+    let known: Vec<String> = repo.cases().unwrap_or_default().into_iter().map(|c| c.id).collect();
+    let mut changed = Vec::new();
+    for id in ids {
+        let text = std::fs::read_to_string(repo.requirement(id)?.path)?;
+        let missing: Vec<String> = case_refs(&text).into_iter().filter(|c| !known.contains(c)).collect();
+        if missing.is_empty() {
+            continue;
+        }
+        let path = repo.rewrite_requirement(id, |text| missing.iter().fold(text.to_string(), |t, c| t.replace(c.as_str(), &c[2..])))?;
+        commit_file(&project.path, &path, &format!("需求 {id}：去掉主分支上还没有的用例编号 {}", missing.join("、"))).await?;
+        changed.push(id.clone());
+    }
+    Ok(changed)
+}
+
 /// 文档检查没通过：每行一个问题（“✗ 路径:行 说明”）。单独成类型，执行的地方能认出它（比如问题出在别的需求文件上时自动整理需求）。
 #[derive(Debug)]
 pub struct StructureProblems {
@@ -900,7 +1020,14 @@ impl StructureProblems {
 
 #[cfg(test)]
 mod structure_tests {
-    use super::StructureProblems;
+    use super::{StructureProblems, case_refs};
+
+    #[test]
+    fn 认出用例编号() {
+        assert_eq!(case_refs("013-1 核对（C-小镇迷宫-029）和 C-小镇迷宫-028、C-退款-0011"), ["C-小镇迷宫-029", "C-小镇迷宫-028", "C-退款-0011"]);
+        assert_eq!(case_refs("ABC-退款-001 不算，小镇迷宫 029 不算，C-退款-01 不够三位"), Vec::<String>::new());
+        assert_eq!(case_refs("C-a-b-001x"), ["C-a-b-001"]);
+    }
 
     #[test]
     fn 认出问题出在别的需求上() {
@@ -914,7 +1041,7 @@ mod structure_tests {
 }
 
 /// 项目自己带的链接检查：用例、任务、设计、地图之间的引用和格式。没有这个脚本（旧版框架副本）就不查。
-async fn check_structure(worktree: &Path) -> Result<()> {
+pub(crate) async fn check_structure(worktree: &Path) -> Result<()> {
     let script = worktree.join("agent-playbook/scripts/check_links.py");
     if !script.is_file() {
         return Ok(());
@@ -990,7 +1117,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 if prereq_declined {
                     instruction.push_str("\n\n提出人已经决定不补前置，按现有的写，不要再提缺前置需求。");
                 } else {
-                    instruction.push_str(&format!("\n\n再判断一件事：这个需求用到的能力（别的功能、平台、接口），如果别的需求还没有做出来，也不在这个需求的范围里，就是缺前置需求（先看 docs/需求/ 和主分支上的代码确认，已经有或已有需求会做的不算缺）。缺的话什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置需求单独一行，写成“- 名称：业务目标”（一个也可以），名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。"));
+                    instruction.push_str(&format!("\n\n再判断一件事：这个需求用到的能力（别的功能、平台、接口），如果别的需求还没有做出来，也不在这个需求的范围里，就是缺前置需求（先看 docs/需求/ 和主分支上的代码确认，已经有或已有需求会做的不算缺）。缺的话什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置需求单独一行，写成“- 名称：业务目标”（一个也可以），名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。名称和目标里不要写用例编号（C-功能-001 这种），要提就写成“功能 001”：需求文件写在主分支上，那时用例还不在主分支上，写了会挡住所有需求的文档检查。"));
                 }
             }
             if scaffold {
@@ -998,7 +1125,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             } else if declined {
                 instruction.push_str("\n\n提出人已经决定按一个需求写，不要再建议拆分。");
             } else {
-                instruction.push_str(&format!("\n\n动笔前先判断：这个需求里如果有两件可以各自单独上线的事，就什么文件都不要改，回复第一行写“{SPLIT_PREFIX}”，之后每个建议的需求单独一行，写成“- 名称：业务目标”，名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。只是涉及多个模块不算。"));
+                instruction.push_str(&format!("\n\n动笔前先判断：这个需求里如果有两件可以各自单独上线的事，就什么文件都不要改，回复第一行写“{SPLIT_PREFIX}”，之后每个建议的需求单独一行，写成“- 名称：业务目标”，名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。名称和目标里不要写用例编号（C-功能-001 这种），要提就写成“功能 001”：需求文件写在主分支上，那时用例还不在主分支上，写了会挡住所有需求的文档检查。只是涉及多个模块不算。"));
             }
             let out = step(app, project, id, Role::Architect, &instruction, "design", approver, observer).await?;
             ensure_committed(&out, Role::Architect)?;
@@ -1120,7 +1247,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     let others = if others.is_empty() { "（没有）".to_string() } else { others.join("\n") };
                     instruction.push_str(&format!(
                         "\n\n动笔前先核对前提：分支已经并进了主分支的最新代码，已完成的需求看 docs/需求/ 和代码。其他未完成的需求：\n{others}\n\
-                         如果设计里写的前提（依赖的需求、停止条件）和现在的代码对不上，或者要做的事属于别的需求、不在这个需求的设计范围里，不要塞进任务清单，什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置单独一行：已有的需求写“- 需求 004”，要新建的写“- 名称：业务目标”，名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。"
+                         如果设计里写的前提（依赖的需求、停止条件）和现在的代码对不上，或者要做的事属于别的需求、不在这个需求的设计范围里，不要塞进任务清单，什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置单独一行：已有的需求写“- 需求 004”，要新建的写“- 名称：业务目标”，名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。名称和目标里不要写用例编号（C-功能-001 这种），要提就写成“功能 001”：需求文件写在主分支上，那时用例还不在主分支上，写了会挡住所有需求的文档检查。"
                     ));
                 }
                 let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;

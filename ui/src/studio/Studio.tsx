@@ -675,6 +675,8 @@ export default function Studio() {
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
                   onWithdraw={() => act(() => api.withdraw(project.id, detail.view.summary.id))}
                   onKeep={() => act(() => api.tidyKeep(project.id, detail.view.summary.id))}
+                  onFixCaseRefs={(ids) => act(() => api.fixCaseRefs(project.id, ids))}
+                  onOpenTidy={() => show(TIDY)}
                   onReassess={() => act(() => api.archReassess(project.id, detail.view.summary.id))}
                 />
               ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>}

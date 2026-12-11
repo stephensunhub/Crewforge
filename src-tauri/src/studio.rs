@@ -587,6 +587,16 @@ pub async fn studio_tidy_view(studio: State<'_, Studio>, project_id: String) -> 
     Ok(TidyView { review, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default() })
 }
 
+/// 把挡住检查的别的需求文档里、主分支上还没有的用例编号去掉“C-”前缀（在主分支上改并提交）。返回改了的需求。
+#[tauri::command]
+pub async fn studio_fix_case_refs(handle: AppHandle, project_id: String, ids: Vec<String>) -> Result<Vec<String>> {
+    let app = data()?;
+    let target = project(&app, &project_id)?;
+    let result = flow::fix_case_refs(&target, &ids).await.map_err(text);
+    let _ = handle.emit("studio://changed", ());
+    result
+}
+
 /// 人看了建议决定保留这个需求，这次整理里不再问。
 #[tauri::command]
 pub async fn studio_tidy_keep(handle: AppHandle, project_id: String, requirement: String) -> Result<()> {

@@ -1073,3 +1073,39 @@ async fn the_architect_suggests_which_requirements_to_withdraw_and_people_confir
     assert!(tidy::apply(&mut f.app, &f.project, &["001".to_string()]).await.unwrap_err().to_string().contains("架构师没有建议撤掉需求 001"), "建议保留的不能撤");
     assert_eq!(flow::list(f.app.root(), &f.project).unwrap().iter().find(|s| s.id == "001").unwrap().status, "设计");
 }
+
+
+#[tokio::test]
+async fn requirements_on_main_do_not_cite_cases_that_main_does_not_have() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    // 建需求时拦住：名称或目标里引用了主分支上没有的用例
+    let err = flow::create_requirement(&f.project, "核对（C-退款-029）", "M", "补测试").await.unwrap_err().to_string();
+    assert!(err.contains("主分支上还没有的用例 C-退款-029"), "{err}");
+    assert!(flow::list(f.app.root(), &f.project).unwrap().is_empty(), "一个都没建");
+
+    // 补前置时，任何一项引用了没有的用例，就一个都不建
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let edited = vec![
+        Proposal { name: "支付平台".into(), goal: "能下单和支付".into(), existing: String::new() },
+        Proposal { name: "对账".into(), goal: "补 C-退款-029 的测试".into(), existing: String::new() },
+    ];
+    assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", Some(edited)).await.unwrap_err().to_string().contains("C-退款-029"));
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap().len(), 1);
+
+    // 已经写进主分支的（比如旧版建的）：停下的原因里认出是哪个需求挡住，系统改掉编号
+    let main = Repo::open(&f.project.path).unwrap();
+    let path = main.create_requirement(&crewforge_store::repo::NewRequirement { name: "核对".into(), level: "M".into(), goal: "补 C-退款-029 的测试".into(), ..Default::default() }).unwrap().path;
+    commit_all(&f.project.path, "旧版建的需求");
+    f.app.append_event("flow_failed", Some(&f.project.id), serde_json::json!({"requirement": "001", "error": "文档之间的引用或格式有问题，不能继续：\n✗ docs/需求/002-核对.md:9 引用的用例不存在：C-退款-029"})).unwrap();
+    let view = f.view();
+    assert_eq!(view.blocked_by.len(), 1);
+    assert_eq!((view.blocked_by[0].id.as_str(), view.blocked_by[0].cases.clone()), ("002", vec!["C-退款-029".to_string()]));
+    assert_eq!(flow::fix_case_refs(&f.project, &["002".to_string()]).await.unwrap(), ["002"]);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("补 退款-029 的测试") && !text.contains("C-退款-029"), "{text}");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "", "改完提交了");
+    assert!(flow::fix_case_refs(&f.project, &["002".to_string()]).await.unwrap().is_empty(), "没得改就不提交");
+}

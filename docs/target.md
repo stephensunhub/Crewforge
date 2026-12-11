@@ -3013,3 +3013,13 @@ QA 的测试经验可以被全栈工程师检索。
 
 - `flow.rs`：需求已经结束（撤掉、拆分、完成）时 `error` 为空。集成测试补了撤掉前后的对比。
 - 验证：全工作区测试通过。
+
+### 20.184 需求文档不引用主分支上没有的用例
+
+用户截图：009 在测试一步第十次失败，开发说改不了、请人决定，界面只有“继续：跑测试”。同类问题第二次出现，按修复升级协议回到根因：需求文件写在主分支上却引用了只在别的分支上的用例。见[决策记录](决策记录/需求文档不引用主分支上没有的用例.md)（已采纳，用户确认方案）。
+
+- `flow.rs`：`case_refs`（和 check_links 的 CASE_ID 同样认法）；`create_requirement` 及拆分、补前置建之前检查名称和目标，引用了主分支上没有的用例就拒绝；三处架构师提示写明不写用例编号。`View.blocked_by` 从停下的原因里认出是哪些别的需求文档、哪些编号；`fix_case_refs` 在主分支上去掉这些编号的“C-”并各提交一次。`store`：`Repo::rewrite_requirement`。
+- `implement.rs`：测试一步先做文档检查（`blocked_by_others`），被别的需求文档挡住时先并主分支再查，还挡住就停下，不交给开发。
+- Tauri：`studio_fix_case_refs`。界面：下一步一栏的“系统建议”卡片（改掉这些引用（推荐）/ 先去整理需求）。
+- 测试：`case_refs` 单元测试；集成测试 `requirements_on_main_do_not_cite_cases_that_main_does_not_have`（新建拒绝、补前置一个不建、认出挡住的需求、改掉并提交、没得改不提交）、`a_test_step_blocked_by_another_requirements_document_does_not_go_to_the_developer`（真实检查脚本：不调开发、改掉后先并主分支再检查、进入待审；去掉这次的检查后该测试失败）。全工作区测试、前端类型检查、桌面端编译通过。
+- 没验证：Three.js 小游戏上的实际效果（009 下一步一栏应出现卡片）。

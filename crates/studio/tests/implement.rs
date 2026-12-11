@@ -823,3 +823,34 @@ async fn bugs_of_a_requirement_that_was_divided_wait_until_every_part_is_done() 
     assert!(status("B001-退款没反应.md").contains("状态：待验证") && status("B001-退款没反应.md").contains("需求 090 拆出的需求都已完成"));
     assert!(status("B002-金额不对.md").contains("状态：修复中"), "003 还没做完");
 }
+
+/// 测试这一步被别的需求文档挡住（它引用了主分支上还没有的用例，合主分支时带进来的）：不交给开发空转，停下；
+/// 主分支上改掉之后，再点继续会先把主分支并进来，检查就过了。
+#[tokio::test]
+async fn a_test_step_blocked_by_another_requirements_document_does_not_go_to_the_developer() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+
+    // 主分支上有个旧版建的需求，目标里引用了还没有的用例；之前合主分支时带进了需求分支
+    let dir = f.project.path.clone();
+    let path = Repo::open(&dir).unwrap().create_requirement(&NewRequirement { name: "核对".into(), level: "M".into(), goal: "补 C-退款-029 的测试".into(), ..Default::default() }).unwrap().path;
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "旧版建的需求"]);
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&dir, "001");
+    git(&worktree, &["-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", "main"]);
+
+    let developer = f.runs("developer");
+    let err = f.run().await.unwrap_err().to_string();
+    assert!(err.contains("docs/需求/002-核对.md") && err.contains("C-退款-029"), "{err}");
+    assert_eq!(f.runs("developer"), developer, "开发改不了，不交给开发");
+    assert_eq!(f.view().blocked_by.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), ["002"]);
+
+    // 系统在主分支上改掉编号；再继续时先并主分支，检查通过
+    assert_eq!(flow::fix_case_refs(&f.project, &["002".to_string()]).await.unwrap(), ["002"]);
+    assert!(!std::fs::read_to_string(&path).unwrap().contains("C-退款-029"));
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    assert_eq!(f.runs("developer"), developer);
+}

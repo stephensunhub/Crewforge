@@ -356,7 +356,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onReassess, onWithdraw, onKeep }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -388,6 +388,10 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onWithdraw: () => Promise<void> | void;
   /** 看了架构师的撤掉建议，决定保留 */
   onKeep: () => void;
+  /** 把挡住检查的别的需求文档里、主分支上还没有的用例编号改掉 */
+  onFixCaseRefs: (ids: string[]) => void;
+  /** 去“整理需求”页 */
+  onOpenTidy: () => void;
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
@@ -536,6 +540,14 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
             choices={[
               { key: "撤掉", label: "撤掉这个需求", description: "主分支上只留占位、编号不再分配；依赖它的需求去掉这项依赖；工作区删掉，分支留着", run: () => void onWithdraw() },
               { key: "保留", label: "保留", description: "这次整理里不再问，之后照常点继续", run: onKeep },
+            ]} />}
+          {/* 检查被别的需求文档挡住：开发改不了，由系统改掉那些引用（你确认），或先去整理需求 */}
+          {!suggest && view.blocked_by.length > 0 && <DecisionCard key={`blocked/${view.blocked_by.map((b) => b.id + b.cases.join()).join()}`} who="系统"
+            question={`检查被别的需求文档挡住了：${view.blocked_by.map((b) => `需求 ${b.id}（${b.name}）引用了 ${b.cases.join("、")}`).join("；")}。这些用例在主分支上还没有，开发改不了。`}
+            recommended="fix"
+            choices={[
+              { key: "fix", label: "改掉这些引用", description: `在主分支上把这些需求文档里的编号去掉“C-”（比如 ${view.blocked_by[0].cases[0] ?? "C-功能-029"} → ${(view.blocked_by[0].cases[0] ?? "C-功能-029").slice(2)}），各提交一次，需求本身不动。改完点“继续”，会先把主分支并进来再检查`, run: () => onFixCaseRefs(view.blocked_by.map((b) => b.id)) },
+              { key: "tidy", label: "先去整理需求", description: "这些需求里有建错的，先按架构师的建议撤掉（撤掉后主分支上只留占位，也不再挡住检查）", run: onOpenTidy },
             ]} />}
           {!suggest && detail.tidying && <div className="hint"><StateIcon name="spinner" label="判断中" spin /> 架构师正在整理需求，判断这个需求该不该留</div>}
           {/* 先在卡片里定撤不撤，再走主流程：这时不说“点继续” */}

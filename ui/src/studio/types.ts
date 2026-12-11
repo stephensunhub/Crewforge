@@ -55,6 +55,8 @@ export interface View {
   /** 最近一轮三方核对的意见 */
   checks: { role: string; ok: boolean; text: string }[];
   error: string;
+  /** 停下是因为别的需求文档引用了主分支上还没有的用例：是哪些需求、哪些编号 */
+  blocked_by: { id: string; name: string; cases: string[] }[];
   branch: string;
   diff: string;
   waivers: string[];

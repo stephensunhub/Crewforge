@@ -174,6 +174,14 @@ impl Repo {
         self.set_header(&self.requirement(id)?.path, "状态", status)
     }
 
+    /// 改写需求文件的全文（系统自己的整理，如去掉主分支上没有的用例编号）。返回文件路径。
+    pub fn rewrite_requirement(&self, id: &str, edit: impl FnOnce(&str) -> String) -> Result<PathBuf> {
+        let path = self.requirement(id)?.path;
+        let text = files::read(&path)?;
+        files::write_atomic(&path, &edit(&text))?;
+        Ok(path)
+    }
+
     /// 撤掉需求：文件改成占位（编号保留不再分配；正文去掉，免得里面引用的东西挡住检查）。`source` 写原内容在哪里找。
     pub fn withdraw_requirement(&self, id: &str, reason: &str, source: &str) -> Result<PathBuf> {
         let r = self.requirement(id)?;

@@ -380,6 +380,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
 
 /// 测试：所有任务做完后跑完整的单元测试和项目检查。没过让开发改实现（最多几次），过了就进入待审。
 async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    blocked_by_others(work).await?;
     let test_commit = tests_commit(app, work.project, work.id).unwrap_or_default();
     let mut reason = String::new();
     for attempt in 0..=ATTEMPTS {
@@ -844,6 +845,22 @@ async fn restore(work: &Work<'_>, from: &str, path: &str) -> Result<()> {
         std::fs::remove_file(work.worktree.join(path)).with_context(|| format!("无法删除 {path}"))?;
     }
     Ok(())
+}
+
+/// 跑测试和检查前先做文档检查：问题出在别的需求文档上（比如引用了主分支上还没有的用例）时，开发改不了，不交给开发空转。
+/// 主分支上可能已经改好（撤掉、去掉编号），先并进来再查；还是被挡住就停下，由人在卡片里处理
+/// （docs/决策记录/需求文档不引用主分支上没有的用例.md）。自己文档的问题照常交给后面的检查和开发。
+async fn blocked_by_others(work: &Work<'_>) -> Result<()> {
+    let others = |e: &anyhow::Error| e.downcast_ref::<flow::StructureProblems>().is_some_and(|p| p.in_other_requirements(work.id));
+    match flow::check_structure(&work.worktree).await {
+        Err(e) if others(&e) => {}
+        _ => return Ok(()),
+    }
+    sync_with_base(work).await?;
+    match flow::check_structure(&work.worktree).await {
+        Err(e) if others(&e) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// 单元测试实际执行且通过，项目自己的 verify 也通过。
