@@ -91,7 +91,7 @@ function RunButtons({ running, last, onRun, what }: { running: Running; last: Re
 }
 
 /** group：空是全部；业务功能名；或 BY_REQUIREMENT + 需求编号。 */
-export function CasesPage({ cases, group, running, onRun }: { cases: Cases; group: string; running: Running; onRun: (layer: Layer, scope?: Scope) => void }) {
+export function CasesPage({ cases, group, running, onRun, onStop }: { cases: Cases; group: string; running: Running; onRun: (layer: Layer, scope?: Scope) => void; onStop: () => void }) {
   const requirement = group.startsWith(BY_REQUIREMENT) ? group.slice(BY_REQUIREMENT.length) : "";
   const named = cases.requirements.find((r) => r.id === requirement);
   // 按需求看时，各业务功能里只留属于这个需求的用例
@@ -118,7 +118,7 @@ export function CasesPage({ cases, group, running, onRun }: { cases: Cases; grou
       </div>
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
-        {running?.layer === "ai" && <div className="note">AI 正在跑集成测试，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。</div>}
+        {running?.layer === "ai" && <div className="note">AI 正在跑集成测试，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止 AI 测试：这次不记结果，测试用的工作区还原" aria-label="停止 AI 测试"><StateIcon name="stop" /> 停止</button></div>}
         {running?.layer === "unit" && <div className="note">正在跑单元测试，已用 <Elapsed since={running.since} />。跑完这里会显示结果。</div>}
         {!running && (["unit", "ai"] as Layer[]).map((layer) => {
           const l = last[layer];

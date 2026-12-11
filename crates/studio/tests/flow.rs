@@ -1242,3 +1242,37 @@ async fn a_withdrawn_scaffold_requirement_can_be_created_again() {
     let again = flow::create_scaffold(&f.project).await.unwrap();
     assert_eq!((again.id.as_str(), again.level.as_str()), ("002", "架构"));
 }
+
+/// 用例页能停掉正在跑的 AI 测试：停止信号登记在 AI_TEST 下；停了不记结果、不提 bug，测试用的工作区还原。
+#[tokio::test]
+async fn a_running_ai_test_can_be_stopped() {
+    use crewforge_studio::{ai_test, cases, session};
+    let mut f = fixture();
+    std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
+    std::fs::write(f.project.path.join("docs/用例/退款.md"), "# 退款\n\n## C-退款-001 页面上退款\n类型：集成　验证：自动　需求：001\n\n点退款按钮后看到已退款。\n").unwrap();
+    commit_all(&f.project.path, "用例");
+    // 测试角色：在工作区里留下改动，然后一直不回复
+    f.fake(ARCHITECT, "true", "touch 测试留下的.txt; sleep 30", SPLIT);
+    let project_id = f.project.id.clone();
+    let stopper = async {
+        for _ in 0..200 {
+            if session::stop(&project_id, session::AI_TEST) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    };
+    let started = std::time::Instant::now();
+    let seen = Roles::default();
+    let (result, stopped) = tokio::join!(ai_test::run(&mut f.app, &f.project, &cases::Scope::All, &Deny, &seen), stopper);
+    assert!(stopped, "跑起来后能停");
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "没等它跑完");
+    let err = format!("{:#}", result.unwrap_err());
+    assert!(err.contains(session::STOPPED), "{err}");
+    let view = cases::view(&f.app, &f.project).unwrap();
+    assert_eq!(view.groups[0].items[0].ai.result, "", "停了不记结论");
+    assert!(crewforge_studio::bugs::view(&f.project).unwrap().is_empty(), "不提 bug");
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "aitest");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "", "测试用的工作区还原");
+}

@@ -29,6 +29,8 @@ const REVIEW = "review";
 const ARCH = "arch";
 /** 用例页“运行全部测试”在后端的键 */
 const ALL_CASES = "all-cases";
+/** AI 集成测试的会话登记在这个键下（后端 session::AI_TEST），停止用它 */
+const AI_TEST = "aitest";
 /** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）；"ovr:小节"（空是总体设计全文）；"cas:业务功能"（空是全部用例）。 */
 const DOC = "doc:";
 const FILE = "file:";
@@ -601,7 +603,8 @@ export default function Studio() {
             : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
             : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
-            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)} />
+            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)}
+              onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} projectId={project.id} onGatesApplied={openChat} onError={fail} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
