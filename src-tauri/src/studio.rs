@@ -241,10 +241,15 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Tidy => tidy::run(&mut app, &target, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
+        let tidy = matches!(&result, Err(e) if e.downcast_ref::<flow::StructureProblems>().is_some_and(|p| p.in_other_requirements(&id)));
         if let Err(e) = result {
             host.note(format!("停下了：{e:#}"));
         }
         host.finish(&key);
+        // 文档检查被别的需求文件挡住：多半是那些需求建错了，自动让架构师整理，需求页随后显示建议
+        if tidy {
+            tidy_after_new(host.handle.clone(), host.studio.clone(), host.project_id.clone());
+        }
     });
     Ok(())
 }
@@ -554,7 +559,7 @@ pub async fn studio_withdraw(handle: AppHandle, studio: State<'_, Studio>, proje
     Ok(updated)
 }
 
-/// 拆分、补前置建出新需求后，自动让架构师整理一次：建错的需求一出现就在需求页标出来，由人确认撤不撤。
+/// 自动让架构师整理一次需求（拆分、补前置建出新需求后；文档检查被别的需求文件挡住时）：建错的需求在需求页标出来，由人确认撤不撤。
 /// 已经在整理（或终端接管）时不再开一次；整理失败只记在整理页，不影响流程。
 fn tidy_after_new(handle: AppHandle, studio: Studio, project_id: String) {
     let _ = start(handle, studio, project_id, REVIEW.to_string(), Action::Tidy);

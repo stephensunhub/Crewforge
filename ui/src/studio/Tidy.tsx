@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
-import type { TidyItem, TidyView } from "./types";
+import { finished } from "./Work";
+import type { Summary, TidyItem, TidyView } from "./types";
 
 const GROUPS: { verdict: TidyItem["verdict"]; title: string; hint: string }[] = [
   { verdict: "撤掉", title: "建议撤掉", hint: "目标不是要交付的东西（多半是别人回复里的理由），或和别的需求重复。默认勾上。" },
@@ -10,7 +11,7 @@ const GROUPS: { verdict: TidyItem["verdict"]; title: string; hint: string }[] = 
   { verdict: "保留", title: "建议保留", hint: "有要交付的业务目标。" },
 ];
 
-export function TidyPage({ projectId, onOpen, onError }: { projectId: string; onOpen: (id: string) => void; onError: (e: unknown) => void }) {
+export function TidyPage({ projectId, requirements, onOpen, onError }: { projectId: string; /** 项目的全部需求：架构师没给结论的列在最后，可以手动勾选撤掉 */ requirements: Summary[]; onOpen: (id: string) => void; onError: (e: unknown) => void }) {
   const [view, setView] = useState<TidyView | null>(null);
   /** 勾选了要撤的；每次出新建议时按“撤掉”的默认勾上 */
   const [picked, setPicked] = useState<Set<string>>(new Set());
@@ -27,7 +28,11 @@ export function TidyPage({ projectId, onOpen, onError }: { projectId: string; on
 
   if (!view) return <div className="center-body hint"><StateIcon name="spinner" label="加载中" spin /></div>;
   const { review, running } = view;
-  const items = review.items;
+  // 架构师没给结论（或还没判断过）的没结束需求：列在最后，默认不勾，确实不要了可以手动勾
+  const others: TidyItem[] = requirements
+    .filter((r) => !finished(r.status) && !review.items.some((i) => i.id === r.id))
+    .map((r) => ({ id: r.id, name: r.name, status: r.status, verdict: "保留", reason: review.at ? "架构师没给结论" : "还没判断" }));
+  const items = [...review.items, ...others];
   const chosen = items.filter((i) => picked.has(i.id)).map((i) => i.id);
   const toggle = (id: string) => setPicked((old) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const start = () => api.tidy(projectId).then(load).catch(onError);
@@ -54,11 +59,11 @@ export function TidyPage({ projectId, onOpen, onError }: { projectId: string; on
         {running && <div className="note"><StateIcon name="spinner" label="判断中" spin /> 架构师正在看各个需求和它们的分支…{view.activity.length > 0 && <div className="hint">{view.activity[view.activity.length - 1]}</div>}</div>}
         {!running && review.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>这次没判断成：{review.error}</div>}
         {!running && !review.at && <div className="hint">还没整理过。需求多了、或拆分和补前置建出了你看不懂的需求时，点上面的按钮让架构师判断。</div>}
-        {!running && review.at > 0 && !review.error && items.length === 0 && <div className="hint">上次的建议都处理完了（或没有没结束的需求）。需要时再判断一次。</div>}
+        {!running && review.at > 0 && !review.error && items.length === 0 && <div className="hint">没有没结束的需求。</div>}
         {!running && items.length > 0 && <>
-          <div className="hint">建议出自 {new Date(review.at).toLocaleString()}；之后撤掉、完成的需求不再列出。</div>
-          {GROUPS.map((g) => {
-            const list = items.filter((i) => i.verdict === g.verdict);
+          {review.at > 0 && <div className="hint">建议出自 {new Date(review.at).toLocaleString()}；之后撤掉、完成的需求不再列出。</div>}
+          {[...GROUPS, { verdict: "其他" as const, title: review.at ? "架构师没给结论" : "还没判断", hint: "确实不要了可以手动勾上撤掉。" }].map((g) => {
+            const list = g.verdict === "其他" ? others : review.items.filter((i) => i.verdict === g.verdict);
             if (list.length === 0) return null;
             return (
               <section key={g.verdict} className="studio-doc tidy-group">

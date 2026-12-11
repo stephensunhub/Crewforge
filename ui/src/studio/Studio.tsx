@@ -561,7 +561,7 @@ export default function Studio() {
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
-            : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
+            : tidyPicked ? <TidyPage key={project.id} projectId={project.id} requirements={requirements} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
             : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />

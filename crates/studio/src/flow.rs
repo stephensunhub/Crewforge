@@ -871,6 +871,47 @@ fn has_cases(repo: &Repo, requirement: &Requirement, id: &str) -> bool {
     !requirement.cases.is_empty() || repo.cases().is_ok_and(|all| all.iter().any(|c| c.requirements.iter().any(|r| r == id)))
 }
 
+/// 文档检查没通过：每行一个问题（“✗ 路径:行 说明”）。单独成类型，执行的地方能认出它（比如问题出在别的需求文件上时自动整理需求）。
+#[derive(Debug)]
+pub struct StructureProblems {
+    pub lines: Vec<String>,
+}
+
+impl std::fmt::Display for StructureProblems {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "文档之间的引用或格式有问题，不能继续：\n{}", self.lines.join("\n"))
+    }
+}
+
+impl std::error::Error for StructureProblems {}
+
+impl StructureProblems {
+    /// 有问题出在别的需求文件（docs/需求/ 下编号不是 `id` 的）上：多半是那个需求建错了，该让架构师整理。
+    pub fn in_other_requirements(&self, id: &str) -> bool {
+        self.lines.iter().any(|l| {
+            l.split("docs/需求/").nth(1).is_some_and(|rest| {
+                let number: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                !number.is_empty() && number != id
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod structure_tests {
+    use super::StructureProblems;
+
+    #[test]
+    fn 认出问题出在别的需求上() {
+        let p = StructureProblems { lines: vec!["✗ docs/需求/017-009.md:9 引用的用例不存在：C-小镇迷宫-028".into()] };
+        assert!(p.in_other_requirements("025"));
+        assert!(!p.in_other_requirements("017"), "是自己的问题");
+        let own = StructureProblems { lines: vec!["✗ docs/用例/小镇.md:3 用例编号 C-小镇-001 重复".into()] };
+        assert!(!own.in_other_requirements("025"));
+        assert!(p.to_string().starts_with("文档之间的引用或格式有问题，不能继续：\n✗ docs/需求/017"));
+    }
+}
+
 /// 项目自己带的链接检查：用例、任务、设计、地图之间的引用和格式。没有这个脚本（旧版框架副本）就不查。
 async fn check_structure(worktree: &Path) -> Result<()> {
     let script = worktree.join("agent-playbook/scripts/check_links.py");
@@ -880,8 +921,11 @@ async fn check_structure(worktree: &Path) -> Result<()> {
     let out = tokio::process::Command::new("python3").arg("-B").arg(&script).current_dir(worktree).output().await.context("无法运行 check_links.py")?;
     if !out.status.success() {
         let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-        let problems: Vec<&str> = text.lines().filter(|l| l.contains('✗')).collect();
-        bail!("文档之间的引用或格式有问题，不能继续：\n{}", if problems.is_empty() { text } else { problems.join("\n") });
+        let lines: Vec<String> = text.lines().filter(|l| l.contains('✗')).map(|l| l.trim().to_string()).collect();
+        if lines.is_empty() {
+            bail!("文档之间的引用或格式有问题，不能继续：\n{text}");
+        }
+        return Err(StructureProblems { lines }.into());
     }
     Ok(())
 }

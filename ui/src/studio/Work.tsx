@@ -553,7 +553,6 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
               {suggest?.verdict === "要你定" && withdrawButton}
             </div>
           )}
-          {!suggest && !finished(status) && <button className="link hint" onClick={() => setWithdrawing("")} title="架构师没建议撤掉；确实不要了也可以撤" aria-label="手动撤掉">手动撤掉…</button>}
         </div>
       ))}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
