@@ -538,8 +538,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
               { key: "保留", label: "保留", description: "这次整理里不再问，之后照常点继续", run: onKeep },
             ]} />}
           {!suggest && detail.tidying && <div className="hint"><StateIcon name="spinner" label="判断中" spin /> 架构师正在整理需求，判断这个需求该不该留</div>}
-          <div>{say}</div>
-          {/* 先在卡片里定撤不撤，再走主流程 */}
+          {/* 先在卡片里定撤不撤，再走主流程：这时不说“点继续” */}
+          {!suggest && <div>{say}</div>}
           {button && !suggest && <div className="studio-actions">{button}</div>}
         </div>
       )}

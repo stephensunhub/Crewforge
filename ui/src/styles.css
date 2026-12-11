@@ -194,6 +194,8 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .ask-option:hover { border-color: var(--accent); }
 .ask-option.on { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .ask .btns { display: flex; gap: 8px; }
+/* 卡片放在“下一步”一栏里时，用那一栏当卡片：不再套一层边框，也不在里面滚动 */
+.next-bar .ask { border: 0; background: transparent; padding: 0; max-height: none; overflow: visible; }
 .ses-row { align-items: flex-start; gap: 8px; padding-top: 5px; padding-bottom: 5px; }
 .ses-main { display: grid; min-width: 0; flex: 1; }
 .ses-main .hint { font-size: 11px; }
