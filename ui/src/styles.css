@@ -514,10 +514,17 @@ button.u-cell:hover { background: var(--panel-2); }
 .nav-project-row select { flex: 1; min-width: 0; }
 
 /* 公司和项目的管理弹窗 */
-.manager { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; min-height: 360px; }
-.manager-list { display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); padding-right: 10px; }
-.manager-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; max-height: 70vh; overflow: auto; }
+/* 大小固定：项目和公司多了只在各自的栏里滚动，弹窗不跟着变 */
+.manager { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; height: min(600px, 70vh); }
+.manager-list { display: flex; flex-direction: column; gap: 2px; border-right: 1px solid var(--line); padding-right: 10px; min-height: 0; overflow-y: auto; }
+.manager-body { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 0; overflow-y: auto; padding-right: 6px; }
+.manager-body > * { flex: none; }
 .manager-section { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; }
 .manager-project { border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; }
 .manager-project-head { display: flex; align-items: center; gap: 8px; }
 .manager-project-head .spacer, .manager .form-btns .spacer { flex: 1; }
+
+/* 界面出错时的兜底 */
+.crashed { padding: 32px; display: grid; gap: 12px; max-width: 900px; }
+.crashed pre { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Menlo, monospace; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; max-height: 60vh; overflow: auto; }
+.crashed .btn { justify-self: start; }
