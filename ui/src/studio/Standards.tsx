@@ -67,7 +67,7 @@ function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: {
 }
 
 /** path 为空表示门禁状态。 */
-export function StandardsPage({ standards, path, upgrade, projectId, onPrepare, onAccept, onDiscard, onGatesApplied, onError }: { standards: Standards; path: string; upgrade: UpgradeView | null; projectId: string; onPrepare: () => void; onAccept: () => void; onDiscard: () => void; /** 门禁建议交给开发后 */ onGatesApplied: () => void; onError: (e: unknown) => void }) {
+export function StandardsPage({ standards, path, upgrade, projectId, onPrepare, onAccept, onDiscard, onGatesApplied, onGoScaffold, onError }: { standards: Standards; path: string; upgrade: UpgradeView | null; projectId: string; onPrepare: () => void; onAccept: () => void; onDiscard: () => void; /** 门禁建议交给开发后 */ onGatesApplied: () => void; /** 去“总体设计”建骨架需求 */ onGoScaffold: () => void; onError: (e: unknown) => void }) {
   if (path === CHECK) return <StructurePage standards={standards} upgrade={upgrade} onPrepare={onPrepare} onAccept={onAccept} onDiscard={onDiscard} />;
   if (path) {
     const doc = standards.docs.find((d) => d.path === path);
@@ -112,7 +112,7 @@ export function StandardsPage({ standards, path, upgrade, projectId, onPrepare, 
             </tbody>
           </table>
         )}
-        {!standards.problem && <GatesAdvice projectId={projectId} pending={standards.gates.some((g) => g.status !== "已接入")} onApplied={onGatesApplied} onError={onError} />}
+        {!standards.problem && <GatesAdvice projectId={projectId} pending={standards.gates.some((g) => g.status !== "已接入")} unitReady={standards.gates.some((g) => g.name === "unit" && g.status === "已接入")} onGoScaffold={onGoScaffold} onApplied={onGatesApplied} onError={onError} />}
         <div className="hint">这里显示主目录配置里写的状态，不代表检查刚运行过或通过了。“已接入”的由 scripts/ 下的脚本拦，其余靠角色照做和你复核。</div>
       </div>
     </>

@@ -147,7 +147,7 @@ fn set_state(app: &mut AppData, project: &Project, chat: &str, status: &str, rea
 ///（后台执行出错只能记在对话里，这时对话可能还不存在，人看到的就是“点了没反应”）。
 pub fn check_send(app: &AppData, project: &Project) -> Result<()> {
     if implement::gate(&project.path)?.is_none() {
-        bail!("项目还没接单元测试命令，不能用对话改。先提一个需求，实施时系统会让开发搭好");
+        bail!("项目还没接单元测试命令，不能用对话改。先在“总体设计”里按总体设计创建骨架需求，搭好测试框架后就能用对话改");
     }
     let events = events_of(app, project)?;
     if current(&events).is_some_and(|chat| status_of(&events, &chat) == ESCALATE) {

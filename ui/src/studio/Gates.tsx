@@ -7,10 +7,14 @@ import type { GatesView } from "./types";
 
 const VERDICT_NOTE: Record<string, string> = { 接入: "现在就接入", 不适用: "标为不适用", 保持待定: "现在不用做" };
 
-export function GatesAdvice({ projectId, pending, onApplied, onError }: {
+export function GatesAdvice({ projectId, pending, unitReady, onGoScaffold, onApplied, onError }: {
   projectId: string;
   /** 还有没接入的门禁 */
   pending: boolean;
+  /** 单元测试门禁已接入：交给开发在对话里改要先有它（对话模式靠它检查改动） */
+  unitReady: boolean;
+  /** 单元门禁还没接入时，去“总体设计”建骨架需求（接单元测试本来就是骨架需求的工作） */
+  onGoScaffold: () => void;
   /** 交给开发之后（打开对话窗口） */
   onApplied: () => void;
   onError: (e: unknown) => void;
@@ -66,7 +70,15 @@ export function GatesAdvice({ projectId, pending, onApplied, onError }: {
               </span>
             </label>
           ))}
-          {act.length > 0 && (
+          {act.length > 0 && !unitReady && (
+            <div className="btns">
+              <button className="btn primary" onClick={onGoScaffold} title="到“总体设计”按总体设计创建骨架需求" aria-label="去建骨架需求">
+                <StateIcon name="layers" /> 去建骨架需求
+              </button>
+              <span className="hint">单元测试门禁还没接入，对话改不了配置。接单元测试是骨架需求的工作：先在“总体设计”里建骨架需求，搭好后再回来把其余的交给开发。</span>
+            </div>
+          )}
+          {act.length > 0 && unitReady && (
             <div className="btns">
               <button className="btn primary" disabled={chosen.length === 0} onClick={() => void api.gatesApply(projectId, chosen).then(onApplied).catch(onError)} title="交给开发在对话里改 quality-gates.json；改了检查配置会停下给你看" aria-label="交给开发改">
                 <StateIcon name="check" /> 交给开发改（{chosen.length}）
