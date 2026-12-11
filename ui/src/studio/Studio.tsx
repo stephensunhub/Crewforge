@@ -89,6 +89,8 @@ const dropped = (status: string) => status === "已撤掉" || status === "已拆
 
 export default function Studio() {
   const [overview, setOverview] = useState<Overview>({ companies: [], projects: [], approvals: [], running: [], attention: [], quota: null });
+  /** 第一次读到公司和项目之前不显示“先创建一家公司”这类空状态，免得一打开就闪一下、像数据丢了 */
+  const [loaded, setLoaded] = useState(false);
   const [projectId, setProjectId] = useState(() => remembered("studio.project", ""));
   /** 当前需求；空表示还没选（右边显示“新需求”） */
   const [requirement, setRequirement] = useState("");
@@ -167,6 +169,7 @@ export default function Studio() {
     try {
       const next = await api.overview();
       setOverview(next);
+      setLoaded(true);
       if (!next.projects.some((p) => p.id === at.projectId)) {
         setRequirements([]); setDetail(null); setDocs(null); setStandards(null); docsOf.current = "";
         return;
@@ -463,7 +466,7 @@ export default function Studio() {
             <div className="nav-project">
               <div className="nav-project-row">
                 <select value={project ? projectId : ""} onChange={(e) => openProject(e.target.value)} aria-label="当前项目">
-                  {!project && <option value="">{ownProjects.length > 0 ? "选一个项目" : "还没有项目"}</option>}
+                  {!project && <option value="">{!loaded ? "加载中…" : ownProjects.length > 0 ? "选一个项目" : "还没有项目"}</option>}
                   {ownProjects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
                 {project && <button className="link" onClick={() => setDialog({ kind: "projectEdit", project })} title="编辑项目：名称、简介、边界、所属公司，或删除" aria-label="编辑项目"><StateIcon name="pencil" /></button>}
@@ -599,6 +602,7 @@ export default function Studio() {
           {page === "models" ? <ModelsView onError={setError} />
             : page === "usage" ? <UsageView onError={setError} />
             : page === "settings" ? <SettingsView onError={setError} />
+            : !loaded ? <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>
             : !project ? (
               <div className="placeholder">
                 <img src="/logo.png" alt="" />
