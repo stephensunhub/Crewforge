@@ -555,7 +555,7 @@ export default function Studio() {
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
                 <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
-              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} onWithdraw={(reason) => act(() => api.withdraw(project.id, detail.view.summary.id, reason))} />
+              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} />
               : requirements.length === 0 && (
                 <div className="placeholder">
                   <h2>还没有需求</h2>
@@ -649,6 +649,7 @@ export default function Studio() {
                   onResumeTaskArch={() => act(() => api.taskArchResume(project.id, detail.view.summary.id))}
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
+                  onWithdraw={(reason) => act(() => api.withdraw(project.id, detail.view.summary.id, reason))}
                   onReassess={() => act(() => api.archReassess(project.id, detail.view.summary.id))}
                 />
               ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>}

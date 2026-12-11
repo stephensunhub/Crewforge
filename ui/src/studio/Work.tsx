@@ -53,12 +53,9 @@ export function itemName(view: Detail["view"], item: string): string {
 }
 
 /** item："req" 需求本身；"design"；"task:编号"；"case:编号"。 */
-export function RequirementView({ detail, item, onPick, onImplementTask, onWithdraw }: { detail: Detail; item: string; onPick: (item: string) => void; /** 只做这一个任务 */ onImplementTask: (task: string) => void; /** 撤掉这个需求 */ onWithdraw: (reason: string) => Promise<void> | void }) {
+export function RequirementView({ detail, item, onPick, onImplementTask }: { detail: Detail; item: string; onPick: (item: string) => void; /** 只做这一个任务 */ onImplementTask: (task: string) => void }) {
   const { view, maps } = detail;
   const [tab, setTab] = useState<Tab>("需求");
-  /** 撤掉需求：null 是没在撤，字符串是正在写的原因 */
-  const [withdrawing, setWithdrawing] = useState<string | null>(null);
-  const canWithdraw = item === "req" && !detail.running && !finished(view.summary.status);
   const [mode, setMode] = useState<"text" | "map">("text");
   const id = item.slice(item.indexOf(":") + 1);
 
@@ -132,18 +129,7 @@ export function RequirementView({ detail, item, onPick, onImplementTask, onWithd
           <span className="hint">{item === "req" ? <><StateIcon name={{ M: "level-m", L: "level-l", 高风险: "alert", 架构: "arch" }[view.summary.level] ?? "dot"} label={`级别：${view.summary.level}`} /> · 分支 {view.branch}</> : `需求 ${view.summary.id} ${view.summary.name}`}</span>
         </div>
         {docs && <ViewToggle mode={mode} onChange={setMode} />}
-        {canWithdraw && withdrawing === null && <button className="link" onClick={() => setWithdrawing("")} title="撤掉需求：建错了或不再要了" aria-label="撤掉需求"><StateIcon name="trash" /></button>}
       </div>
-      {canWithdraw && withdrawing !== null && (
-        <div className="next-bar">
-          <div>撤掉需求 {view.summary.id}：主分支上只留一个“已撤掉”的占位（编号不再分配，原内容在 git 历史里），别的需求对它的依赖去掉，它的工作区删掉（没提交的改动丢弃），分支 {view.branch} 留着。</div>
-          <div className="row">
-            <input value={withdrawing} onChange={(e) => setWithdrawing(e.target.value)} placeholder="为什么撤掉（可不填）" aria-label="撤掉原因" autoFocus />
-            <button className="btn danger" onClick={async () => { await onWithdraw(withdrawing); setWithdrawing(null); }} title="确认撤掉" aria-label="确认撤掉"><StateIcon name="trash" /> 撤掉</button>
-            <button className="btn" onClick={() => setWithdrawing(null)} title="不撤了" aria-label="不撤了"><StateIcon name="x" /></button>
-          </div>
-        </div>
-      )}
       {item === "req" && view.summary.status !== "已拆分" && view.summary.status !== "已撤掉" && <Progress status={view.summary.status} level={view.summary.level} />}
       {item === "req" && (
         <div className="tabbar">
@@ -369,7 +355,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onReassess }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onReassess, onWithdraw }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -397,9 +383,13 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onReopenDesign: () => void;
   /** 重做架构师对“需要改架构”的评估 */
   onReassess: () => void;
+  /** 撤掉这个需求（建错了或不再要了） */
+  onWithdraw: (reason: string) => Promise<void> | void;
 }) {
   const { view, running } = detail;
   const status = view.summary.status;
+  /** 撤掉需求：null 是没在撤，字符串是正在写的原因 */
+  const [withdrawing, setWithdrawing] = useState<string | null>(null);
     const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
   const [role, setRole] = useState("架构师");
   const [handler, setHandler] = useState("开发");
@@ -535,12 +525,26 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
           : view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}
       </Stream>
       {/* 下一步固定在输入框上方，不随对话滚走：说明和主按钮都在这里 */}
-      {!running && (
+      {!running && (withdrawing !== null && !finished(status) ? (
+        <div className="next-bar">
+          <div>撤掉需求 {view.summary.id}：主分支上只留一个“已撤掉”的占位（编号不再分配，原内容在 git 历史里），别的需求对它的依赖去掉，它的工作区删掉（没提交的改动丢弃），分支 {view.branch} 留着。撤掉后不能再继续。</div>
+          <div className="row">
+            <input value={withdrawing} onChange={(e) => setWithdrawing(e.target.value)} placeholder="为什么撤掉（可不填）" aria-label="撤掉原因" autoFocus />
+            <button className="btn danger" onClick={async () => { await onWithdraw(withdrawing); setWithdrawing(null); }} title="确认撤掉" aria-label="确认撤掉"><StateIcon name="trash" /> 确认撤掉</button>
+            <button className="btn" onClick={() => setWithdrawing(null)} title="不撤了" aria-label="不撤了"><StateIcon name="x" /> 不撤了</button>
+          </div>
+        </div>
+      ) : (
         <div className="next-bar">
           <div>{say}</div>
-          {button && <div className="studio-actions">{button}</div>}
+          {(button || !finished(status)) && (
+            <div className="studio-actions">
+              {button}
+              {!finished(status) && <button className="btn" onClick={() => setWithdrawing("")} title="撤掉需求：建错了或不再要了" aria-label="撤掉需求"><StateIcon name="trash" /> 撤掉需求</button>}
+            </div>
+          )}
         </div>
-      )}
+      ))}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
       <Composer draft={draft} onSubmit={send}
         placeholder={blocked ? "写下你的决定和意见" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : status === "已撤掉" ? "这个需求已经撤掉" : "拆任务之后不能再改设计和用例"}>
