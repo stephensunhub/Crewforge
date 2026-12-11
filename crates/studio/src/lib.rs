@@ -17,6 +17,7 @@ pub mod role;
 pub mod session;
 pub mod sessions;
 pub mod standards;
+pub mod tidy;
 pub mod transcript;
 pub mod upgrade;
 pub mod usage;

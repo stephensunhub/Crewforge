@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem } from "./types";
+import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -21,6 +21,11 @@ export const api = {
   confirmPrereq: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_prereq", { projectId, requirement, proposals: proposals ?? null }),
   declinePrereq: (projectId: string, requirement: string) => invoke<void>("studio_decline_prereq", { projectId, requirement }),
   declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),
+  /** 整理需求：架构师判断每个没结束的需求该撤掉、保留还是要你定 */
+  tidy: (projectId: string) => invoke<void>("studio_tidy", { projectId }),
+  tidyView: (projectId: string) => invoke<TidyView>("studio_tidy_view", { projectId }),
+  /** 撤掉整理建议里勾选的需求，返回撤掉了的 */
+  tidyApply: (projectId: string, ids: string[]) => invoke<string[]>("studio_tidy_apply", { projectId, ids }),
   /** 撤掉需求，返回因此去掉了依赖的需求 */
   withdraw: (projectId: string, requirement: string, reason: string) => invoke<string[]>("studio_withdraw", { projectId, requirement, reason }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>

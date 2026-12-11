@@ -168,6 +168,9 @@ pub fn ai_test_scratch(data_root: &Path, project_id: &str) -> PathBuf {
 /// 升级框架副本用的工作区和分支：不经过模型，由系统把内置的新版换进去，人看过再合并。
 pub const UPGRADE: &str = "upgrade";
 
+/// 整理需求用的只读工作区和分支：每次判断前重置到主分支，架构师在里面只看不改（见 tidy.rs）。
+pub const REVIEW: &str = "review";
+
 pub struct Request<'a> {
     pub project: &'a Project,
     /// 需求编号（001）、任务编号（001-2）、对话编号（v1），或 [`ARCH`]
@@ -204,7 +207,7 @@ pub async fn run<A: Approver>(
     let read_only = mode == Mode::ReadOnly;
     let requirement = target.split('-').next().unwrap_or(target);
     // 对话（v1）和架构会话不对应需求文件
-    let chat = is_chat(target) || target == ARCH || target == AI_TEST;
+    let chat = is_chat(target) || target == ARCH || target == AI_TEST || target == REVIEW;
     if !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
@@ -232,7 +235,8 @@ pub async fn run<A: Approver>(
     };
 
     // 让 AI 测试每次都开新会话：不带着上次测试的记忆，费用也不越滚越多
-    let previous = if mode == Mode::Test { None } else { previous_session(app, &project.id, target, role, &config.engine)? };
+    // 整理需求也每次开新会话：需求每次都变了，旧的判断只会误导
+    let previous = if mode == Mode::Test || target == REVIEW { None } else { previous_session(app, &project.id, target, role, &config.engine)? };
     // 工作区有没提交的改动时，只允许留下它的那个角色接着处理，避免算到别人头上
     // 解决合并冲突时工作区本来就停在合并中，不算遗留改动
     let merging = if mode == Mode::Merge { Some(merging(&worktree).await?) } else { None };
@@ -519,6 +523,7 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
         ARCH => ARCH.to_string(),
         UPGRADE => UPGRADE.to_string(),
         AI_TEST => AI_TEST.to_string(),
+        REVIEW => REVIEW.to_string(),
         chat if is_chat(chat) => format!("vibe/{}", &chat[1..]),
         number => format!("req/{number}"),
     };

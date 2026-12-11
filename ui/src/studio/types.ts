@@ -137,3 +137,7 @@ export interface AgentSession {
   kind: string; target: string; requirement: string; requirement_name: string; requirement_status: string;
   read_only: boolean; active: boolean; last_at: number; cost_usd: number; changed: string[]; runs: SessionRun[];
 }
+
+/** 整理需求：架构师对一个需求的建议 */
+export interface TidyItem { id: string; name: string; status: string; verdict: "撤掉" | "保留" | "要你定"; reason: string }
+export interface TidyView { review: { items: TidyItem[]; text: string; error: string; at: number }; running: boolean; activity: string[] }

@@ -53,6 +53,8 @@ pub struct Session {
 fn kind_of(target: &str) -> &'static str {
     if target == crate::session::ARCH {
         "架构"
+    } else if target == crate::session::REVIEW {
+        "整理"
     } else if target == "prepare" {
         // 已经取消的旧“项目准备”功能留下的会话
         "准备"

@@ -15,11 +15,14 @@ import { SessionList, SessionPage } from "./Sessions";
 import { BY_REQUIREMENT, BugsPage, CasesPage, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
+import { TidyPage } from "./Tidy";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
 import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
+/** 整理需求占用“正在执行”的键（和后端 session::REVIEW 一致） */
+const REVIEW = "review";
 /** 架构会话在后端的键 */
 const ARCH = "arch";
 /** 用例页“运行全部测试”在后端的键 */
@@ -32,6 +35,8 @@ const OVR = "ovr:";
 const SES = "ses:";
 const CAS = "cas:";
 const BUG = "bug:";
+/** 中间显示“整理需求”页 */
+const TIDY = "tidy:";
 
 type Tab = "总体设计" | "需求" | "用例" | "文档" | "目录" | "规范" | "会话";
 type Mode = "spec" | "vibe";
@@ -292,7 +297,8 @@ export default function Studio() {
   const stdPicked = shown.startsWith(STD) ? shown.slice(STD.length) : null;
   const casPicked = shown.startsWith(CAS) ? shown.slice(CAS.length) : null;
   const bugPicked = shown.startsWith(BUG) ? shown.slice(BUG.length) : null;
-  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !shown.startsWith(OVR) && !shown.startsWith(SES);
+  const tidyPicked = shown === TIDY;
+  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !tidyPicked && !shown.startsWith(OVR) && !shown.startsWith(SES);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
   const sesPicked = shown.startsWith(SES) ? shown.slice(SES.length) : null;
@@ -453,6 +459,12 @@ export default function Studio() {
                   : <>{ovrDraft && <div className="hint nav-empty"><StateIcon name="pencil" label="草稿，等你批准" /></div>}{item("", "全文")}{file.map.children.map((c) => item(c.label, c.label))}</>;
               })() : tab === "需求" ? <>
                 {requirements.length === 0 && <div className="hint nav-empty">还没有需求</div>}
+                {requirements.length > 0 && (
+                  <button className={`nav-item ${!page && tidyPicked ? "on" : ""}`} onClick={() => show(TIDY)} title="整理需求：让架构师判断哪些需求该撤掉，你确认后一次撤掉">
+                    <span className="scope-name"><StateIcon name="search" /> 整理需求</span>
+                    {running(REVIEW) && <span className="nav-state attention"><StateIcon name="spinner" label="判断中" spin /></span>}
+                  </button>
+                )}
                 {requirements.map((r) => (
                   <div key={r.id}>
                     <button className={`nav-item ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
@@ -549,6 +561,7 @@ export default function Studio() {
             ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
+            : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
             : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />

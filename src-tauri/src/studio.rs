@@ -9,8 +9,8 @@ use crewforge_store::app::{AppData, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::session::ARCH;
-use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, implement, sessions, standards, transcript, upgrade, vibe};
+use crewforge_studio::session::{ARCH, REVIEW};
+use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, implement, sessions, standards, tidy, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -173,6 +173,7 @@ enum Action {
     AiTest(cases::Scope),
     FixBug(String),
     Reassess,
+    Tidy,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -237,6 +238,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::AiTest(scope) => ai_test::run(&mut app, &target, &scope, &host, &host).await,
             Action::FixBug(bug) => vibe::fix_bug(&mut app, &target, &bug, &host, &host).await,
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
+            Action::Tidy => tidy::run(&mut app, &target, &host, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         if let Err(e) = result {
@@ -537,6 +539,47 @@ pub async fn studio_withdraw(handle: AppHandle, studio: State<'_, Studio>, proje
     let updated = flow::withdraw(&mut app, &target, &requirement, &reason).await.map_err(text)?;
     let _ = handle.emit("studio://changed", ());
     Ok(updated)
+}
+
+/// 整理需求：让架构师判断每个没结束的需求该撤掉、保留还是要人定（只看不改）。
+#[tauri::command]
+pub async fn studio_tidy(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, REVIEW.to_string(), Action::Tidy)
+}
+
+#[derive(Serialize)]
+pub struct TidyView {
+    review: tidy::Review,
+    running: bool,
+    activity: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn studio_tidy_view(studio: State<'_, Studio>, project_id: String) -> Result<TidyView> {
+    let app = data()?;
+    let review = tidy::latest(&app, &project(&app, &project_id)?).map_err(text)?;
+    let key = (project_id, REVIEW.to_string());
+    let shared = studio.0.lock().unwrap();
+    Ok(TidyView { review, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default() })
+}
+
+/// 撤掉整理建议里人勾选的需求。正在执行的不能撤。
+#[tauri::command]
+pub async fn studio_tidy_apply(handle: AppHandle, studio: State<'_, Studio>, project_id: String, ids: Vec<String>) -> Result<Vec<String>> {
+    {
+        let shared = studio.0.lock().unwrap();
+        if let Some(id) = ids.iter().find(|id| shared.running.contains(&(project_id.clone(), (*id).clone()))) {
+            return Err(format!("需求 {id} 正在执行，先停下再撤掉"));
+        }
+    }
+    if let Some(id) = ids.iter().find(|id| held(&handle, &(project_id.clone(), (*id).clone()))) {
+        return Err(format!("需求 {id}：{HELD}"));
+    }
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    let result = tidy::apply(&mut app, &target, &ids).await.map_err(text);
+    let _ = handle.emit("studio://changed", ());
+    result
 }
 
 /// 集成测试：把选中的用例交给测试角色，由 AI 驱动逐条测，和用例不一致的提 bug。给了 case 测这一条，给了 requirement 测这个需求的，都不给测全部。

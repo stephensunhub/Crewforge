@@ -4,6 +4,7 @@ use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::Repo;
 use crewforge_studio::files;
+use crewforge_studio::tidy;
 use crewforge_studio::flow::{self, Observer, Proposal};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
@@ -1020,4 +1021,44 @@ async fn a_wrongly_created_requirement_can_be_withdrawn() {
     assert!(!worktree.exists(), "不会从留着的分支重建工作区");
     let next = flow::create_requirement(&f.project, "开票", "M", "可以开票").await.unwrap();
     assert_eq!(next.id, "004", "撤掉的编号不再分配");
+}
+
+/// 整理需求时架构师的判断：001 保留，002 撤掉，003 要人定。
+const TIDY: &str = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"- 001 保留：要做退款\n- 002 撤掉：是 001 回复里的理由\n- 003 要你定：和 001 的做法不同，推荐留 001\n\n说明：002 是建错的","usage":{}}'; exit 0"#;
+
+#[tokio::test]
+async fn the_architect_suggests_which_requirements_to_withdraw_and_people_confirm() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    for (name, goal) in [("退款", "7 天内可以退款"), ("规则已经就位", "本分支已有新写法的用例"), ("另一种退款", "按钮退款")] {
+        flow::create_requirement(&f.project, name, "M", goal).await.unwrap();
+    }
+    assert_eq!(tidy::latest(&f.app, &f.project).unwrap(), tidy::Review::default(), "还没整理过");
+    // 架构师改了文件：这次判断作废，记下原因，文件不留
+    f.fake(&format!("touch 乱写的.md; {TIDY}"), "true", TESTER, SPLIT);
+    tidy::run(&mut f.app, &f.project, &Deny, &seen).await.unwrap();
+    let review = tidy::latest(&f.app, &f.project).unwrap();
+    assert!(review.error.contains("整理只看不改") && review.items.is_empty(), "{review:?}");
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "review");
+    assert!(!worktree.join("乱写的.md").exists(), "只读工作区重置回主分支");
+
+    f.fake(TIDY, "true", TESTER, SPLIT);
+    tidy::run(&mut f.app, &f.project, &Deny, &seen).await.unwrap();
+    assert!(f.messages().contains("规则已经就位") && f.messages().contains("本分支已有新写法的用例"), "把每个需求的名称和目标给架构师");
+
+    let review = tidy::latest(&f.app, &f.project).unwrap();
+    assert!(review.error.is_empty(), "{}", review.error);
+    let got: Vec<(&str, &str)> = review.items.iter().map(|i| (i.id.as_str(), i.verdict.as_str())).collect();
+    assert_eq!(got, [("001", "保留"), ("002", "撤掉"), ("003", "要你定")]);
+    assert_eq!(review.items[1].name, "规则已经就位");
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap().iter().filter(|s| s.status == "已撤掉").count(), 0, "架构师只给建议，不会自己撤");
+
+    // 人勾选后撤掉：原因写架构师的理由；撤掉的不再出现在建议里
+    assert_eq!(tidy::apply(&mut f.app, &f.project, &["002".to_string()]).await.unwrap(), ["002"]);
+    let main = Repo::open(&f.project.path).unwrap();
+    let text = std::fs::read_to_string(main.requirement("002").unwrap().path).unwrap();
+    assert!(text.contains("状态：已撤掉") && text.contains("整理需求：是 001 回复里的理由"), "{text}");
+    let left: Vec<String> = tidy::latest(&f.app, &f.project).unwrap().items.into_iter().map(|i| i.id).collect();
+    assert_eq!(left, ["001", "003"]);
+    assert!(tidy::apply(&mut f.app, &f.project, &["002".to_string()]).await.unwrap_err().to_string().contains("撤掉需求 002 时出错"));
 }
