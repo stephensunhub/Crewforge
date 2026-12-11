@@ -390,6 +390,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const status = view.summary.status;
   /** 撤掉需求：null 是没在撤，字符串是正在写的原因 */
   const [withdrawing, setWithdrawing] = useState<string | null>(null);
+  /** 架构师建议撤掉或要你定（整理需求得出的）；建议保留的不算 */
+  const suggest = detail.tidy && detail.tidy.verdict !== "保留" && !finished(status) ? detail.tidy : null;
+  const withdrawButton = suggest && <button className={`btn ${suggest.verdict === "撤掉" ? "danger" : ""}`} onClick={() => setWithdrawing(suggest.reason)} title="撤掉需求" aria-label="撤掉需求"><StateIcon name="trash" /> 撤掉需求</button>;
     const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
   const [role, setRole] = useState("架构师");
   const [handler, setHandler] = useState("开发");
@@ -536,13 +539,21 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         </div>
       ) : (
         <div className="next-bar">
+          {/* 撤不撤由架构师建议（整理需求），人确认：建议撤掉或要你定的才放醒目的按钮 */}
+          {suggest && <div className={suggest.verdict === "撤掉" ? "note warn" : "note"}>
+            <StateIcon name="arch" label="架构师" /> {suggest.verdict === "撤掉" ? "架构师建议撤掉这个需求" : "架构师认为这个需求要你定"}：{suggest.reason}
+          </div>}
+          {!suggest && detail.tidying && <div className="hint"><StateIcon name="spinner" label="判断中" spin /> 架构师正在整理需求，判断这个需求该不该留</div>}
           <div>{say}</div>
-          {(button || !finished(status)) && (
+          {(button || suggest) && (
             <div className="studio-actions">
+              {/* 推荐的排在最前：建议撤掉时撤掉在前，要你定时继续在前 */}
+              {suggest?.verdict === "撤掉" && withdrawButton}
               {button}
-              {!finished(status) && <button className="btn" onClick={() => setWithdrawing("")} title="撤掉需求：建错了或不再要了" aria-label="撤掉需求"><StateIcon name="trash" /> 撤掉需求</button>}
+              {suggest?.verdict === "要你定" && withdrawButton}
             </div>
           )}
+          {!suggest && !finished(status) && <button className="link hint" onClick={() => setWithdrawing("")} title="架构师没建议撤掉；确实不要了也可以撤" aria-label="手动撤掉">手动撤掉…</button>}
         </div>
       ))}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}

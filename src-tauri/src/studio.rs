@@ -278,6 +278,10 @@ pub struct Detail {
     maps: std::collections::BTreeMap<String, docs::Node>,
     running: bool,
     activity: Vec<String>,
+    /// 最近一次整理需求时架构师对这个需求的建议（撤掉 / 保留 / 要你定）；没整理过或没给结论是 None
+    tidy: Option<tidy::Item>,
+    /// 架构师正在整理需求
+    tidying: bool,
 }
 
 // 用量页沿用原来的命令名和汇总逻辑，数据换成新流程的记录
@@ -428,9 +432,11 @@ pub async fn studio_requirement(studio: State<'_, Studio>, project_id: String, r
         view.diff = implement::diff(&app, &target, &requirement).await.map_err(text)?;
     }
     let maps = std::iter::once(&view.requirement).chain(&view.designs).chain(&view.cases).map(|d| (d.path.clone(), docs::doc_map(&d.path, &d.content))).collect();
-    let key = (project_id, requirement);
+    let tidy = tidy::latest(&app, &target).map_err(text)?.items.into_iter().find(|i| i.id == requirement);
     let shared = studio.0.lock().unwrap();
-    Ok(Detail { view, maps, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default() })
+    let tidying = shared.running.contains(&(project_id.clone(), REVIEW.to_string()));
+    let key = (project_id, requirement);
+    Ok(Detail { view, maps, running: shared.running.contains(&key), activity: shared.activity.get(&key).cloned().unwrap_or_default(), tidy, tidying })
 }
 
 /// 建需求并立刻开始走流程。
@@ -502,7 +508,8 @@ pub async fn studio_confirm_split(handle: AppHandle, studio: State<'_, Studio>, 
     let mut app = data()?;
     let target = project(&app, &project_id)?;
     let first = flow::confirm_split(&mut app, &target, &requirement, proposals).await.map_err(text)?.swap_remove(0);
-    start(handle, studio.inner().clone(), project_id, first.id.clone(), Action::Advance)?;
+    start(handle.clone(), studio.inner().clone(), project_id.clone(), first.id.clone(), Action::Advance)?;
+    tidy_after_new(handle, studio.inner().clone(), project_id);
     Ok(first)
 }
 
@@ -511,8 +518,14 @@ pub async fn studio_confirm_split(handle: AppHandle, studio: State<'_, Studio>, 
 pub async fn studio_confirm_prereq(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, proposals: Option<Vec<flow::Proposal>>) -> Result<Summary> {
     let mut app = data()?;
     let target = project(&app, &project_id)?;
-    let first = flow::confirm_prereq(&mut app, &target, &requirement, proposals).await.map_err(text)?.swap_remove(0);
-    start(handle, studio.inner().clone(), project_id, first.id.clone(), Action::Advance)?;
+    let made = flow::confirm_prereq(&mut app, &target, &requirement, proposals).await.map_err(text)?;
+    // 只依赖已有的需求时不新建：停在原需求（等前置），没有新需求要开始，也不用整理
+    let Some(first) = made.first().cloned() else {
+        let _ = handle.emit("studio://changed", ());
+        return flow::list(app.root(), &target).map_err(text)?.into_iter().find(|s| s.id == requirement).ok_or_else(|| format!("需求不存在：{requirement}"));
+    };
+    start(handle.clone(), studio.inner().clone(), project_id.clone(), first.id.clone(), Action::Advance)?;
+    tidy_after_new(handle, studio.inner().clone(), project_id);
     Ok(first)
 }
 
@@ -539,6 +552,12 @@ pub async fn studio_withdraw(handle: AppHandle, studio: State<'_, Studio>, proje
     let updated = flow::withdraw(&mut app, &target, &requirement, &reason).await.map_err(text)?;
     let _ = handle.emit("studio://changed", ());
     Ok(updated)
+}
+
+/// 拆分、补前置建出新需求后，自动让架构师整理一次：建错的需求一出现就在需求页标出来，由人确认撤不撤。
+/// 已经在整理（或终端接管）时不再开一次；整理失败只记在整理页，不影响流程。
+fn tidy_after_new(handle: AppHandle, studio: Studio, project_id: String) {
+    let _ = start(handle, studio, project_id, REVIEW.to_string(), Action::Tidy);
 }
 
 /// 整理需求：让架构师判断每个没结束的需求该撤掉、保留还是要人定（只看不改）。

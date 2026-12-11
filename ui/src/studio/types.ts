@@ -59,7 +59,13 @@ export interface View {
   diff: string;
   waivers: string[];
 }
-export interface Detail { view: View; maps: Record<string, MapNode>; running: boolean; activity: string[] }
+export interface Detail {
+  view: View; maps: Record<string, MapNode>; running: boolean; activity: string[];
+  /** 最近一次整理需求时架构师对这个需求的建议；没整理过或没给结论是 null */
+  tidy: TidyItem | null;
+  /** 架构师正在整理需求 */
+  tidying: boolean;
+}
 export interface ChatView {
   id: string;
   status: string;
