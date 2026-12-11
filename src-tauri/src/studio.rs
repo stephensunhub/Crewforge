@@ -522,6 +522,23 @@ pub async fn studio_decline_prereq(handle: AppHandle, studio: State<'_, Studio>,
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
+/// 撤掉需求（建错了或不再要了）。正在执行或终端接管时不能撤。返回因此去掉了依赖的需求。
+#[tauri::command]
+pub async fn studio_withdraw(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, reason: String) -> Result<Vec<String>> {
+    let key = (project_id.clone(), requirement.clone());
+    if studio.0.lock().unwrap().running.contains(&key) {
+        return Err("这个需求正在执行，先停下再撤掉".into());
+    }
+    if held(&handle, &key) {
+        return Err(HELD.into());
+    }
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    let updated = flow::withdraw(&mut app, &target, &requirement, &reason).await.map_err(text)?;
+    let _ = handle.emit("studio://changed", ());
+    Ok(updated)
+}
+
 /// 集成测试：把选中的用例交给测试角色，由 AI 驱动逐条测，和用例不一致的提 bug。给了 case 测这一条，给了 requirement 测这个需求的，都不给测全部。
 /// 和单元测试共用一个“正在执行”（同一项目同时只跑一个）。
 #[tauri::command]

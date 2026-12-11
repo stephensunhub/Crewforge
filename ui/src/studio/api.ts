@@ -21,6 +21,8 @@ export const api = {
   confirmPrereq: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_prereq", { projectId, requirement, proposals: proposals ?? null }),
   declinePrereq: (projectId: string, requirement: string) => invoke<void>("studio_decline_prereq", { projectId, requirement }),
   declineSplit: (projectId: string, requirement: string) => invoke<void>("studio_decline_split", { projectId, requirement }),
+  /** 撤掉需求，返回因此去掉了依赖的需求 */
+  withdraw: (projectId: string, requirement: string, reason: string) => invoke<string[]>("studio_withdraw", { projectId, requirement, reason }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),
   implement: (projectId: string, requirement: string) => invoke<void>("studio_implement", { projectId, requirement }),

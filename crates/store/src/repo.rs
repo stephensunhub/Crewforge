@@ -174,6 +174,20 @@ impl Repo {
         self.set_header(&self.requirement(id)?.path, "状态", status)
     }
 
+    /// 撤掉需求：文件改成占位（编号保留不再分配；正文去掉，免得里面引用的东西挡住检查）。`source` 写原内容在哪里找。
+    pub fn withdraw_requirement(&self, id: &str, reason: &str, source: &str) -> Result<PathBuf> {
+        let r = self.requirement(id)?;
+        let reason = reason.trim();
+        let text = format!(
+            "# {id} 已撤掉\n级别：{}\n状态：已撤掉\n\n## 撤掉原因\n\n{}\n\n## 原内容\n\n{}\n",
+            r.level,
+            if reason.is_empty() { "（没写）" } else { reason },
+            source.trim(),
+        );
+        files::write_atomic(&r.path, &text)?;
+        Ok(r.path)
+    }
+
     pub fn set_requirement_depends(&self, id: &str, depends: &[String]) -> Result<()> {
         self.set_header(&self.requirement(id)?.path, "依赖需求", &depends.join("、"))
     }

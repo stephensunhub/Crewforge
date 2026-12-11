@@ -507,6 +507,12 @@ fn is_chat(target: &str) -> bool {
 
 /// 一个需求一个工作区和分支 `req/<编号>`，各角色先后在里面工作。
 pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement: &str) -> Result<(PathBuf, String)> {
+    // 撤掉的需求分支还留着：不能再从它建工作区接着做
+    if requirement.chars().all(|c| c.is_ascii_digit())
+        && crewforge_store::repo::Repo::open(repo).and_then(|r| r.requirement(requirement)).is_ok_and(|r| r.status == crate::flow::WITHDRAWN)
+    {
+        bail!("需求 {requirement} 已撤掉，不能再继续");
+    }
     let manager = WorkspaceManager::new(data_root);
     let worktree = manager.worktree_path(repo, requirement);
     let branch = match requirement {

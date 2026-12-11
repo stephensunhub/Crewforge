@@ -979,3 +979,45 @@ async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_no
     let last = cases::view(&f.app, &f.project).unwrap().ai_last.unwrap();
     assert!(last.summary.starts_with("没测成") && !last.ok, "{last:?}");
 }
+
+#[tokio::test]
+async fn a_wrongly_created_requirement_can_be_withdrawn() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    flow::confirm_prereq(&mut f.app, &f.project, "001", None).await.unwrap();
+    assert_eq!(f.view().waiting_on, ["002", "003"]);
+    // 建错的需求目标里引用了只在别的分支上才有的用例
+    let main = Repo::open(&f.project.path).unwrap();
+    let path = main.requirement("002").unwrap().path;
+    std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("能下单和支付", "补 C-退款-029 的测试")).unwrap();
+    commit_all(&f.project.path, "改目标");
+
+    let updated = flow::withdraw(&mut f.app, &f.project, "002", "架构师的理由被建成了需求").await.unwrap();
+    assert_eq!(updated, ["001"], "依赖它的需求去掉这一项");
+    assert_eq!(f.view().waiting_on, ["003"]);
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("状态：已撤掉") && text.contains("架构师的理由被建成了需求") && text.contains("git show"), "{text}");
+    assert!(!text.contains("C-退款-029"), "正文去掉，不再挡住文档检查");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+    let all = flow::list(f.app.root(), &f.project).unwrap();
+    assert_eq!(all.iter().find(|s| s.id == "002").unwrap().status, "已撤掉");
+    assert!(flow::withdraw(&mut f.app, &f.project, "002", "").await.is_err(), "不能撤两次");
+    let before = f.messages();
+    assert!(flow::advance(&mut f.app, &f.project, "002", &Deny, &seen).await.is_err(), "撤掉的不能再继续");
+    assert_eq!(f.messages(), before, "也不调用角色");
+
+    // 有工作区的需求：工作区删掉，分支保留；编号不再分配
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    assert!(worktree.exists());
+    assert!(flow::withdraw(&mut f.app, &f.project, "001", "").await.unwrap().is_empty());
+    assert!(!worktree.exists(), "工作区删掉");
+    assert!(!git(&f.project.path, &["branch", "--list", "req/001"]).is_empty(), "分支保留");
+    assert_eq!(flow::list(f.app.root(), &f.project).unwrap().iter().find(|s| s.id == "001").unwrap().status, "已撤掉");
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    assert!(!worktree.exists(), "不会从留着的分支重建工作区");
+    let next = flow::create_requirement(&f.project, "开票", "M", "可以开票").await.unwrap();
+    assert_eq!(next.id, "004", "撤掉的编号不再分配");
+}

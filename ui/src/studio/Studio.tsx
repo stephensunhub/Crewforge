@@ -459,7 +459,7 @@ export default function Studio() {
                       <span className="scope-name">{r.id} {r.name}</span>
                       <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
                     </button>
-                    {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && (
+                    {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && r.status !== "已撤掉" && (
                       <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} />
                     )}
                   </div>
@@ -555,7 +555,7 @@ export default function Studio() {
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
                 <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
-              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} />
+              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} onWithdraw={(reason) => act(() => api.withdraw(project.id, detail.view.summary.id, reason))} />
               : requirements.length === 0 && (
                 <div className="placeholder">
                   <h2>还没有需求</h2>
@@ -679,6 +679,7 @@ function ReqState({ status, level, running, done, total }: { status: string; lev
   const [icon, tone] = running ? ["spinner", "attention"]
     : status === "完成" ? ["check-circle", "done"]
     : status === "已拆分" ? ["branch", ""]
+    : status === "已撤掉" ? ["x", ""]
     : status === "待确认拆分" || status === "待确认前置" || status === "待确认架构" ? ["alert", "attention"]
     : status === "等前置" ? ["circle", "attention"]
     : status === "实施中" ? ["circle", "attention"]

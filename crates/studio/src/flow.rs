@@ -40,6 +40,8 @@ pub const DONE: &str = "完成";
 pub const CONFIRM_SPLIT: &str = "待确认拆分";
 /// 已经拆成其他需求，这个不再继续
 pub const DIVIDED: &str = "已拆分";
+/// 人撤掉了这个需求（建错了、不再要了）：不再继续，主分支上只留占位，原内容在 git 历史里
+pub const WITHDRAWN: &str = "已撤掉"; // 和 Repo::withdraw_requirement 写的一致
 /// 架构师认为这个需求要先改架构（总体设计），等人去架构会话处理
 pub const CONFIRM_ARCH: &str = "待确认架构";
 
@@ -67,7 +69,7 @@ const SCAFFOLD_GOAL: &str = "按总体设计搭好项目骨架：建工程结构
 
 /// 这个状态的需求不会再往下走。
 pub fn finished(status: &str) -> bool {
-    status == DONE || status == DIVIDED
+    status == DONE || status == DIVIDED || status == WITHDRAWN
 }
 
 /// 需求的设计：与需求文件同名。
@@ -533,6 +535,61 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
     let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
     app.append_event("requirement_divided", Some(&project.id), json!({"requirement": id, "into": ids, "edited": edited.is_some()}))?;
     Ok(made)
+}
+
+/// 撤掉一个还没结束的需求（建错了或不再要了），返回因此去掉了依赖的需求。
+/// - 主分支上的需求文件改成占位：编号留着不再分配，正文去掉（里面可能引用了只在别的分支上才有的用例，会挡住文档检查），
+///   原内容在 git 历史里，占位里写明是哪个提交。
+/// - 别的需求“依赖需求”里的它去掉（在它们各自的工作区或主分支上改）；去掉后没有依赖的“等前置”需求，点继续会回到设计核对。
+/// - 删掉它的工作区（没提交的改动丢弃），分支 req/编号 保留，需要时还能找回。
+pub async fn withdraw(app: &mut AppData, project: &Project, id: &str, reason: &str) -> Result<Vec<String>> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = LOCK.lock().await;
+    let main = Repo::open(&project.path)?;
+    let original = main.requirement(id)?;
+    let current = Repo::open(current_dir(app.root(), project, id))?.requirement(id).unwrap_or_else(|_| original.clone());
+    if finished(&current.status) {
+        bail!("需求 {id} 已经是“{}”，不用撤掉", current.status);
+    }
+    // 先找齐要改的地方、确认都能提交，再动手：改了一半出错会留下对不上的状态
+    let mut dependents = Vec::new();
+    for other in main.requirements()? {
+        if other.id == id {
+            continue;
+        }
+        let dir = current_dir(app.root(), project, &other.id);
+        let r = Repo::open(&dir)?.requirement(&other.id).unwrap_or(other);
+        if r.depends.iter().any(|d| d == id) {
+            dependents.push((dir, r));
+        }
+    }
+    ensure_clean(&project.path).await?;
+    for (dir, _) in &dependents {
+        ensure_clean(dir).await?;
+    }
+
+    let before = git(&project.path, &["rev-parse", "--short", "HEAD"]).await?;
+    let relative = original.path.strip_prefix(&project.path).unwrap_or(&original.path).to_string_lossy().into_owned();
+    let reason = reason.trim();
+    main.withdraw_requirement(id, reason, &format!("见提交 {before}（`git show {before}:{relative}`）。编号保留，不再分配。"))?;
+    commit_file(&project.path, &original.path, &format!("撤掉需求 {id}：{}", if reason.is_empty() { original.name.as_str() } else { reason })).await?;
+
+    let mut updated = Vec::new();
+    for (dir, r) in dependents {
+        let rest: Vec<String> = r.depends.iter().filter(|d| *d != id).cloned().collect();
+        let repo = Repo::open(&dir)?;
+        repo.set_requirement_depends(&r.id, &rest)?;
+        commit_file(&dir, &repo.requirement(&r.id)?.path, &format!("需求 {}：不再依赖已撤掉的需求 {id}", r.id)).await?;
+        updated.push(r.id);
+    }
+
+    let worktree = WorkspaceManager::new(app.root()).worktree_path(&project.path, id);
+    if worktree.exists() {
+        let path = worktree.to_string_lossy().into_owned();
+        git(&project.path, &["worktree", "remove", "--force", &path]).await?;
+    }
+    app.append_event("requirement_withdrawn", Some(&project.id), json!({"requirement": id, "reason": reason, "was": current.status, "commit": before, "dependents": updated}))?;
+    Ok(updated)
 }
 
 /// 依赖的需求里还没完成的（以主分支上的状态为准；找不到的也算没完成）。
