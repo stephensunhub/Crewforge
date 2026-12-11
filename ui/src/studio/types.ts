@@ -62,6 +62,10 @@ export interface View {
   branch: string;
   diff: string;
   waivers: string[];
+  /** 需求工作区里没提交的改动（git status 的行）：执行中断或被停下时留下的 */
+  leftover: string[];
+  /** 工作区停在合并到一半 */
+  merging: boolean;
 }
 export interface Detail {
   view: View; maps: Record<string, MapNode>; running: boolean; activity: string[];

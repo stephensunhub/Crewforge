@@ -705,6 +705,7 @@ export default function Studio() {
                   onResumeTaskArch={() => act(() => api.taskArchResume(project.id, detail.view.summary.id))}
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
+                  onDiscardLeftover={() => act(() => api.discardLeftover(project.id, detail.view.summary.id))}
                   onWithdraw={() => act(() => api.withdraw(project.id, detail.view.summary.id))}
                   onKeep={() => act(() => api.tidyKeep(project.id, detail.view.summary.id))}
                   onFixCaseRefs={(ids) => act(() => api.fixCaseRefs(project.id, detail.view.summary.id, ids))}

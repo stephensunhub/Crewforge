@@ -76,6 +76,37 @@ pub fn finished(status: &str) -> bool {
     status == DONE || status == DIVIDED || status == WITHDRAWN
 }
 
+/// 工作区里没提交的改动和是否停在合并中。读不出来时当作干净：这只是给人看的提示，不挡流程。
+fn leftover_of(worktree: &Path) -> (Vec<String>, bool) {
+    let run = |args: &[&str]| std::process::Command::new("git").arg("-c").arg("core.quotepath=false").args(args).current_dir(worktree).output().ok();
+    let dirty = run(&["status", "--porcelain"]).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect()).unwrap_or_default();
+    let merging = run(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some_and(|o| o.status.success());
+    (dirty, merging)
+}
+
+/// 丢弃需求工作区里没提交的改动（执行中断、被停下或解决冲突到一半时留下的）：合并到一半的先中止，
+/// 再把文件还原到最近一次提交、删掉没跟踪的新文件（.gitignore 忽略的不动）。返回丢掉的改动。
+/// 只动这个需求的工作区，不动主目录；状态不变，之后点继续从最近一次提交接着走。调用方要先确认没有在执行。
+pub async fn discard_leftover(app: &mut AppData, project: &Project, id: &str) -> Result<Vec<String>> {
+    let worktree = current_dir(app.root(), project, id);
+    if worktree == project.path {
+        bail!("需求 {id} 还没有自己的工作区，没有要丢弃的改动");
+    }
+    let (dirty, merging) = leftover_of(&worktree);
+    if dirty.is_empty() && !merging {
+        bail!("工作区里没有没提交的改动");
+    }
+    if merging {
+        git(&worktree, &["merge", "--abort"]).await?;
+    }
+    git(&worktree, &["reset", "-q", "--hard", "HEAD"]).await?;
+    git(&worktree, &["clean", "-q", "-fd"]).await?;
+    app.append_event("leftover_discarded", Some(&project.id), json!({"requirement": id, "files": dirty, "merging": merging}))?;
+    // 停下的原因多半就是这些改动挡住了：清掉，点继续重新走
+    app.append_event(STOP_RESOLVED, Some(&project.id), json!({"requirement": id}))?;
+    Ok(dirty)
+}
+
 /// 需求的设计：与需求文件同名。
 pub(crate) fn design_path(requirement: &Requirement) -> Result<String> {
     let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
@@ -223,6 +254,10 @@ pub struct View {
     pub diff: String,
     /// 本需求里用过的“文档无需更新”豁免，给人复核
     pub waivers: Vec<String>,
+    /// 需求工作区里没提交的改动（`git status --porcelain` 的行）：执行中断或被停下时留下的。没有工作区或干净时是空
+    pub leftover: Vec<String>,
+    /// 工作区停在合并到一半（解决冲突时被中断）
+    pub merging: bool,
 }
 
 /// 文字里引用的用例编号，和项目检查脚本 check_links.py 的 CASE_ID 认法一致：前面不是字母数字的“C-”，
@@ -381,6 +416,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         _ => Vec::new(),
     };
     let waiting_on = unmet(&project.path, &requirement)?;
+    let (leftover, merging) = if dir == project.path { (Vec::new(), false) } else { leftover_of(&dir) };
     let arch_task = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(ARCH_PREFIX)));
     let merge_resolved = {
         let events = app.events()?.events;
@@ -420,6 +456,8 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         arch_updated,
         assessment,
         merge_resolved,
+        leftover,
+        merging,
         decisions: {
             let file = requirement.path.file_name().map(|f| dir.join("docs/任务").join(f));
             file.and_then(|f| std::fs::read_to_string(f).ok()).map(|t| section_after(&t, DECISIONS)).unwrap_or_default()

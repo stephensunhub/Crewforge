@@ -594,6 +594,23 @@ pub async fn studio_withdraw(handle: AppHandle, studio: State<'_, Studio>, proje
     result
 }
 
+/// 丢弃需求工作区里没提交的改动、中止合并到一半的状态（执行中断后留下的，之前只能去终端处理）。正在执行或终端接管时不能丢。
+#[tauri::command]
+pub async fn studio_discard_leftover(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<Vec<String>> {
+    let key = (project_id.clone(), requirement.clone());
+    if studio.0.lock().unwrap().running.contains(&key) {
+        return Err("这个需求正在执行，先停下再丢弃改动".into());
+    }
+    if held(&handle, &key) {
+        return Err(HELD.into());
+    }
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    let result = flow::discard_leftover(&mut app, &target, &requirement).await.map_err(text);
+    let _ = handle.emit("studio://changed", ());
+    result
+}
+
 /// 自动让架构师整理一次需求（拆分、补前置建出新需求后；文档检查被别的需求文件挡住时）：建错的需求在需求页标出来，由人确认撤不撤。
 /// 已经在整理（或终端接管）时不再开一次；整理失败只记在整理页，不影响流程。
 fn tidy_after_new(handle: AppHandle, studio: Studio, project_id: String) {

@@ -42,6 +42,8 @@ export const api = {
   tidyKeep: (projectId: string, requirement: string) => invoke<void>("studio_tidy_keep", { projectId, requirement }),
   /** 撤掉架构师建议撤掉（或要你定）的需求；没有建议的后端拒绝 */
   withdraw: (projectId: string, requirement: string) => invoke<string[]>("studio_withdraw", { projectId, requirement }),
+  /** 丢弃需求工作区里没提交的改动、中止合并到一半的状态 */
+  discardLeftover: (projectId: string, requirement: string) => invoke<string[]>("studio_discard_leftover", { projectId, requirement }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),
   implement: (projectId: string, requirement: string) => invoke<void>("studio_implement", { projectId, requirement }),

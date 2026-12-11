@@ -995,3 +995,44 @@ async fn tests_changed_after_writing_are_assessed_in_the_test_step_too() {
     assert_eq!(f.runs("architect"), architect + 1, "架构师评估了一次");
     assert!(view.assessment.is_some(), "界面拿得到评估，给卡片");
 }
+
+/// 执行中断留下了没提交的改动、或者合并停在一半：界面看得到，能丢弃（中止合并），之后照常继续；不碰主目录和已提交的内容。
+#[tokio::test]
+async fn leftover_changes_and_a_half_done_merge_can_be_discarded() {
+    let mut f = fixture("M", true).await;
+    assert!(flow::discard_leftover(&mut f.app, &f.project, "001").await.is_err(), "还没有工作区");
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    assert!(f.view().leftover.is_empty() && !f.view().merging);
+    assert!(flow::discard_leftover(&mut f.app, &f.project, "001").await.is_err(), "干净的不用丢");
+
+    // 中断留下的：改了实现、多了个新文件
+    let dir = worktree(&f);
+    write(&dir, "src/a.py", "def f():\n    return 9\n");
+    write(&dir, "src/半截.py", "x = 1\n");
+    f.app.append_event("flow_failed", Some(&f.project.id), serde_json::json!({"requirement": "001", "error": "工作区有上一次留下的未提交改动"})).unwrap();
+    let view = f.view();
+    assert_eq!(view.leftover.len(), 2, "{:?}", view.leftover);
+    assert!(!view.error.is_empty());
+    let dropped = flow::discard_leftover(&mut f.app, &f.project, "001").await.unwrap();
+    assert_eq!(dropped.len(), 2);
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    assert_eq!(std::fs::read_to_string(dir.join("src/a.py")).unwrap(), "def f():\n    return 1\n", "回到最近一次提交");
+    let view = f.view();
+    assert!(view.leftover.is_empty() && view.error.is_empty(), "停下的原因清掉：{}", view.error);
+    assert_eq!(view.summary.status, "测试", "状态不变");
+
+    // 合并停在一半：主分支和需求分支改了同一个文件
+    commit_main(&f, &[("src/a.py", "def f():\n    return 3\n")]);
+    write(&dir, "src/a.py", "def f():\n    return 4\n");
+    git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-a", "--no-verify", "-m", "分支上改"]);
+    let head = git(&dir, &["rev-parse", "HEAD"]);
+    let _ = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "main"]).current_dir(&dir).output();
+    assert!(f.view().merging, "停在合并中");
+    flow::discard_leftover(&mut f.app, &f.project, "001").await.unwrap();
+    let view = f.view();
+    assert!(!view.merging && view.leftover.is_empty());
+    assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "已提交的不动");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "", "主目录不动");
+}

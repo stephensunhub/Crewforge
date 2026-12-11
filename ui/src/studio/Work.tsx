@@ -357,7 +357,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onDiscardLeftover, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -383,6 +383,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onDeclineTaskArch: () => void;
   /** 改设计：退回设计重走（去掉批准、任务清单作废，已有实现保留） */
   onReopenDesign: () => void;
+  onDiscardLeftover: () => void;
   /** 重做架构师对“需要改架构”的评估 */
   onReassess: () => void;
   /** 按架构师的建议撤掉这个需求 */
@@ -545,6 +546,14 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         <Transcript entries={entries} live={live} running={running} />
         {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
+        {!running && (view.leftover.length > 0 || view.merging) && (
+          <div className="note warn">
+            {view.merging ? "工作区停在合并到一半（解决冲突时被中断）。" : "工作区里有上一次执行留下、没提交的改动（执行被中断或停下）。"}
+            点继续时同一个角色会接着处理；换了一步、被挡住时可以丢弃，从最近一次提交接着走。
+            {view.leftover.length > 0 && <details className="chat-fold"><summary>{view.leftover.length} 个文件</summary><pre>{view.leftover.join("\n")}</pre></details>}
+            <button className="btn danger" onClick={() => { if (window.confirm(`${view.merging ? "中止这次合并，并" : ""}丢弃需求工作区里没提交的改动？\n\n${view.leftover.slice(0, 20).join("\n")}${view.leftover.length > 20 ? `\n……共 ${view.leftover.length} 个` : ""}\n\n这些改动找不回来；已经提交的内容和主目录都不动。`)) onDiscardLeftover(); }} title="丢弃没提交的改动" aria-label="丢弃没提交的改动"><StateIcon name="trash" /> {view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}</button>
+          </div>
+        )}
         {running ? <Running onStop={onStop} /> : status === "待确认前置" && view.proposals.length > 0
           ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmPrereq} onDecline={onDeclinePrereq} min={1} confirmLabel="先补这些前置" confirmIcon="layers" declineLabel="不补前置，按现有的写" />
           : status === "待确认拆分" && view.proposals.length > 0
