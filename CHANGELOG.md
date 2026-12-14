@@ -5,7 +5,7 @@
 ## [未发布]
 
 ### 新增
-- 执行引擎可以选 OpenAI Codex CLI。
+- 执行引擎可以选 OpenAI Codex CLI、Google Antigravity CLI。
 
 ### 修复
 - Copilot 角色不再被要求用它没有的提问工具。

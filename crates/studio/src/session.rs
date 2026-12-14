@@ -11,6 +11,7 @@ use crewforge_engine::provider::AgentProcess;
 use crewforge_engine::provider::claude::{
     AgentEvent, ApprovalRequest, ClaudeProcess, ClaudeSpec, Decision, TurnResult, sandbox_writable_dirs,
 };
+use crewforge_engine::provider::antigravity::{AntigravityProcess, AntigravitySpec};
 use crewforge_engine::provider::codex::{CodexProcess, CodexSpec, Totals};
 use crewforge_engine::sandbox::{BUILTIN_DOMAINS, PUSH_HOSTS};
 use crewforge_engine::provider::copilot::{CopilotProcess, CopilotSpec};
@@ -262,7 +263,7 @@ pub async fn run<A: Approver>(
         Mode::Scaffold => prompt::SCAFFOLD_DUTY,
         _ => role.duty(),
     };
-    // Copilot 和 Codex 的非交互模式没有提问通道
+    // 只有 Claude 能在执行中途提问
     let system = prompt::system(role, duty, &worktree, config.engine == "claude");
     let mut record = json!({
         "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
@@ -393,12 +394,21 @@ async fn execute<A: Approver>(
         spec.model = model;
         spec.read_only = read_only;
         spec.writable = sandbox_writable_dirs(worktree);
-        // 没有审批拦 git push，内置名单去掉能推代码的域名；设置里自己加的照给
-        spec.domains = BUILTIN_DOMAINS.iter().filter(|d| !PUSH_HOSTS.contains(d)).map(|d| d.to_string()).chain(settings.sandbox_domains.iter().cloned()).collect();
+        spec.domains = unattended_domains(settings);
         if resume {
             spec.counted = counted_usage(app, session_id)?;
         }
         (AgentProcess::Codex(CodexProcess::spawn(&spec, message).await?), Policy::new(worktree))
+    } else if config.engine == "antigravity" {
+        let mut spec = AntigravitySpec::new(session_id.into(), resume, system, worktree.into());
+        if !config.program.is_empty() {
+            spec.program = config.program.clone();
+        }
+        spec.model = model;
+        spec.read_only = read_only;
+        spec.writable = sandbox_writable_dirs(worktree);
+        spec.domains = unattended_domains(settings);
+        (AgentProcess::Antigravity(AntigravityProcess::spawn(&spec, message).await?), Policy::new(worktree))
     } else {
         let mut spec = ClaudeSpec::new(session_id.into(), resume, system, worktree.into());
         if !config.program.is_empty() {
@@ -449,9 +459,9 @@ async fn execute<A: Approver>(
             on_event(&event);
             match &event {
                 // CLI 确认会话建好了才记下，下次返工续接它
-                // Claude 和 Copilot 用我们传进去的会话编号；Codex 自己分配，续接时要用它给的
+                // Claude 和 Copilot 用我们传进去的会话编号；Codex 和 Antigravity 自己分配，续接时要用它给的
                 AgentEvent::Init { session_id } => {
-                    if config.engine == "codex" && !session_id.is_empty() {
+                    if matches!(config.engine.as_str(), "codex" | "antigravity") && !session_id.is_empty() {
                         record["session_id"] = json!(session_id);
                     }
                     app.append_event("session_ready", Some(project_id), record.clone())?
@@ -620,6 +630,11 @@ fn previous_session(app: &AppData, project_id: &str, target: &str, role: Role, e
         .filter(|e| e.kind == "session_ready" && e.project_id.as_deref() == Some(project_id))
         .find(|e| e.data["target"] == target && e.data["role"] == role.key() && e.data["engine"] == engine)
         .and_then(|e| e.data["session_id"].as_str().map(str::to_string)))
+}
+
+/// 没有审批拦 `git push` 的引擎能访问的域名：内置名单去掉能推代码的；设置里自己加的照给。
+fn unattended_domains(settings: &Settings) -> Vec<String> {
+    BUILTIN_DOMAINS.iter().filter(|d| !PUSH_HOSTS.contains(d)).map(|d| d.to_string()).chain(settings.sandbox_domains.iter().cloned()).collect()
 }
 
 /// 这个会话之前记过的用量之和。

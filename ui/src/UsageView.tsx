@@ -172,6 +172,8 @@ const COLS: { id: ColId; label: string; on: boolean; locked?: boolean }[] = [
   { id: "cacheWrite", label: "缓存写", on: false }, { id: "hit", label: "命中率", on: false }, { id: "speed", label: "速度", on: false },
   { id: "ttft", label: "首字", on: true }, { id: "dur", label: "耗时", on: true }, { id: "status", label: "状态", on: false },
 ];
+const ENGINE_SHORT: Record<string, string> = { copilot: "Copilot", codex: "Codex", antigravity: "Antigravity" };
+const ENGINE_NAME: Record<string, string> = { ...ENGINE_SHORT, copilot: "GitHub Copilot" };
 const modelOf = (r: CallRec) => (r.models.length > 0 ? r.models.map((m) => m.model.replace(/^claude-/, "")).join("、") : r.model ?? "未记录");
 const speedOf = (r: CallRec) => (r.duration_ms && r.output_tokens ? r.output_tokens / (r.duration_ms / 1000) : null);
 const hitOf = (r: CallRec) => { const c = (r.input_tokens ?? 0) + (r.cache_read_tokens ?? 0) + (r.cache_creation_tokens ?? 0); return c > 0 ? (r.cache_read_tokens ?? 0) / c : null; };
@@ -191,7 +193,7 @@ function LogTable({ filter, refreshKey, onOpen }: { filter: UsageFilter; refresh
   const cell = (r: CallRec, id: ColId) => {
     switch (id) {
       case "time": return hm(r.ts);
-      case "engine": return r.provider === "copilot" ? "Copilot" : r.provider === "codex" ? "Codex" : "Claude";
+      case "engine": return ENGINE_SHORT[r.provider] ?? "Claude";
       case "employee": return <b>{r.employee}</b>;
       case "subject": return <>{r.purpose_label}{r.subject && <div className="hint" title={r.subject}>{r.subject.length > 26 ? `${r.subject.slice(0, 26)}…` : r.subject}</div>}</>;
       case "model": return <span className="hint">{modelOf(r)}</span>;
@@ -256,7 +258,7 @@ function Detail({ r, onClose }: { r: CallRec; onClose: () => void }) {
         <div className="page-head"><h3 style={{ margin: 0 }}>请求详情</h3><button className="btn" onClick={onClose} title="关闭" aria-label="关闭"><StateIcon name="x" /></button></div>
         <h4 className="group-title">基本信息</h4>
         <table className="cost-table"><tbody>
-          {row("时间", hm(r.ts))}{row("引擎", r.provider === "copilot" ? "GitHub Copilot" : r.provider === "codex" ? "Codex" : "Claude Code")}{row("角色", r.employee)}
+          {row("时间", hm(r.ts))}{row("引擎", ENGINE_NAME[r.provider] ?? "Claude Code")}{row("角色", r.employee)}
           {row("项目", r.project || "—")}{row("用途", r.purpose_label)}{row("内容", r.subject || "—")}{row("模型", modelOf(r))}
           {row("事件 ID", <code>{r.event_id}</code>)}{r.session_id && row("会话", <code>{r.session_id}</code>)}
         </tbody></table>
@@ -377,7 +379,7 @@ export function UsageView({ onError }: { onError: (m: string) => void }) {
               <option value={0}>只在打开和点刷新时</option><option value={10000}>每 10 秒</option><option value={30000}>每 30 秒</option><option value={60000}>每 60 秒</option>
             </select>
           </label>
-          <div className="hint" style={{ marginTop: 8 }}>价格：费用直接采用 Claude CLI 报告的估算，不自己按单价重算，所以这里没有价格表。Copilot 只按“高级请求”计数，Codex 只有 token 数。</div>
+          <div className="hint" style={{ marginTop: 8 }}>价格：费用直接采用 Claude CLI 报告的估算，不自己按单价重算，所以这里没有价格表。Copilot 只按“高级请求”计数，Codex 和 Antigravity 只有 token 数。</div>
         </section>
       )}
 

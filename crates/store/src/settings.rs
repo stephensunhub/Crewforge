@@ -7,7 +7,7 @@ use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
-    /// claude、copilot 或 codex
+    /// claude、copilot、codex 或 antigravity
     pub provider: String,
     /// 传给 CLI 的 --model
     pub model_id: String,

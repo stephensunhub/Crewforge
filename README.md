@@ -4,7 +4,7 @@
 
 ![界面导览](docs/images/tour.gif)
 
-Crewforge 是一个 macOS 本地桌面应用。架构师、测试、开发三个角色都是 [Claude Code](https://docs.claude.com/en/docs/claude-code)（或 GitHub Copilot、OpenAI Codex）的命令行子进程，在你的项目仓库里按固定流程干活：
+Crewforge 是一个 macOS 本地桌面应用。架构师、测试、开发三个角色都是 [Claude Code](https://docs.claude.com/en/docs/claude-code)（或 GitHub Copilot、OpenAI Codex、Google Antigravity）的命令行子进程，在你的项目仓库里按固定流程干活：
 
 - 你提需求、拍板，其余由程序推进。每一步结束都停下，把结论和推荐写清楚，你点“继续”才往下走。
 - 设计、用例、任务、地图、决策都写成仓库里的 Markdown，不用数据库。停用 Crewforge 后，靠仓库里的文档和检查脚本也能接着开发。
@@ -93,7 +93,7 @@ Crewforge 是一个 macOS 本地桌面应用。架构师、测试、开发三个
 - macOS、git、python3
 - Rust（edition 2024，1.85 及以上）、较新的 Node.js
 - 已安装并登录的 Claude Code CLI（在终端运行 `claude auth login`）
-- 可选：GitHub Copilot CLI；Codex CLI（装了 Codex 或 ChatGPT 桌面应用即可，先 `codex login`）；Chrome 和 Claude in Chrome 插件（AI 集成测试操作网页时要用）
+- 可选：GitHub Copilot CLI；Codex CLI（装了 Codex 或 ChatGPT 桌面应用即可，先 `codex login`）；Antigravity CLI（`agy`，先 `agy login`）；Chrome 和 Claude in Chrome 插件（AI 集成测试操作网页时要用）
 
 ```sh
 git clone https://github.com/stephensunhub/Crewforge.git && cd Crewforge
@@ -147,7 +147,7 @@ ui             React + TypeScript 界面
 
 ## 安全说明
 
-角色是会运行命令、改文件的 AI 进程。Claude Code 通道在 CLI 自带的沙箱里运行，命令要经过审批策略，改了哪些文件事后会核对；Codex 通道有系统沙箱但没有审批；Copilot 通道没有系统沙箱，信任程度更低。详见 [SECURITY.md](SECURITY.md)。
+角色是会运行命令、改文件的 AI 进程。Claude Code 通道在 CLI 自带的沙箱里运行，命令要经过审批策略，改了哪些文件事后会核对；Codex 和 Antigravity 通道有系统沙箱但没有审批；Copilot 通道没有系统沙箱，信任程度更低。详见 [SECURITY.md](SECURITY.md)。
 
 ## 许可证
 

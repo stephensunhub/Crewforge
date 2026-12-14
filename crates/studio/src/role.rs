@@ -105,11 +105,14 @@ pub(crate) fn is_test(path: &str) -> bool {
         || (file.starts_with("test_") && file.ends_with(".py"))
 }
 
+/// 能选的执行引擎。
+const ENGINES: [&str; 4] = ["claude", "copilot", "codex", "antigravity"];
+
 /// 角色用什么执行；应用数据目录的 roles.toml，没写的用默认。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoleConfig {
-    /// claude、copilot 或 codex
+    /// claude、copilot、codex 或 antigravity
     pub engine: String,
     /// 空表示不指定，由 CLI 决定
     pub model: String,
@@ -136,16 +139,16 @@ pub fn load_config(data_root: &Path, role: Role) -> Result<RoleConfig> {
         bail!("{} 里有不认识的角色：{unknown}", path.display());
     }
     let config = all.remove(role.key()).unwrap_or_default();
-    if !matches!(config.engine.as_str(), "claude" | "copilot" | "codex") {
-        bail!("{} 的 engine 只能是 claude、copilot 或 codex", role.key());
+    if !ENGINES.contains(&config.engine.as_str()) {
+        bail!("{} 的 engine 只能是 {}", role.key(), ENGINES.join("、"));
     }
     Ok(config)
 }
 
 /// 设置某个角色用的引擎和模型，保留其他项。
 pub fn save_config(data_root: &Path, role: Role, engine: &str, model: &str) -> Result<()> {
-    if !matches!(engine, "claude" | "copilot" | "codex") {
-        bail!("引擎只能是 claude、copilot 或 codex");
+    if !ENGINES.contains(&engine) {
+        bail!("引擎只能是 {}", ENGINES.join("、"));
     }
     let mut all = std::collections::BTreeMap::new();
     for r in Role::ALL {

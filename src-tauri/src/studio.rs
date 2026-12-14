@@ -3,6 +3,7 @@
 
 use crewforge_engine::keep_awake;
 use crewforge_engine::provider::claude::{self, AgentEvent, ApprovalRequest, Decision};
+use crewforge_engine::provider::antigravity;
 use crewforge_engine::provider::codex;
 use crewforge_engine::provider::copilot::parse_copilot_models;
 use crewforge_engine::sandbox::{self, BUILTIN_DOMAINS};
@@ -823,7 +824,7 @@ pub async fn studio_models() -> Result<ModelsPage> {
     let root = data_root()?;
     let current = settings::load(&root).map_err(text)?;
     let mut engines = Vec::new();
-    for (provider, label, program) in [("claude", "Claude Code", "claude".to_string()), ("copilot", "GitHub Copilot CLI", copilot_program(&current)), ("codex", "Codex CLI", codex::default_program())] {
+    for (provider, label, program) in [("claude", "Claude Code", "claude".to_string()), ("copilot", "GitHub Copilot CLI", copilot_program(&current)), ("codex", "Codex CLI", codex::default_program()), ("antigravity", "Antigravity CLI", antigravity::default_program())] {
         let version = version_of(&program).await;
         engines.push(Engine {
             provider,
@@ -932,6 +933,17 @@ pub async fn studio_discover_codex_models() -> Result<usize> {
         return Err("Codex 的模型清单是空的（版本可能变了）。可以手动添加模型。".into());
     }
     add_discovered("codex", ids)
+}
+
+#[tauri::command]
+pub async fn studio_discover_antigravity_models() -> Result<usize> {
+    let program = antigravity::default_program();
+    let out = tokio::process::Command::new(&program).arg("models").output().await.map_err(|e| format!("无法运行 {program}：{e}"))?;
+    let ids = antigravity::parse_models(&String::from_utf8_lossy(&out.stdout));
+    if ids.is_empty() {
+        return Err("没有读到模型清单（可能还没运行 agy login）。可以手动添加模型。".into());
+    }
+    add_discovered("antigravity", ids)
 }
 
 /// 把 Copilot CLI 装到应用自己的数据目录（不动系统全局），并记下路径。

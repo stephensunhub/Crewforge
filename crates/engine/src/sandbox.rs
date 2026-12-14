@@ -10,7 +10,7 @@ pub const BUILTIN_DOMAINS: &[&str] = &[
     "proxy.golang.org", "sum.golang.org",
 ];
 
-/// 内置名单里能用本机凭据推代码的域名。没有审批通道的引擎（Codex）拦不住 `git push`，只能不放行。
+/// 内置名单里能用本机凭据推代码的域名。没有审批通道的引擎（Codex、Antigravity）拦不住 `git push`，只能不放行。
 pub const PUSH_HOSTS: &[&str] = &["github.com"];
 
 /// 共享托管类域名：不是某个项目专用的，任何人都能在上面放东西。

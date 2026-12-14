@@ -101,6 +101,7 @@ export const api = {
   setCopilotProgram: (path: string) => invoke<void>("studio_set_copilot_program", { path }),
   discoverCopilotModels: () => invoke<number>("studio_discover_copilot_models"),
   discoverCodexModels: () => invoke<number>("studio_discover_codex_models"),
+  discoverAntigravityModels: () => invoke<number>("studio_discover_antigravity_models"),
   installCopilot: () => invoke<string>("studio_install_copilot"),
   settings: () => invoke<SettingsPage>("studio_settings"),
   saveLimits: (s: Settings) =>

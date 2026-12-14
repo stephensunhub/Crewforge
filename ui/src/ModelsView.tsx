@@ -8,6 +8,7 @@ const HINT: Record<string, string> = {
   claude: "使用本机已登录的 Claude 账号。",
   copilot: "使用本机的 GitHub Copilot CLI。它没有逐条审批通道，权限在启动时定好。",
   codex: "使用本机的 Codex CLI（没装到 PATH 时用 Codex 或 ChatGPT 应用自带的那份），账号是 codex login 登录的那个。它没有审批和提问通道，靠系统沙箱限制可写目录和网络域名。",
+  antigravity: "使用本机的 Antigravity CLI（agy），账号是 agy login 登录的那个。它没有审批和提问通道，靠系统沙箱限制可写目录和网络域名。",
 };
 
 export function ModelsView({ onError }: { onError: (m: string) => void }) {
@@ -132,7 +133,7 @@ function EnginePanel({ engine, models, busy, act }: { engine: Engine; models: Mo
       <section className="panel-box">
         <div className="page-head" style={{ marginBottom: 6 }}>
           <h4 className="group-title" style={{ margin: 0 }}>可选模型（{models.length}）</h4>
-          {engine.provider !== "claude" && <button className="btn" disabled={busy === "discover"} title={`读取 ${engine.label} 自己列出的模型`} onClick={() => void act("discover", () => copilot ? api.discoverCopilotModels() : api.discoverCodexModels(), "已读取模型清单")} aria-label="读取模型清单"><StateIcon name="refresh" /></button>}
+          {engine.provider !== "claude" && <button className="btn" disabled={busy === "discover"} title={`读取 ${engine.label} 自己列出的模型`} onClick={() => void act("discover", () => copilot ? api.discoverCopilotModels() : engine.provider === "codex" ? api.discoverCodexModels() : api.discoverAntigravityModels(), "已读取模型清单")} aria-label="读取模型清单"><StateIcon name="refresh" /></button>}
         </div>
         <table className="cost-table">
           <thead><tr><Th icon="cube" label="模型" /><Th icon="doc" label="说明" /><Th icon="check" label="启用" /><th></th></tr></thead>

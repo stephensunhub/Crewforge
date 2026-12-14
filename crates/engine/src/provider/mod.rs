@@ -1,12 +1,14 @@
-//! 执行引擎适配器：Claude Code、GitHub Copilot CLI 与 OpenAI Codex CLI。
-//! 三者对外给出同一种 `AgentEvent` 流，运行器不关心底层是谁；
-//! 差别只在权限（Claude 可以边跑边询问人；Copilot 启动时定好允许与拒绝的清单；Codex 靠启动时设定的系统沙箱）和计量方式。
+//! 执行引擎适配器：Claude Code、GitHub Copilot CLI、OpenAI Codex CLI 与 Google Antigravity CLI。
+//! 它们对外给出同一种 `AgentEvent` 流，运行器不关心底层是谁；
+//! 差别只在权限（Claude 可以边跑边询问人；Copilot 启动时定好允许与拒绝的清单；Codex 和 Antigravity 靠启动时设定的系统沙箱）和计量方式。
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod copilot;
 
 use anyhow::Result;
+use antigravity::AntigravityProcess;
 use claude::{AgentEvent, ApprovalRequest, ClaudeProcess, Decision};
 use codex::CodexProcess;
 use copilot::CopilotProcess;
@@ -61,6 +63,7 @@ pub enum AgentProcess {
     Claude(ClaudeProcess),
     Copilot(CopilotProcess),
     Codex(CodexProcess),
+    Antigravity(AntigravityProcess),
 }
 
 impl AgentProcess {
@@ -69,6 +72,7 @@ impl AgentProcess {
             Self::Claude(p) => p.next_event().await,
             Self::Copilot(p) => p.next_event().await,
             Self::Codex(p) => p.next_event().await,
+            Self::Antigravity(p) => p.next_event().await,
         }
     }
     pub async fn respond(&mut self, req: &ApprovalRequest, d: &Decision) -> Result<()> {
@@ -76,6 +80,7 @@ impl AgentProcess {
             Self::Claude(p) => p.respond(req, d).await,
             Self::Copilot(p) => p.respond(req, d).await,
             Self::Codex(p) => p.respond(req, d).await,
+            Self::Antigravity(p) => p.respond(req, d).await,
         }
     }
     pub async fn finish(&mut self) -> Result<()> {
@@ -83,6 +88,7 @@ impl AgentProcess {
             Self::Claude(p) => p.finish().await,
             Self::Copilot(p) => p.finish().await,
             Self::Codex(p) => p.finish().await,
+            Self::Antigravity(p) => p.finish().await,
         }
     }
     pub async fn kill(&mut self) {
@@ -90,6 +96,7 @@ impl AgentProcess {
             Self::Claude(p) => p.kill().await,
             Self::Copilot(p) => p.kill().await,
             Self::Codex(p) => p.kill().await,
+            Self::Antigravity(p) => p.kill().await,
         }
     }
     /// 进程的错误输出（末尾部分）；会先等它读完。
@@ -98,6 +105,7 @@ impl AgentProcess {
             Self::Claude(p) => p.stderr_tail().await,
             Self::Copilot(p) => p.stderr_tail().await,
             Self::Codex(p) => p.stderr_tail().await,
+            Self::Antigravity(p) => p.stderr_tail().await,
         }
     }
 }

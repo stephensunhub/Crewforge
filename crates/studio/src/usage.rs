@@ -86,7 +86,7 @@ pub struct UsageFilter {
     /// 时间范围（毫秒）；since 为空表示不限起点
     pub since: Option<i64>,
     pub until: Option<i64>,
-    /// 执行引擎：claude | copilot | codex
+    /// 执行引擎：claude | copilot | codex | antigravity
     pub provider: Option<String>,
     pub employee_id: Option<String>,
     pub project_id: Option<String>,
@@ -209,6 +209,7 @@ fn provider_label(provider: &str) -> String {
     match provider {
         "copilot" => "GitHub Copilot",
         "codex" => "Codex",
+        "antigravity" => "Antigravity",
         _ => "Claude Code",
     }
     .into()
