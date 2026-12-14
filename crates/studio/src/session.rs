@@ -260,7 +260,8 @@ pub async fn run<A: Approver>(
         Mode::Scaffold => prompt::SCAFFOLD_DUTY,
         _ => role.duty(),
     };
-    let system = prompt::system(role, duty, &worktree);
+    // Copilot 的非交互模式没有提问通道
+    let system = prompt::system(role, duty, &worktree, config.engine != "copilot");
     let record = json!({
         "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
         "model": config.model, "session_id": session_id, "read_only": read_only, "purpose": purpose,

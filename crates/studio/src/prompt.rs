@@ -21,10 +21,15 @@ pub const SCAFFOLD_DUTY: &str = "你是架构师，这个需求（搭项目骨�
 只搭骨架，不实现业务功能。总体设计是项目级的，不在这里改；选型要改，提出人去架构会话里改。不要改需求、需求的设计和用例。\n\
 新代码在 knowledge-map.json 登记对应文档；做完运行 scripts/check。";
 
-/// 系统提示：角色职责和通用协议里与它相关的章节。
-pub fn system(role: Role, duty: &str, workdir: &Path) -> String {
+/// 怎么向提出人提问：有提问通道的引擎给选项，没有的写在回复里。
+const ASK_WITH_OPTIONS: &str = "需要提出人拍板的选择可以用 AskUserQuestion 给出选项（把你推荐的放在第一个，标签后写“（推荐）”），提出人在界面上点选；开放式的问题直接写在回复里。";
+const ASK_IN_REPLY: &str = "需要提出人拍板的选择写在回复里，列出选项并标明你推荐哪个、为什么，然后结束本次执行等回答。";
+
+/// 系统提示：角色职责和通用协议里与它相关的章节。`can_ask`：引擎能不能在执行中途向提出人提问。
+pub fn system(role: Role, duty: &str, workdir: &Path, can_ask: bool) -> String {
+    let ask = if can_ask { ASK_WITH_OPTIONS } else { ASK_IN_REPLY };
     let mut text = format!(
-        "{}\n\n用中文回答。需要提出人拍板的选择可以用 AskUserQuestion 给出选项（把你推荐的放在第一个，标签后写“（推荐）”），提出人在界面上点选；开放式的问题直接写在回复里。任务状态框（docs/任务/ 里的 [ ] [x] 等）只由系统改。不要自己切换分支、合并或推送。\n\
+        "{}\n\n用中文回答。{ask}任务状态框（docs/任务/ 里的 [ ] [x] 等）只由系统改。不要自己切换分支、合并或推送。\n\
          改完不用提交，系统会核对改动并提交。结束时说明做了什么、验证了什么、没做什么。",
         duty
     );
@@ -95,4 +100,17 @@ fn related_docs(workdir: &Path) -> Vec<String> {
         found.extend(names.into_iter().filter(|n| n.ends_with(".md")).map(|n| format!("{dir}/{n}")));
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_engines_that_can_ask_are_told_to_use_the_question_tool() {
+        let dir = Path::new("/nonexistent");
+        assert!(system(Role::Developer, "职责", dir, true).contains("AskUserQuestion"));
+        let without = system(Role::Developer, "职责", dir, false);
+        assert!(!without.contains("AskUserQuestion") && without.contains("写在回复里"));
+    }
 }
