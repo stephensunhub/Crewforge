@@ -86,7 +86,7 @@ function Roles({ page, act }: { page: ModelsPage; act: Act }) {
               </td>
               <td>
                 <select value={r.model} aria-label={`${r.name}的模型`} onChange={(e) => void act(r.key, () => api.setRole(r.key, r.engine, e.target.value))}>
-                  <option value="">引擎默认</option>
+                  <option value="">不指定（由命令行决定）</option>
                   {options.map((m) => <option key={m.model_id} value={m.model_id}>{m.label || m.model_id}{m.enabled ? "" : "（已停用）"}</option>)}
                   {r.model && !options.some((m) => m.model_id === r.model) && <option value={r.model}>{r.model}</option>}
                 </select>

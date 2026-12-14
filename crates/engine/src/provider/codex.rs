@@ -29,6 +29,40 @@ pub fn default_program() -> String {
     }
 }
 
+/// Codex 存自己数据的目录。
+pub fn home() -> PathBuf {
+    std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".codex"))
+}
+
+/// 这个会话最近一轮实际用的模型。事件流里不带模型名，只有 Codex 自己的会话记录里有
+/// （`sessions/年/月/日/rollout-时间-会话编号.jsonl` 的 `turn_context`）。读不到返回 None，用量里记为未记录。
+pub fn session_model(home: &std::path::Path, session_id: &str) -> Option<String> {
+    if session_id.is_empty() {
+        return None;
+    }
+    let file = find_rollout(&home.join("sessions"), &format!("-{session_id}.jsonl"), 3)?;
+    let text = std::fs::read_to_string(file).ok()?;
+    text.lines()
+        .rev()
+        .filter(|l| l.contains("\"turn_context\""))
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["type"] == "turn_context")
+        .and_then(|v| v["payload"]["model"].as_str().map(str::to_string))
+}
+
+/// 按日期分层的目录里找文件，新的日期先找。
+fn find_rollout(dir: &std::path::Path, suffix: &str, depth: u8) -> Option<PathBuf> {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir).ok()?.filter_map(|e| Some(e.ok()?.path())).collect();
+    entries.sort_unstable_by(|a, b| b.cmp(a));
+    entries.into_iter().find_map(|path| {
+        if depth == 0 {
+            path.to_string_lossy().ends_with(suffix).then_some(path)
+        } else {
+            find_rollout(&path, suffix, depth - 1)
+        }
+    })
+}
+
 /// 解析 Codex 缓存在本机的模型清单（`~/.codex/models_cache.json`），只取界面上列出的。
 pub fn parse_models_cache(text: &str) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<Value>(text) else { return Vec::new() };
@@ -272,7 +306,12 @@ impl CodexProcess {
 
     pub async fn next_event(&mut self) -> Result<Option<AgentEvent>> {
         loop {
-            if let Some(e) = self.pending.pop_front() {
+            if let Some(mut e) = self.pending.pop_front() {
+                if let AgentEvent::Result(result) = &mut e
+                    && let Some(model) = session_model(&home(), &self.parser.session_id)
+                {
+                    result.model = Some(model);
+                }
                 return Ok(Some(e));
             }
             let mut line = String::new();
@@ -382,6 +421,20 @@ mod tests {
         assert_eq!(events.len(), 1);
         let AgentEvent::Result(r) = &events[0] else { panic!("{events:?}") };
         assert!(r.is_error && r.error_reason().contains("not supported"));
+    }
+
+    #[test]
+    fn the_actual_model_comes_from_the_session_record() {
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join("sessions/2026/12/14");
+        std::fs::create_dir_all(&day).unwrap();
+        std::fs::write(
+            day.join("rollout-2026-12-14T10-00-00-t-1.jsonl"),
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"old\"}}\n{\"type\":\"turn_context\",\"payload\":{\"model\":\"new\"}}\n{\"type\":\"other\"}\n",
+        )
+        .unwrap();
+        assert_eq!(session_model(home.path(), "t-1").as_deref(), Some("new"));
+        assert_eq!(session_model(home.path(), "t-2"), None);
     }
 
     #[test]

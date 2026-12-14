@@ -926,8 +926,7 @@ pub async fn studio_discover_copilot_models() -> Result<usize> {
 /// 读 Codex 缓存在本机的模型清单（它登录账号能用的那些）。
 #[tauri::command]
 pub async fn studio_discover_codex_models() -> Result<usize> {
-    let home = std::env::var("CODEX_HOME").unwrap_or_else(|_| format!("{}/.codex", std::env::var("HOME").unwrap_or_default()));
-    let cache = std::fs::read_to_string(format!("{home}/models_cache.json")).map_err(|e| format!("读不到 Codex 的模型清单：{e}。先运行一次 Codex，或手动添加模型。"))?;
+    let cache = std::fs::read_to_string(codex::home().join("models_cache.json")).map_err(|e| format!("读不到 Codex 的模型清单：{e}。先运行一次 Codex，或手动添加模型。"))?;
     let ids = codex::parse_models_cache(&cache);
     if ids.is_empty() {
         return Err("Codex 的模型清单是空的（版本可能变了）。可以手动添加模型。".into());

@@ -111,7 +111,7 @@ pub(crate) fn is_test(path: &str) -> bool {
 pub struct RoleConfig {
     /// claude、copilot 或 codex
     pub engine: String,
-    /// 空表示引擎默认
+    /// 空表示不指定，由 CLI 决定
     pub model: String,
     /// CLI 可执行文件，空表示按引擎名从 PATH 找
     pub program: String,
