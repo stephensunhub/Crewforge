@@ -86,7 +86,7 @@ pub struct UsageFilter {
     /// 时间范围（毫秒）；since 为空表示不限起点
     pub since: Option<i64>,
     pub until: Option<i64>,
-    /// 执行引擎：claude | copilot
+    /// 执行引擎：claude | copilot | codex
     pub provider: Option<String>,
     pub employee_id: Option<String>,
     pub project_id: Option<String>,
@@ -205,6 +205,15 @@ fn filtered(recs: &[CallRec], f: &UsageFilter, skip: &str) -> Vec<CallRec> {
         .collect()
 }
 
+fn provider_label(provider: &str) -> String {
+    match provider {
+        "copilot" => "GitHub Copilot",
+        "codex" => "Codex",
+        _ => "Claude Code",
+    }
+    .into()
+}
+
 fn group_by(recs: &[CallRec], per_model: bool, key: impl Fn(&CallRec) -> Vec<(String, String)>) -> Vec<Group> {
     let mut m: HashMap<String, (String, Totals)> = HashMap::new();
     for r in recs {
@@ -278,7 +287,7 @@ pub fn overview_of(all: Vec<CallRec>, heat_all: Vec<CallRec>, f: &UsageFilter, t
         }
         let heatmap = days.into_iter().map(|(ts, totals)| SeriesPoint { label: days_to_ymd((ts + tz).div_euclid(86_400_000)), ts, totals }).collect();
 
-        let providers = group_by(&filtered(&all, f, "provider"), false, |r| vec![(r.provider.clone(), if r.provider == "copilot" { "GitHub Copilot".into() } else { "Claude Code".into() })]);
+        let providers = group_by(&filtered(&all, f, "provider"), false, |r| vec![(r.provider.clone(), provider_label(&r.provider))]);
         let models = group_by(&filtered(&all, f, "model"), true, |r| {
             let names = r.model_names();
             if names.is_empty() { vec![("unknown".into(), "（未记录模型）".into())] } else { names.into_iter().map(|n| (n.clone(), n)).collect() }
@@ -304,7 +313,7 @@ pub fn stats_of(records: Vec<CallRec>, f: &UsageFilter, dim: &str) -> Result<Vec
             "employee" => group_by(&recs, false, |r| vec![(r.employee_id.clone(), r.employee.clone())]),
             "project" => group_by(&recs, false, |r| vec![(r.project_id.clone(), if r.project.is_empty() { "（未归属项目）".into() } else { r.project.clone() })]),
             "purpose" => group_by(&recs, false, |r| vec![(r.purpose.clone(), r.purpose_label.clone())]),
-            "provider" => group_by(&recs, false, |r| vec![(r.provider.clone(), if r.provider == "copilot" { "GitHub Copilot".into() } else { "Claude Code".into() })]),
+            "provider" => group_by(&recs, false, |r| vec![(r.provider.clone(), provider_label(&r.provider))]),
             _ => anyhow::bail!("未知的统计维度：{dim}"),
         })
 }

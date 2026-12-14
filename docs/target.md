@@ -3242,3 +3242,17 @@ QA 的测试经验可以被全栈工程师检索。
 - 验证：新增 `only_engines_that_can_ask_are_told_to_use_the_question_tool`，全工作区测试通过。
 - 已有的 Copilot 会话：角色设定只在第一条消息里，续接时还是旧说法；新开的会话才生效。
 - 没验证：没有用真的 Copilot CLI 跑过。
+
+### 20.204 接入 Codex 引擎
+
+用户：把 codex 接入进来。决定见[决策记录](决策记录/接入Codex引擎.md)（提议）。
+
+- `engine`：新增 `provider/codex.rs`（`codex exec --json`），事件翻成统一的 `AgentEvent`。PATH 里没有 `codex` 时用 Codex.app / ChatGPT.app 自带的。
+- `studio`：角色引擎可选 `codex`；记下 Codex 分配的会话编号；用量减掉之前记过的；提示词按无提问通道写；AI 集成测试仍只支持 Claude。
+- 界面：“模型”页多一个引擎，模型清单从 `~/.codex/models_cache.json` 读；用量页认得 Codex。
+- 验证：
+  - 单元测试（参数、事件解析、用量差值、模型清单）和假 CLI 的续接测试；全工作区测试、前端类型检查、桌面端编译通过。
+  - 真的 Codex 0.177.4 经 `crewforge v2 run` 跑过：改文件并由系统提交、续接记得上文、第二次只记新增用量；`registry.npmjs.org` 通、`example.com` 被拦。
+  - 沙箱里 `git push --dry-run` 原本能通过认证，所以名单去掉了 `github.com`。
+- 没做：审批弹窗和选项提问（要换 `app-server`）、终端接管、额度暂停线、费用估算；架构会话“压缩上下文”对 Codex 只会发一句 `/compact`，没验证有没有效果。
+- 没验证：界面实际操作；登录失效时的提示。

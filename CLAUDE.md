@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Crewforge 是 macOS 本地桌面应用：架构师、测试、开发三个角色（Claude Code / GitHub Copilot 的 CLI 子进程）按固定流程开发项目，项目知识全部放在项目仓库里。Rust + Tauri 2 + React/TS。界面、日志、提示文案和文档都是中文，新增的用户可见文字也用中文。
+Crewforge 是 macOS 本地桌面应用：架构师、测试、开发三个角色（Claude Code / GitHub Copilot / OpenAI Codex 的 CLI 子进程）按固定流程开发项目，项目知识全部放在项目仓库里。Rust + Tauri 2 + React/TS。界面、日志、提示文案和文档都是中文，新增的用户可见文字也用中文。
 
 设计在 `docs/design-spec-vibe.md`（已采纳）。`docs/target.md` 第 20 章是按时间顺序的实现记录（§20.x 记录设计、验证了什么、**没验证什么**），做完功能后在末尾追加一节。2026-12 之前的版本已移除，代码在 git 标签 `legacy-v1`。
 

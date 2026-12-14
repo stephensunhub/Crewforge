@@ -72,6 +72,7 @@ pub fn run() {
             studio::studio_remove_model,
             studio::studio_set_copilot_program,
             studio::studio_discover_copilot_models,
+            studio::studio_discover_codex_models,
             studio::studio_install_copilot,
             studio::studio_settings,
             studio::studio_save_limits,

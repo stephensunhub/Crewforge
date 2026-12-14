@@ -2,6 +2,14 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/)。每个功能的设计与验证细节见 `docs/target.md` 第 20 章。
 
+## [未发布]
+
+### 新增
+- 执行引擎可以选 OpenAI Codex CLI。
+
+### 修复
+- Copilot 角色不再被要求用它没有的提问工具。
+
 ## [2.0.0] - 2026-12-11
 
 ### 重写（2026-12）

@@ -169,7 +169,7 @@ pub struct TurnResult {
     pub models: Vec<ModelUse>,
     /// 首个内容帧的耗时（毫秒）
     pub ttft_ms: Option<u64>,
-    /// 执行引擎（claude / copilot）、实际使用的模型；Copilot 按“高级请求”和 AIU 计量，没有 token 与美元费用
+    /// 执行引擎（claude / copilot / codex）、实际使用的模型；Copilot 按“高级请求”和 AIU 计量，没有 token 与美元费用
     pub provider: Option<String>,
     pub model: Option<String>,
     pub premium_requests: Option<f64>,
@@ -182,7 +182,12 @@ impl TurnResult {
     pub fn error_reason(&self) -> String {
         let text = self.text.trim();
         if is_auth_failure(text) {
-            return format!("Claude 命令行的登录已失效，在终端运行 claude auth login 重新登录后再继续。CLI 原话：{}", first_line(text));
+            let (name, login) = match self.provider.as_deref() {
+                Some("codex") => ("Codex", "codex login"),
+                Some("copilot") => ("Copilot", "copilot login"),
+                _ => ("Claude", "claude auth login"),
+            };
+            return format!("{name} 命令行的登录已失效，在终端运行 {login} 重新登录后再继续。CLI 原话：{}", first_line(text));
         }
         if !text.is_empty() {
             return first_line(text);
@@ -193,7 +198,7 @@ impl TurnResult {
 
 /// CLI 报的登录失败（令牌过期、不能续期、没登录、密钥无效）。
 fn is_auth_failure(text: &str) -> bool {
-    const PATTERNS: &[&str] = &["failed to authenticate", "authentication_error", "oauth token has expired", "invalid api key", "please run /login", "not logged in", "claude auth login"];
+    const PATTERNS: &[&str] = &["failed to authenticate", "authentication_error", "oauth token has expired", "invalid api key", "please run /login", "not logged in", "claude auth login", "401 unauthorized"];
     let t = text.to_lowercase();
     PATTERNS.iter().any(|p| t.contains(p))
 }

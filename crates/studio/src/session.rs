@@ -11,6 +11,8 @@ use crewforge_engine::provider::AgentProcess;
 use crewforge_engine::provider::claude::{
     AgentEvent, ApprovalRequest, ClaudeProcess, ClaudeSpec, Decision, TurnResult, sandbox_writable_dirs,
 };
+use crewforge_engine::provider::codex::{CodexProcess, CodexSpec, Totals};
+use crewforge_engine::sandbox::{BUILTIN_DOMAINS, PUSH_HOSTS};
 use crewforge_engine::provider::copilot::{CopilotProcess, CopilotSpec};
 use crewforge_engine::workspace::{WorkspaceManager, git_output};
 use crewforge_store::app::{AppData, Project};
@@ -260,9 +262,9 @@ pub async fn run<A: Approver>(
         Mode::Scaffold => prompt::SCAFFOLD_DUTY,
         _ => role.duty(),
     };
-    // Copilot 的非交互模式没有提问通道
-    let system = prompt::system(role, duty, &worktree, config.engine != "copilot");
-    let record = json!({
+    // Copilot 和 Codex 的非交互模式没有提问通道
+    let system = prompt::system(role, duty, &worktree, config.engine == "claude");
+    let mut record = json!({
         "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
         "model": config.model, "session_id": session_id, "read_only": read_only, "purpose": purpose,
     });
@@ -276,7 +278,7 @@ pub async fn run<A: Approver>(
         biased;
         // 放弃正在进行的执行：进程句柄丢掉时会被终止
         _ = signal.notified() => Err(anyhow::anyhow!(STOPPED)),
-        turn = execute(app, &log, &project.id, &record, &config, role, &worktree, &session_id, resumed, system, &message, mode, &settings, approver, on_event) => turn,
+        turn = execute(app, &log, &project.id, &mut record, &config, role, &worktree, &session_id, resumed, system, &message, mode, &settings, approver, on_event) => turn,
     };
     let result = match turn {
         Ok(result) => result,
@@ -357,7 +359,7 @@ async fn execute<A: Approver>(
     app: &mut AppData,
     log: &Log,
     project_id: &str,
-    record: &serde_json::Value,
+    record: &mut serde_json::Value,
     config: &role::RoleConfig,
     role: Role,
     worktree: &Path,
@@ -372,7 +374,7 @@ async fn execute<A: Approver>(
 ) -> Result<TurnResult> {
     let model = Some(config.model.clone()).filter(|m| !m.is_empty());
     let read_only = mode == Mode::ReadOnly;
-    if mode == Mode::Test && config.engine == "copilot" {
+    if mode == Mode::Test && config.engine != "claude" {
         bail!("集成测试（AI 驱动）目前只支持 Claude（要用浏览器操作工具）：请在“模型”页把测试角色换成 Claude");
     }
     let (mut process, policy) = if config.engine == "copilot" {
@@ -383,6 +385,20 @@ async fn execute<A: Approver>(
         spec.model = model;
         spec.read_only = read_only;
         (AgentProcess::Copilot(CopilotProcess::spawn(&spec, message).await?), Policy::new(worktree))
+    } else if config.engine == "codex" {
+        let mut spec = CodexSpec::new(session_id.into(), resume, system, worktree.into());
+        if !config.program.is_empty() {
+            spec.program = config.program.clone();
+        }
+        spec.model = model;
+        spec.read_only = read_only;
+        spec.writable = sandbox_writable_dirs(worktree);
+        // 没有审批拦 git push，内置名单去掉能推代码的域名；设置里自己加的照给
+        spec.domains = BUILTIN_DOMAINS.iter().filter(|d| !PUSH_HOSTS.contains(d)).map(|d| d.to_string()).chain(settings.sandbox_domains.iter().cloned()).collect();
+        if resume {
+            spec.counted = counted_usage(app, session_id)?;
+        }
+        (AgentProcess::Codex(CodexProcess::spawn(&spec, message).await?), Policy::new(worktree))
     } else {
         let mut spec = ClaudeSpec::new(session_id.into(), resume, system, worktree.into());
         if !config.program.is_empty() {
@@ -433,7 +449,13 @@ async fn execute<A: Approver>(
             on_event(&event);
             match &event {
                 // CLI 确认会话建好了才记下，下次返工续接它
-                AgentEvent::Init { .. } => app.append_event("session_ready", Some(project_id), record.clone())?,
+                // Claude 和 Copilot 用我们传进去的会话编号；Codex 自己分配，续接时要用它给的
+                AgentEvent::Init { session_id } => {
+                    if config.engine == "codex" && !session_id.is_empty() {
+                        record["session_id"] = json!(session_id);
+                    }
+                    app.append_event("session_ready", Some(project_id), record.clone())?
+                }
                 AgentEvent::Approval(request) => {
                     let (decision, by, reason) = match policy.decide(&request.tool_name, &request.input) {
                         PolicyDecision::Allow(why) => (Decision::Allow, "policy", why.to_string()),
@@ -598,6 +620,17 @@ fn previous_session(app: &AppData, project_id: &str, target: &str, role: Role, e
         .filter(|e| e.kind == "session_ready" && e.project_id.as_deref() == Some(project_id))
         .find(|e| e.data["target"] == target && e.data["role"] == role.key() && e.data["engine"] == engine)
         .and_then(|e| e.data["session_id"].as_str().map(str::to_string)))
+}
+
+/// 这个会话之前记过的用量之和。
+fn counted_usage(app: &AppData, session_id: &str) -> Result<Totals> {
+    let mut total = Totals::default();
+    for e in app.events()?.events.iter().filter(|e| e.kind == "run_finished" && e.data["session_id"] == session_id) {
+        total.input += e.data["input_tokens"].as_u64().unwrap_or(0);
+        total.output += e.data["output_tokens"].as_u64().unwrap_or(0);
+        total.cache_read += e.data["cache_read_tokens"].as_u64().unwrap_or(0);
+    }
+    Ok(total)
 }
 
 fn last_run(app: &AppData, project_id: &str, requirement: &str) -> Result<Option<(String, String)>> {

@@ -3,6 +3,7 @@
 
 use crewforge_engine::keep_awake;
 use crewforge_engine::provider::claude::{self, AgentEvent, ApprovalRequest, Decision};
+use crewforge_engine::provider::codex;
 use crewforge_engine::provider::copilot::parse_copilot_models;
 use crewforge_engine::sandbox::{self, BUILTIN_DOMAINS};
 use crewforge_store::app::{AppData, Company, Project};
@@ -822,7 +823,7 @@ pub async fn studio_models() -> Result<ModelsPage> {
     let root = data_root()?;
     let current = settings::load(&root).map_err(text)?;
     let mut engines = Vec::new();
-    for (provider, label, program) in [("claude", "Claude Code", "claude".to_string()), ("copilot", "GitHub Copilot CLI", copilot_program(&current))] {
+    for (provider, label, program) in [("claude", "Claude Code", "claude".to_string()), ("copilot", "GitHub Copilot CLI", copilot_program(&current)), ("codex", "Codex CLI", codex::default_program())] {
         let version = version_of(&program).await;
         engines.push(Engine {
             provider,
@@ -897,12 +898,12 @@ pub async fn studio_set_copilot_program(path: String) -> Result<()> {
     })
 }
 
-fn add_discovered(ids: Vec<String>) -> Result<usize> {
+fn add_discovered(provider: &str, ids: Vec<String>) -> Result<usize> {
     let mut added = 0;
     change(|s| {
         for id in ids {
-            if !s.models.iter().any(|m| m.provider == "copilot" && m.model_id == id) {
-                s.models.push(Model { provider: "copilot".into(), model_id: id.clone(), label: id, note: String::new(), enabled: true, builtin: false });
+            if !s.models.iter().any(|m| m.provider == provider && m.model_id == id) {
+                s.models.push(Model { provider: provider.into(), model_id: id.clone(), label: id, note: String::new(), enabled: true, builtin: false });
                 added += 1;
             }
         }
@@ -919,7 +920,19 @@ pub async fn studio_discover_copilot_models() -> Result<usize> {
     if ids.is_empty() {
         return Err("没有从 Copilot CLI 的说明里读到模型清单（版本可能变了）。可以手动添加模型。".into());
     }
-    add_discovered(ids)
+    add_discovered("copilot", ids)
+}
+
+/// 读 Codex 缓存在本机的模型清单（它登录账号能用的那些）。
+#[tauri::command]
+pub async fn studio_discover_codex_models() -> Result<usize> {
+    let home = std::env::var("CODEX_HOME").unwrap_or_else(|_| format!("{}/.codex", std::env::var("HOME").unwrap_or_default()));
+    let cache = std::fs::read_to_string(format!("{home}/models_cache.json")).map_err(|e| format!("读不到 Codex 的模型清单：{e}。先运行一次 Codex，或手动添加模型。"))?;
+    let ids = codex::parse_models_cache(&cache);
+    if ids.is_empty() {
+        return Err("Codex 的模型清单是空的（版本可能变了）。可以手动添加模型。".into());
+    }
+    add_discovered("codex", ids)
 }
 
 /// 把 Copilot CLI 装到应用自己的数据目录（不动系统全局），并记下路径。

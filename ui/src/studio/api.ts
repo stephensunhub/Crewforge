@@ -100,6 +100,7 @@ export const api = {
   removeModel: (provider: string, modelId: string) => invoke<void>("studio_remove_model", { provider, modelId }),
   setCopilotProgram: (path: string) => invoke<void>("studio_set_copilot_program", { path }),
   discoverCopilotModels: () => invoke<number>("studio_discover_copilot_models"),
+  discoverCodexModels: () => invoke<number>("studio_discover_codex_models"),
   installCopilot: () => invoke<string>("studio_install_copilot"),
   settings: () => invoke<SettingsPage>("studio_settings"),
   saveLimits: (s: Settings) =>

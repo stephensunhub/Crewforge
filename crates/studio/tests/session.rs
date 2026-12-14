@@ -264,3 +264,36 @@ async fn finished_sessions_can_be_taken_over_in_a_terminal() {
     assert_eq!((targets[0].role, targets[0].workspace.as_str()), ("developer", "001"));
     assert!(targets[0].command.starts_with("claude --resume "), "{}", targets[0].command);
 }
+
+#[tokio::test]
+async fn codex_sessions_resume_with_its_own_id_and_count_only_new_usage() {
+    let mut f = fixture();
+    let deny = Deny::default();
+    let d = f.tmp.path().display().to_string();
+    // 用量是整个会话的累计值：每跑一次多一份
+    let script = format!(
+        "#!/bin/sh\ncat > '{d}/prompt'\nprintf '%s\\0' \"$@\" > '{d}/args'\necho x >> '{d}/turns'\nn=$(($(wc -l < '{d}/turns')))\n\
+         echo '{{\"type\":\"thread.started\",\"thread_id\":\"codex-thread\"}}'\n\
+         echo '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"完成\"}}}}'\n\
+         echo \"{{\\\"type\\\":\\\"turn.completed\\\",\\\"usage\\\":{{\\\"input_tokens\\\":$((n*100)),\\\"cached_input_tokens\\\":$((n*60)),\\\"output_tokens\\\":$((n*7))}}}}\"\n"
+    );
+    let path = f.tmp.path().join("codex");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nengine = \"codex\"\nprogram = \"{}\"\n", r.key(), path.display())).collect();
+    std::fs::write(f.app.root().join("roles.toml"), toml).unwrap();
+
+    let first = f.run("001", Role::Architect, "写技术设计", &deny).await.unwrap();
+    assert!(!first.resumed && !f.args().contains(&"resume".to_string()));
+    let domains = f.args().into_iter().find(|a| a.starts_with("features.network_proxy.domains=")).unwrap();
+    assert!(domains.contains("registry.npmjs.org") && !domains.contains("github.com"), "没有审批拦推送：{domains}");
+    let second = f.run("001", Role::Architect, "再看一遍", &deny).await.unwrap();
+    assert!(second.resumed && f.args().contains(&"resume".to_string()) && f.args().contains(&"codex-thread".to_string()));
+    assert_eq!(std::fs::read_to_string(f.tmp.path().join("prompt")).unwrap(), "再看一遍");
+    f.run("001", Role::Architect, "第三次", &deny).await.unwrap();
+    for result in [&first.result, &second.result] {
+        assert_eq!((result.input_tokens, result.output_tokens, result.cache_read_tokens), (Some(40), Some(7), Some(60)));
+    }
+    let recorded: Vec<u64> = f.app.events().unwrap().events.iter().filter(|e| e.kind == "run_finished").filter_map(|e| e.data["output_tokens"].as_u64()).collect();
+    assert_eq!(recorded, [7, 7, 7]);
+}

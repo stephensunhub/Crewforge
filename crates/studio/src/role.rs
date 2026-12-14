@@ -109,7 +109,7 @@ pub(crate) fn is_test(path: &str) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RoleConfig {
-    /// claude 或 copilot
+    /// claude、copilot 或 codex
     pub engine: String,
     /// 空表示引擎默认
     pub model: String,
@@ -136,16 +136,16 @@ pub fn load_config(data_root: &Path, role: Role) -> Result<RoleConfig> {
         bail!("{} 里有不认识的角色：{unknown}", path.display());
     }
     let config = all.remove(role.key()).unwrap_or_default();
-    if !matches!(config.engine.as_str(), "claude" | "copilot") {
-        bail!("{} 的 engine 只能是 claude 或 copilot", role.key());
+    if !matches!(config.engine.as_str(), "claude" | "copilot" | "codex") {
+        bail!("{} 的 engine 只能是 claude、copilot 或 codex", role.key());
     }
     Ok(config)
 }
 
 /// 设置某个角色用的引擎和模型，保留其他项。
 pub fn save_config(data_root: &Path, role: Role, engine: &str, model: &str) -> Result<()> {
-    if !matches!(engine, "claude" | "copilot") {
-        bail!("引擎只能是 claude 或 copilot");
+    if !matches!(engine, "claude" | "copilot" | "codex") {
+        bail!("引擎只能是 claude、copilot 或 codex");
     }
     let mut all = std::collections::BTreeMap::new();
     for r in Role::ALL {
