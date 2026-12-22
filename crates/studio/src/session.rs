@@ -5,6 +5,7 @@
 
 use crate::prompt;
 use crate::role::{self, Access, Role};
+use crate::spent;
 use anyhow::{Context, Result, bail};
 use crewforge_engine::policy::{Policy, PolicyDecision};
 use crewforge_engine::provider::AgentProcess;
@@ -344,7 +345,7 @@ pub async fn run<A: Approver>(
             "cost_usd": result.cost_usd, "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
             "cache_read_tokens": result.cache_read_tokens, "cache_creation_tokens": result.cache_creation_tokens,
             "premium_requests": result.premium_requests, "duration_ms": started.elapsed().as_millis() as u64,
-            "ttft_ms": result.ttft_ms, "models": result.models, "used_model": result.model, "subtype": result.subtype,
+            "ttft_ms": result.ttft_ms, "models": result.models, spent::SESSION_TOTAL: result.session_total, "used_model": result.model, "subtype": result.subtype,
         })),
     )?;
     Ok(Outcome { result, branch, worktree, changed, forbidden, review, commit, resumed })
@@ -424,6 +425,9 @@ async fn execute<A: Approver>(
             spec.program = config.program.clone();
         }
         spec.model = model;
+        if resume {
+            spec.counted = spent::counted(&app.events()?.events, session_id);
+        }
         let policy = if mode == Mode::Test {
             // 集成测试：自动模式，不开沙箱（要起开发服务）、不问人；用 Chrome 插件操作人开着的 Chrome（看得见、不抢焦点）
             let scratch = ai_test_scratch(app.root(), project_id);
@@ -647,7 +651,7 @@ fn unattended_domains(settings: &Settings) -> Vec<String> {
     BUILTIN_DOMAINS.iter().filter(|d| !PUSH_HOSTS.contains(d)).map(|d| d.to_string()).chain(settings.sandbox_domains.iter().cloned()).collect()
 }
 
-/// 这个会话之前记过的用量之和。
+/// 这个会话之前记过的用量之和（Codex；Claude 的见 `spent`）。
 fn counted_usage(app: &AppData, session_id: &str) -> Result<Totals> {
     let mut total = Totals::default();
     for e in app.events()?.events.iter().filter(|e| e.kind == "run_finished" && e.data["session_id"] == session_id) {

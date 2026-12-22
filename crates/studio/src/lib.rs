@@ -19,6 +19,7 @@ pub mod results;
 pub mod role;
 pub mod session;
 pub mod sessions;
+pub mod spent;
 pub mod standards;
 pub mod tidy;
 pub mod transcript;
