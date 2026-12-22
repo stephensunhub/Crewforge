@@ -91,6 +91,8 @@ pub fn run() {
             studio::studio_import_survey,
             studio::studio_import_confirm,
             studio::studio_import_baseline,
+            studio::studio_import_adopt,
+            studio::studio_import_accept,
             studio::studio_requirements,
             studio::studio_requirement,
             studio::studio_create_requirement,

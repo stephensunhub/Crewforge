@@ -19,6 +19,9 @@ export const api = {
   importView: (projectId: string) => invoke<ImportDetail>("studio_import", { projectId }),
   importSurvey: (projectId: string, comment: string) => invoke<void>("studio_import_survey", { projectId, comment }),
   importConfirm: (projectId: string, confirmation: ImportConfirmation) => invoke<void>("studio_import_confirm", { projectId, confirmation }),
+  /** 接入仓库：起草文档并检查，停下等你看差异；comment 是你的意见 */
+  importAdopt: (projectId: string, comment: string) => invoke<void>("studio_import_adopt", { projectId, comment }),
+  importAccept: (projectId: string) => invoke<void>("studio_import_accept", { projectId }),
   importBaseline: (projectId: string) => invoke<void>("studio_import_baseline", { projectId }),
   /** 公司和项目的基础资料（存在 Crewforge 里，不动项目仓库） */
   updateCompany: (id: string, name: string, description: string) => invoke<Company>("studio_update_company", { id, name, description }),

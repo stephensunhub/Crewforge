@@ -132,6 +132,8 @@ pub enum Mode {
     Arch,
     /// 骨架需求：架构师亲自搭工程、配置、脚本和测试门禁（和对话里的开发一样不限文件，总体设计除外）
     Scaffold,
+    /// 导入已有项目时起草接入文档：架构师只改那几份文件（见 import/adopt.rs），改动全部列给人看
+    Import,
     /// 集成测试（AI 驱动，见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md）：Claude Code 式权限，不开沙箱，用 Chrome 插件操作浏览器；
     /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）
     Test,
@@ -144,6 +146,9 @@ impl Mode {
     fn access(self, role: Role, path: &str) -> Access {
         let usual = role.access(path);
         let cases_or_bugs = path.starts_with("docs/用例/") || path.starts_with("docs/bug/");
+        if self == Mode::Import {
+            return if crate::import::DRAFTED.contains(&path) { Access::Allowed } else { Access::Forbidden };
+        }
         // 总体设计只有架构会话能改：需求流程和对话都不行
         if path == crewforge_store::maps::OVERALL && self != Mode::Arch {
             return Access::Forbidden;
@@ -152,7 +157,7 @@ impl Mode {
             Mode::Arch => {
                 if path.starts_with("docs/技术设计/") || path == "docs/技术地图.md" { Access::Allowed } else { Access::Forbidden }
             }
-            Mode::ReadOnly | Mode::Test => Access::Forbidden,
+            Mode::ReadOnly | Mode::Test | Mode::Import => Access::Forbidden,
             Mode::Vibe | Mode::Scaffold if usual == Access::Forbidden => Access::Allowed,
             Mode::Setup if usual == Access::Forbidden && !cases_or_bugs => Access::Allowed,
             Mode::Stubs if usual == Access::Forbidden && !path.ends_with(".md") => Access::NeedsReview,
@@ -271,6 +276,7 @@ pub async fn run<A: Approver>(
         Mode::Vibe => prompt::VIBE_DUTY,
         Mode::Arch => prompt::ARCH_DUTY,
         Mode::Scaffold => prompt::SCAFFOLD_DUTY,
+        Mode::Import => prompt::IMPORT_DUTY,
         _ => role.duty(),
     };
     // 只有 Claude 能在执行中途提问

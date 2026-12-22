@@ -122,6 +122,12 @@ knowledge-map.json      代码路径与文档的对应关系
 python3 agent-playbook/scripts/check_knowledge.py --write-baseline
 ```
 
+接了 `check_links.py` 的（spec 结构），再把旧文档里的失效链接记为基线：
+
+```bash
+python3 agent-playbook/scripts/check_links.py --write-baseline
+```
+
 ```bash
 python3 agent-playbook/scripts/check_knowledge.py
 ```

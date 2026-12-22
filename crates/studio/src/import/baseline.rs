@@ -35,6 +35,9 @@ pub struct Outcome {
     pub flaky: Vec<String>,
     /// 失败的都认得出是哪些测试；通过时也为真
     pub parsed: bool,
+    /// 输出里看得出没装的工具：先装好再跑，不该当成项目的旧缺陷
+    #[serde(default)]
+    pub missing: Vec<String>,
     pub output: String,
 }
 
@@ -80,7 +83,7 @@ pub async fn run(dir: &Path, commands: &[Command], timeout: Duration, done: &(dy
 }
 
 fn skipped(c: &Command) -> Outcome {
-    Outcome { kind: c.kind.clone(), command: c.command.clone(), status: Status::Skipped, exit_code: None, duration_ms: 0, failing: Vec::new(), flaky: Vec::new(), parsed: false, output: String::new() }
+    Outcome { kind: c.kind.clone(), command: c.command.clone(), status: Status::Skipped, exit_code: None, duration_ms: 0, failing: Vec::new(), flaky: Vec::new(), parsed: false, missing: Vec::new(), output: String::new() }
 }
 
 async fn one(dir: &Path, c: &Command, timeout: Duration) -> Result<Outcome> {
@@ -98,6 +101,9 @@ async fn one(dir: &Path, c: &Command, timeout: Duration) -> Result<Outcome> {
             outcome.output = format!("超过 {} 秒没有结束，已终止", timeout.as_secs());
             outcome.duration_ms = started.elapsed().as_millis() as u64;
             return Ok(outcome);
+        }
+        if !ok {
+            outcome.missing = missing_tools(&out.text);
         }
         // 留最后一次失败的输出；都通过时留最后一次的
         if !ok || runs.iter().all(|(ok, _)| *ok) {
@@ -127,6 +133,29 @@ async fn one(dir: &Path, c: &Command, timeout: Duration) -> Result<Outcome> {
         outcome.exit_code = None;
     }
     Ok(outcome)
+}
+
+/// 输出里报“找不到程序”的工具名。
+fn missing_tools(output: &str) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for line in output.lines() {
+        // node：spawn /x/dart ENOENT；go：exec: "dart": executable file not found；sh：sh: dart: command not found；zsh：command not found: dart
+        let name = if let Some((_, rest)) = line.split_once("spawn ") {
+            rest.split_once(" ENOENT").map(|(n, _)| n)
+        } else if let Some((before, _)) = line.split_once(": executable file not found") {
+            before.rsplit_once("exec: ").map(|(_, n)| n)
+        } else if let Some((_, rest)) = line.split_once("command not found: ") {
+            Some(rest)
+        } else if let Some((before, _)) = line.split_once(": command not found") {
+            before.rsplit(": ").next()
+        } else {
+            None
+        };
+        if let Some(name) = name.map(|n| n.trim().trim_matches('"').rsplit('/').next().unwrap_or("")).filter(|n| !n.is_empty() && !n.contains(' ')) {
+            found.insert(name.to_string());
+        }
+    }
+    found.into_iter().collect()
 }
 
 fn tail(text: &str) -> String {
@@ -220,6 +249,12 @@ mod tests {
         assert_eq!(names("npm test", "✖ 只有明细 (1ms)\n"), ["只有明细"]);
         assert!(failures("npm test", "✖ 3 problems (3 errors, 0 warnings)\n").is_none(), "eslint 的汇总不是测试");
         assert!(failures("cargo test", "error[E0432]: unresolved import").is_none(), "编译错误认不出测试");
+    }
+
+    #[test]
+    fn missing_tools_are_told_apart_from_failures() {
+        let output = "Error: spawn /Users/x/flutter/bin/dart ENOENT\nexec: \"protoc\": executable file not found in $PATH\nsh: line 1: mvn: command not found\nzsh: command not found: pnpm\nsh: 1: 普通报错\n";
+        assert_eq!(missing_tools(output), ["dart", "mvn", "pnpm", "protoc"]);
     }
 
     async fn result(kind: &str, command: &str) -> (tempfile::TempDir, Vec<Outcome>) {

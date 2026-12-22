@@ -37,10 +37,10 @@ class SpecChecksTest(unittest.TestCase):
     def gates(self, status):
         self.write("quality-gates.json", json.dumps({"gates": {"unit": {"status": status}}}, ensure_ascii=False))
 
-    def run_script(self, name):
+    def run_script(self, name, *args):
         script = os.path.join(self.tmp.name, "agent-playbook", "scripts", name)
         # 从子目录运行，确认按仓库根目录检查
-        return subprocess.run([sys.executable, "-B", script], cwd=os.path.join(self.tmp.name, "docs"),
+        return subprocess.run([sys.executable, "-B", script, *args], cwd=os.path.join(self.tmp.name, "docs"),
                               capture_output=True, text=True)
 
     def links_fail_with(self, text):
@@ -51,6 +51,26 @@ class SpecChecksTest(unittest.TestCase):
     def test_consistent_documents_pass(self):
         result = self.run_script("check_links.py")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_baseline_allows_old_dead_links_but_blocks_new_ones(self):
+        self.write("docs/旧.md", "[甲](没有.md)\n")
+        self.links_fail_with("docs/旧.md:1 链接指向不存在的文件：没有.md")
+        self.assertEqual(self.run_script("check_links.py", "--write-baseline").returncode, 0)
+        # 行号变了仍然认得
+        self.write("docs/旧.md", "前面加一行\n\n[甲](没有.md)\n")
+        result = self.run_script("check_links.py")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("放行 1 处", result.stdout)
+        self.write("docs/旧.md", "[甲](没有.md)\n[又一处](没有.md)\n")
+        self.links_fail_with("docs/旧.md:2")
+        self.write("docs/旧.md", "[甲](没有.md)\n")
+        self.write("docs/新.md", "[乙](没有.md)\n")
+        self.links_fail_with("docs/新.md:1")
+
+    def test_baseline_does_not_cover_other_problems(self):
+        self.write("docs/任务/001-退款.md", "- [ ] 退款申请（C-退款-999）\n")
+        self.assertEqual(self.run_script("check_links.py", "--write-baseline").returncode, 0)
+        self.links_fail_with("C-退款-999")
 
     def test_unknown_case_reference_fails(self):
         self.write("docs/任务/001-退款.md", "- [ ] 退款申请（C-退款-999）\n")

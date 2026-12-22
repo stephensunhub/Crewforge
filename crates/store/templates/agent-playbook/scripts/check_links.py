@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """检查 spec 结构项目里文档之间的链接（见 playbooks/spec.md）。只用标准库，需要 git。
 
+  check_links.py                    检查（基线内的失效链接放行）
+  check_links.py --write-baseline   把现有的失效链接记为基线（接管老项目时用，之后只拦新增）
+
 失败：
   - 用例编号重复定义，或标题下一行不是“类型：集成|单元　验证：自动|人工”
   - 需求、任务、bug、业务地图、技术地图、技术设计里引用了不存在的用例编号
@@ -11,15 +14,21 @@
   - docs/设计/ 里的设计文件没有同名的需求文件（一个需求一份设计）
   - 总体设计（docs/技术设计/总体设计.md，有这个文件且有内容时）缺小节，或技术栈、总体架构里没有固定表头的表、表是空的，
     或技术栈表里没有“集成测试”一行（写明像用户一样操作真实产品的方式）
-代码块和行内代码里的内容不检查。退出码：0 通过；1 有问题。
+代码块和行内代码里的内容不检查。退出码：0 通过；1 有问题；2 用法或配置错误。
+基线：links-baseline.json，按“文件 → 链接目标”记个数，不记行号。只收失效链接，其他问题（格式、编号、对应关系）不能放行。
 """
+import argparse
+import collections
+import json
 import os
 import re
 import sys
 import urllib.parse
 
 sys.dont_write_bytecode = True
-from check_knowledge import git  # noqa: E402
+from check_knowledge import git, load  # noqa: E402
+
+BASELINE = "links-baseline.json"
 
 CASE_ID = re.compile(r"(?<![A-Za-z0-9])C-\w[\w-]*?-\d{3,}(?!\d)")
 CASE_HEADING = re.compile(r"^##\s+(C-\w[\w-]*?-\d{3,})(?!\d)")
@@ -112,9 +121,14 @@ def has_row(body, first):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--write-baseline", action="store_true")
+    args = parser.parse_args()
     os.chdir(git("rev-parse", "--show-toplevel")[0])
     files = markdown_files()
     errors, defined = [], {}
+    # (文件, 链接目标) → 出现的位置
+    dead = collections.defaultdict(list)
     for path in files:
         if path.startswith("docs/用例/"):
             lines = list(prose(path))
@@ -141,7 +155,7 @@ def main():
                 target = urllib.parse.unquote(target)
                 base = "." if target.startswith("/") else os.path.dirname(path) or "."
                 if not os.path.exists(os.path.join(base, target.lstrip("/"))):
-                    errors.append(f"{path}:{number} 链接指向不存在的文件：{target}")
+                    dead[(path, target)].append(number)
             if path.startswith("docs/bug/") and re.match(r"^用例\s*[:：]", line) and CASE_ID.search(line):
                 has_case = True
             if path.startswith(REFERENCING):
@@ -167,9 +181,32 @@ def main():
         if text.strip():
             errors += [f"{OVERALL} 格式认不出：{problem}" for problem in overall_problems(text)]
 
+    if args.write_baseline:
+        found = collections.defaultdict(dict)
+        for (path, target), numbers in sorted(dead.items()):
+            found[path][target] = len(numbers)
+        with open(BASELINE, "w", encoding="utf-8") as fh:
+            json.dump(found, fh, ensure_ascii=False, indent=2)
+            fh.write("\n")
+        print(f"已写入基线 {BASELINE}：{sum(map(len, dead.values()))} 处失效链接。基线只应减少，增加需要人批准。")
+        return 0
+
+    baseline = load(BASELINE, {})
+    allowed = 0
+    for (path, target), numbers in dead.items():
+        known = baseline.get(path, {}).get(target, 0)
+        if len(numbers) <= known:
+            allowed += len(numbers)
+            continue
+        # 同一个目标多出来时分不清哪处是新的，全部列出
+        errors += [f"{path}:{number} 链接指向不存在的文件：{target}" for number in numbers]
+    recorded = sum(sum(targets.values()) for targets in baseline.values())
     for error in errors:
         print(f"✗ {error}")
-    print(f"链接检查：{len(files)} 个文档，{len(defined)} 条用例，问题 {len(errors)} 项。")
+    if recorded > allowed and not errors:
+        print("基线中有已修复的失效链接，可用 --write-baseline 收紧基线。")
+    note = f"，基线内放行 {allowed} 处失效链接" if allowed else ""
+    print(f"链接检查：{len(files)} 个文档，{len(defined)} 条用例，问题 {len(errors)} 项{note}。")
     return 1 if errors else 0
 
 

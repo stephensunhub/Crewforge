@@ -614,8 +614,10 @@ export default function Studio() {
                   onConfirm={(c) => act(() => api.importConfirm(project.id, c))}
                   onSurvey={(comment) => act(() => api.importSurvey(project.id, comment))}
                   onBaseline={() => act(() => api.importBaseline(project.id))}
+                  onAdopt={(comment) => act(() => api.importAdopt(project.id, comment))}
+                  onAccept={() => act(() => api.importAccept(project.id))}
                   onStop={() => act(() => api.stop(project.id, IMPORT))}
-                  onAbandon={() => { if (window.confirm(`放弃导入“${project.name}”？\n\n删掉这次建的工作区、import 分支、调查报告和基线，仓库里的文件不动。`)) void act(async () => { await api.deleteProject(project.id); forget(); setProjectId(""); }); }} />
+                  onAbandon={() => { if (window.confirm(`放弃导入“${project.name}”？\n\n删掉这次建的工作区、import 分支（包括起草好还没合并的文档）、调查报告和基线，仓库里的文件不动。`)) void act(async () => { await api.deleteProject(project.id); forget(); setProjectId(""); }); }} />
               : <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>)
             : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />

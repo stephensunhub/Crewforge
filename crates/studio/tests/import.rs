@@ -391,3 +391,203 @@ async fn an_importing_project_cannot_do_anything_else_and_can_be_abandoned() {
     assert!(!f.app.root().join(format!("imports/{}.json", project.id)).exists());
     assert_eq!(f.look(&project.path).await.kind, Kind::Importable, "能重新导入");
 }
+
+// ---- 接入：放框架文件、起草、检查、合并 ----
+
+/// 假架构师起草：把该写的都写好。
+const DRAFT: &str = r##"
+mkdir -p docs/技术设计
+printf '# 范围\n\n目标用户与问题：卖书\n\n做：卖书\n\n不做：物流\n' > docs/范围.md
+cat > docs/技术设计/总体设计.md <<'X'
+# 总体设计
+
+## 目标与约束
+给读者用。
+
+## 技术栈
+| 项目 | 选型 | 版本 | 原因 |
+|---|---|---|---|
+| 语言 | Python | 3 | 未知（导入前已选定） |
+| 集成测试 | 起真实进程 | - | 命令行程序 |
+
+## 总体架构
+一个进程。
+
+| 部分 | 类型 | 技术 | 负责 | 依赖 |
+|---|---|---|---|---|
+| 程序 | 进程 | Python | 卖书 | — |
+
+## 外部依赖
+无
+X
+cat > docs/技术地图.md <<'X'
+# 技术地图
+
+| 模块 | 负责 | 不负责 | 允许依赖 |
+|---|---|---|---|
+| src | 卖书 | 物流 | — |
+
+## 命令
+python3 src/main.py
+X
+printf '# 业务地图\n\n## 功能\n- 卖书\n\n## 旧文档\n[老文档](老文档.md)\n' > docs/业务地图.md
+cat > knowledge-map.json <<'X'
+{"map": [{"name": "代码", "code": ["src/*", "test_shop.py"], "docs": ["docs/技术地图.md"]}], "ignore_code": [], "extra_code_extensions": [], "ignore": [], "budgets": {}, "external_prefixes": []}
+X
+until=$(date -v+20d +%F 2>/dev/null || date -d '+20 days' +%F)
+cat > quality-gates.json <<X
+{"gates": {
+ "unit": {"status": "已接入", "command": "scripts/unit", "entry": "scripts/check", "count_pattern": "Ran (\\\\d+) test", "injection": "改坏断言后 scripts/check 失败"},
+ "arch": {"status": "待定", "due": "以后"}, "guard": {"status": "待定", "due": "以后"}, "e2e": {"status": "待定", "due": "以后"}, "ci": {"status": "待定", "due": "以后"}},
+ "skips": [{"path": "test_shop.py", "reason": "test_old_bug 接入前就失败", "owner": "提出人", "until": "$until"}],
+ "protected": [], "test_paths": [], "skip_markers": [], "guard_ignore": []}
+X
+printf '#!/bin/sh\nset -eu\ncd "$(dirname "$0")/.."\npython3 -B -m unittest -v test_shop.Case.test_ok\n' > scripts/unit
+chmod +x scripts/unit
+cat > scripts/check <<'X'
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+echo 原有的检查
+python3 agent-playbook/scripts/guard.py
+python3 agent-playbook/scripts/check_knowledge.py
+python3 agent-playbook/scripts/check_gates.py
+python3 agent-playbook/scripts/check_links.py
+python3 agent-playbook/scripts/check_unit_gate.py
+scripts/unit
+X
+mkdir -p src/dist; touch src/dist/a.js
+grep -q core.md AGENTS.md || printf '\n先读 agent-playbook/core.md、docs/技术设计/总体设计.md 和 docs/接入记录.md。\n' >> AGENTS.md
+"##;
+
+impl Fixture {
+    /// 走完基线的项目：有自己的入口文件、检查脚本、坏链接和一个本来就失败的测试。
+    async fn measured(&mut self) -> Project {
+        let dir = self.plain(&[
+            ("README.md", "# 商店\n"),
+            ("AGENTS.md", "# 商店\n\n不要改 src/pay。\n"),
+            ("docs/老文档.md", "[早就没了](没有.md)\n构建产物 `src/dist/a.js`\n"),
+            (".gitignore", "dist/\n"),
+            ("test_shop.py", TESTS),
+            ("scripts/check", "#!/bin/sh\nset -eu\ncd \"$(dirname \"$0\")/..\"\necho 原有的检查\n"),
+        ]);
+        std::os::unix::fs::symlink("AGENTS.md", dir.join("CLAUDE.md")).unwrap();
+        std::fs::set_permissions(dir.join("scripts/check"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        commit(&dir, &[]);
+        let project = import::start(&mut self.app, &self.company.id, basics("商店", "卖东西", ""), &dir).await.unwrap();
+        self.architect("", &[&report(&["README.md", "AGENTS.md", "CLAUDE.md", "docs/老文档.md"])]);
+        import::survey(&mut self.app, &project, "", &Deny, &Quiet).await.unwrap();
+        import::confirm(&mut self.app, &project, confirmation(COMMAND)).unwrap();
+        import::baseline(&mut self.app, &project, &Quiet).await.unwrap();
+        project
+    }
+
+    /// 起草时先跑 `first`（只在第一次），再写好全部文件。
+    fn drafter(&self, first: &str, rest: &str) {
+        let script = self.tmp.path().join("draft.sh");
+        std::fs::write(&script, format!("n=$1\nif [ \"$n\" = 1 ]; then\n:\n{first}\nelse\n:\n{rest}\nfi\n")).unwrap();
+        self.architect(&format!("sh '{}' $(wc -l < '{}' | tr -d ' ') >&2", script.display(), self.tmp.path().join("fake/messages").display()), &["写好了，做不做物流是推断。"]);
+    }
+
+    fn step(&self, project: &Project) -> import::State {
+        self.app.import_state(&project.id).unwrap().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn import_drafts_checks_waits_for_review_and_becomes_an_ordinary_project() {
+    let mut f = Fixture::new();
+    let project = f.measured().await;
+    let main = git(&project.path, &["rev-parse", "main"]);
+    assert!(import::accept(&mut f.app, &project, &Quiet).await.is_err(), "没起草不能合并");
+
+    // 第一次越界改了代码：撤销并退回；第二次写好
+    f.drafter("echo 'print(2)' > src/main.py", DRAFT);
+    import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    let messages = f.messages();
+    assert_eq!(messages.len(), 2, "{:?}", f.step(&project).error);
+    assert!(messages[0].contains("不是商店，是书店") && messages[0].contains("test_old_bug") && messages[0].contains("只能改这些文件"), "带上更正和基线");
+    assert!(messages[0].contains("AssertionError"), "带上失败的输出");
+    assert!(messages[1].contains("src/main.py") && messages[1].contains("已撤销"), "{}", messages[1]);
+    let view = import::view(&f.app, &project).await.unwrap();
+    assert_eq!(view.state.step, Step::Review);
+    assert!(view.state.summary.matches("推断").count() == 2, "两轮的说明都留着");
+    assert!(view.changes.framework > 10);
+    let changed: Vec<(&str, &str)> = view.changes.files.iter().map(|c| (c.status.as_str(), c.path.as_str())).collect();
+    assert!(changed.contains(&("M", "AGENTS.md")) && changed.contains(&("A", "links-baseline.json")), "{changed:?}");
+    assert!(changed.contains(&("A", "knowledge-baseline.json")), "起草时有构建产物，也要记下指向它的失效路径：{changed:?}");
+    assert!(!changed.iter().any(|(_, p)| ["CLAUDE.md", "README.md", "src/main.py", "test_shop.py", "docs/老文档.md"].contains(p)), "{changed:?}");
+    assert!(view.changes.diff.contains("+scripts/unit") && !view.changes.diff.contains("agent-playbook/core.md b/"));
+    assert_eq!((git(&project.path, &["rev-parse", "main"]), git(&project.path, &["status", "--porcelain"])), (main, String::new()), "合并前主分支不动");
+
+    // 等人看的时候主分支有新提交：并进来重新检查后再合并
+    commit(&project.path, &[("docs/新说明.md", "新的\n")]);
+    import::accept(&mut f.app, &project, &Quiet).await.unwrap();
+    let project = f.app.projects().unwrap().remove(0);
+    assert!(!project.importing);
+    let read = |p: &str| std::fs::read_to_string(project.path.join(p)).unwrap();
+    assert!(read("AGENTS.md").contains("不要改 src/pay") && read("scripts/check").contains("原有的检查") && read("src/main.py") == "print(1)\n");
+    let record = read("docs/接入记录.md");
+    assert!(record.contains("- 做不做物流 → 不做") && record.contains("test_old_bug") && record.contains("| docs/老文档.md | 说明 |"), "{record}");
+    assert!(project.path.join("docs/图/技术地图.svg").is_file() && project.path.join("docs/新说明.md").is_file());
+    assert_eq!(git(&project.path, &["branch", "--list", "import"]), "");
+    assert_eq!(git(&project.path, &["config", "core.hooksPath"]), ".githooks");
+    // 之后就是普通项目：能提需求，移除后也能直接登记回来
+    flow::create_requirement(&project, "退款", "M", "能退款").await.unwrap();
+    manage::delete_project(&mut f.app, &project.id).await.unwrap();
+    let back = reconnect(&mut f.app, &f.company.id, basics("商店", "", ""), &project.path).await.unwrap();
+    assert_eq!(back.id, project.id);
+}
+
+#[tokio::test]
+async fn draft_that_breaks_the_rules_is_sent_back_and_can_be_abandoned() {
+    let mut f = Fixture::new();
+    let project = f.measured().await;
+    // 一直删掉原有的约定、漏登记代码、自己写了坏链接
+    let bad = format!("{DRAFT}\nprintf '# 换掉了\\nagent-playbook/core.md docs/技术设计/总体设计.md docs/接入记录.md\\n@AGENTS.md\\n@agent-playbook/core.md\\n' > AGENTS.md\nsed -i.bak 's/, \"test_shop.py\"//' knowledge-map.json; rm knowledge-map.json.bak\necho '[x](编的.md)' >> docs/范围.md");
+    f.drafter(&bad, &bad);
+    let error = import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap_err().to_string();
+    for wanted in ["AGENTS.md 原来的", "不要改 src/pay", "没有登记这些代码：test_shop.py", "编的.md"] {
+        assert!(error.contains(wanted), "缺 {wanted}：{error}");
+    }
+    let state = f.step(&project);
+    assert_eq!((state.step, state.error.is_empty()), (Step::Draft, false));
+
+    // 带意见接着做；这次测试命令真跑不过，也要退回
+    let failing = format!("{DRAFT}\ngit checkout -q main -- AGENTS.md; printf '\\n先读 agent-playbook/core.md、docs/技术设计/总体设计.md 和 docs/接入记录.md。\\n' >> AGENTS.md\nsed -i.bak 's/test_ok/test_old_bug/' scripts/unit; rm scripts/unit.bak");
+    let good = "sed -i.bak 's/test_old_bug/test_ok/' scripts/unit; rm scripts/unit.bak; chmod +x scripts/unit";
+    f.drafter(&failing, good);
+    import::adopt(&mut f.app, &project, "把原来的约定加回来", &Deny, &Quiet).await.unwrap();
+    let messages = f.messages();
+    assert!(messages[0].contains("把原来的约定加回来") && messages[0].contains("只能改这些文件"));
+    assert!(messages.len() == 2 && messages[1].contains("--run unit 没通过"), "{messages:?}");
+
+    // 主分支加了没登记的代码：合并前重查出来，不合并
+    commit(&project.path, &[("lib/new.py", "x = 1\n")]);
+    let head = git(&project.path, &["rev-parse", "main"]);
+    let error = import::accept(&mut f.app, &project, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("lib/new.py"), "{error}");
+    assert_eq!((git(&project.path, &["rev-parse", "main"]), f.step(&project).step), (head, Step::Review));
+
+    // 起草的内容是 Crewforge 自己的提交，放弃时可以删
+    manage::delete_project(&mut f.app, &project.id).await.unwrap();
+    assert_eq!(git(&project.path, &["branch", "--list", "import"]), "");
+    assert_eq!(f.look(&project.path).await.kind, Kind::Importable);
+}
+
+#[tokio::test]
+async fn existing_hooks_and_ignored_paths_are_respected() {
+    let mut f = Fixture::new();
+    let dir = f.plain(&[("README.md", "# 商店\n"), (".gitignore", "scripts/\n"), (".husky/pre-commit", "true\n")]);
+    let project = import::start(&mut f.app, &f.company.id, basics("商店", "", ""), &dir).await.unwrap();
+    f.architect("", &[&report(&["README.md"])]);
+    import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    import::confirm(&mut f.app, &project, Confirmation { timeout_minutes: 1, ..Default::default() }).unwrap();
+    import::baseline(&mut f.app, &project, &Quiet).await.unwrap();
+    assert_eq!(import::view(&f.app, &project).await.unwrap().verdict, Some(Verdict::NoTests));
+    let error = import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains(".gitignore") && error.contains("scripts/check"), "{error}");
+    assert_eq!(f.messages().len(), 1, "还没花额度就停下");
+    let state = f.step(&project);
+    assert!(!state.own_hook && !state.placed, "有 husky 就不放框架的 hook");
+}

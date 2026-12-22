@@ -35,7 +35,7 @@ TEST_PATHS = [
     "*/test_*.py", "*_test.dart", "*.test.*", "*.spec.*",
 ]
 PROTECTED = [
-    "quality-gates.json", "knowledge-map.json", "knowledge-baseline.json", "agent-playbook/*",
+    "quality-gates.json", "knowledge-map.json", "knowledge-baseline.json", "links-baseline.json", "agent-playbook/*",
     "scripts/*", "Makefile", ".githooks/*", ".github/*", ".gitlab-ci.yml", "*ArchitectureTest*",
     "rules/*", "CODEOWNERS",
 ]

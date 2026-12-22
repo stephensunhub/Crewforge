@@ -179,6 +179,8 @@ enum Action {
     GatesReview,
     ImportSurvey(String),
     ImportBaseline,
+    ImportAdopt(String),
+    ImportAccept,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -252,6 +254,8 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::GatesReview => gates::run(&mut app, &target, &host, &host).await,
             Action::ImportSurvey(comment) => import::survey(&mut app, &target, &comment, &host, &host).await,
             Action::ImportBaseline => import::baseline(&mut app, &target, &host).await,
+            Action::ImportAdopt(comment) => import::adopt(&mut app, &target, &comment, &host, &host).await,
+            Action::ImportAccept => import::accept(&mut app, &target, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         let tidy = matches!(&result, Err(e) if e.downcast_ref::<flow::StructureProblems>().is_some_and(|p| p.in_other_requirements(&id)));
@@ -355,7 +359,6 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
         if p.importing {
             if !running.contains(&(p.id.clone(), IMPORT.to_string()))
                 && let Ok(Some(state)) = app.import_state::<import::State>(&p.id)
-                && (state.step != import::Step::Done || !state.error.is_empty())
             {
                 let kind = if state.error.is_empty() { "import" } else { "stopped" };
                 out.push(Attention { project_id: p.id.clone(), requirement: IMPORT.into(), name: "导入".into(), kind });
@@ -501,6 +504,18 @@ pub async fn studio_import_confirm(handle: AppHandle, studio: State<'_, Studio>,
     let target = any_project(&app, &project_id)?;
     import::confirm(&mut app, &target, confirmation).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, IMPORT.to_string(), Action::ImportBaseline)
+}
+
+/// 接入仓库：放框架文件、起草文档、检查，通过后停下等人看差异。`comment` 是看过差异或停下后的意见。
+#[tauri::command]
+pub async fn studio_import_adopt(handle: AppHandle, studio: State<'_, Studio>, project_id: String, comment: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, IMPORT.to_string(), Action::ImportAdopt(comment))
+}
+
+/// 看过差异后同意，合进主分支。
+#[tauri::command]
+pub async fn studio_import_accept(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, IMPORT.to_string(), Action::ImportAccept)
 }
 
 /// 基线停下后按确认过的命令再跑一次。

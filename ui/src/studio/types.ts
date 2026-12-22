@@ -170,13 +170,13 @@ export interface ImportReport {
   checklist: { no: number; status: string; note: string }[];
   questions: { question: string; basis: string; options: { label: string; description: string }[] }[];
 }
-export interface ImportOutcome { kind: string; command: string; status: "passed" | "failed" | "flaky" | "timeout" | "skipped"; exit_code: number | null; duration_ms: number; failing: string[]; flaky: string[]; parsed: boolean; output: string }
+export interface ImportOutcome { kind: string; command: string; status: "passed" | "failed" | "flaky" | "timeout" | "skipped"; exit_code: number | null; duration_ms: number; failing: string[]; flaky: string[]; parsed: boolean; /** 输出里看得出没装的工具 */ missing: string[]; output: string }
 export interface ImportState {
-  step: "survey" | "confirm" | "baseline" | "done"; base: string; report: ImportReport;
+  step: "survey" | "confirm" | "baseline" | "done" | "draft" | "review"; base: string; report: ImportReport;
   commands: ImportCommand[]; answers: Record<string, string>; corrections: string; timeout_minutes: number;
-  outcomes: ImportOutcome[]; touched: string[]; error: string;
+  outcomes: ImportOutcome[]; touched: string[]; /** 架构师起草完的说明 */ summary: string; error: string;
 }
 /** verdict：基线跑完后单元测试门禁能怎么设；moved：调查之后主分支又有新提交 */
-export interface ImportView { state: ImportState; verdict: "ready" | "excludable" | "no_tests" | "unusable" | null; moved: boolean; checklist: [number, string][] }
+export interface ImportView { state: ImportState; verdict: "ready" | "excludable" | "no_tests" | "unusable" | null; moved: boolean; checklist: [number, string][]; /** 接入分支上的改动；framework 是框架副本的文件数，diff 不含它 */ changes: { files: { status: string; path: string }[]; framework: number; diff: string } }
 export interface ImportDetail { view: ImportView; running: boolean; entries: Entry[] }
 export interface ImportConfirmation { commands: ImportCommand[]; answers: Record<string, string>; corrections: string; timeout_minutes: number }

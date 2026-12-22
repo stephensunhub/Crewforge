@@ -45,7 +45,7 @@ export function ExistingProject({ company, onClose, onProject }: { company: Comp
         {found && found.kind !== "blocked" && <>
           {found.kind === "crewforge"
             ? <div className="note">这已经是 Crewforge 项目，可以直接登记到“{company.name}”，不改仓库里的文件（主分支 {found.branch}）。</div>
-            : <div className="note">可以导入到“{company.name}”（主分支 {found.branch}）。点“开始导入”后架构师马上只读调查这个仓库，会消耗模型额度；仓库里只多一个 import 分支，不改文件。现在能做到调查和基线，接入仓库的最后一步还没做完。</div>}
+            : <div className="note">可以导入到“{company.name}”（主分支 {found.branch}）。点“开始导入”后架构师马上只读调查这个仓库，会消耗模型额度；仓库里只多一个 import 分支，你看过差异同意合并之前，不改主分支的文件。</div>}
           <Field label="名称"><input value={name} onChange={(e) => setName(e.target.value)} /></Field>
           <Field label="简介" hint="只存在 Crewforge 里，不改仓库里的文件。"><textarea value={text} onChange={(e) => setText(e.target.value)} /></Field>
           <Field label="边界"><textarea value={scope} onChange={(e) => setScope(e.target.value)} placeholder={"做：…\n不做：…"} /></Field>

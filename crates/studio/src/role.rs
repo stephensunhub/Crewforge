@@ -84,7 +84,7 @@ impl Role {
 }
 
 pub(crate) fn is_protected(path: &str) -> bool {
-    matches!(path, "knowledge-map.json" | "knowledge-baseline.json" | "quality-gates.json")
+    matches!(path, "knowledge-map.json" | "knowledge-baseline.json" | "links-baseline.json" | "quality-gates.json")
         || ["agent-playbook/", "scripts/", ".githooks/", ".github/", "rules/"].iter().any(|p| path.starts_with(p))
 }
 

@@ -1,11 +1,12 @@
-// 导入普通仓库：只读调查 → 你确认结论和命令 → 跑基线。接入仓库（放框架文件、起草文档、合并）还没做。
+// 导入普通仓库：只读调查 → 你确认结论和命令 → 跑基线 → 起草接入文档并检查 → 你看差异 → 合并。
 // 见 docs/design-import-project.md。
 import { useState } from "react";
-import { StateIcon } from "../common";
+import { Md, StateIcon } from "../common";
 import { Transcript } from "./Transcript";
+import { Diff } from "./Work";
 import type { ImportCommand, ImportConfirmation, ImportDetail, ImportOutcome, ImportReport, ImportView, Live } from "./types";
 
-const STEPS = [["survey", "只读调查"], ["confirm", "确认结论"], ["baseline", "跑基线"], ["done", "接入仓库"]] as const;
+const STEPS = [["survey", "只读调查"], ["confirm", "确认结论"], ["baseline", "跑基线"], ["draft", "起草接入"], ["review", "看差异"]] as const;
 const KIND: Record<string, string> = { install: "安装依赖", build: "构建", check: "静态检查", test: "测试" };
 const STATUS: Record<ImportOutcome["status"], string> = { passed: "通过", failed: "失败", flaky: "时好时坏", timeout: "超时", skipped: "没运行（依赖没装好）" };
 const VERDICT: Record<NonNullable<ImportView["verdict"]>, string> = {
@@ -16,7 +17,7 @@ const VERDICT: Record<NonNullable<ImportView["verdict"]>, string> = {
 };
 const DEFAULT_MINUTES = 15;
 
-export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onStop, onAbandon }: {
+export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAdopt, onAccept, onStop, onAbandon }: {
   detail: ImportDetail;
   live: Live;
   onConfirm: (confirmation: ImportConfirmation) => void;
@@ -24,6 +25,10 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onSt
   onSurvey: (comment: string) => void;
   /** 停下后按确认过的命令再跑一次 */
   onBaseline: () => void;
+  /** 起草接入文档，或带上意见接着改 */
+  onAdopt: (comment: string) => void;
+  /** 看过差异，合进主分支 */
+  onAccept: () => void;
   onStop: () => void;
   onAbandon: () => void;
 }) {
@@ -31,7 +36,11 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onSt
   const { state } = view;
   /** 基线跑过之后改命令或结论再来 */
   const [editing, setEditing] = useState(false);
-  const at = STEPS.findIndex(([key]) => key === state.step);
+  const [comment, setComment] = useState("");
+  // 基线跑完、还没点接入时，停在“起草接入”这一步前面
+  const at = STEPS.findIndex(([key]) => key === (state.step === "done" ? "draft" : state.step));
+  const adopting = state.step === "draft" || state.step === "review";
+  const missing = [...new Set(state.outcomes.flatMap((o) => o.missing))];
   const confirming = !running && (state.step === "confirm" || editing);
 
   return (
@@ -60,20 +69,42 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onSt
             <button className="btn" onClick={() => setEditing(true)}><StateIcon name="pencil" /> 改命令或结论</button>
           </div>)}
 
+        {state.step === "draft" && running && <div className="hint"><StateIcon name="spinner" label="执行中" spin /> 架构师正在起草接入文档。写完后系统会在全新的检出里装依赖、跑测试，通过了停下等你看。</div>}
+        {state.step === "review" && <>
+          {running ? <div className="hint"><StateIcon name="spinner" label="执行中" spin /> 正在合并。主分支有新提交时会先重新检查。</div>
+            : <div className="note ok">起草好了，检查和测试都通过。检查只能证明格式和覆盖，内容对不对请你看，尤其是标了“推断”的地方。</div>}
+          {state.summary && <div className="import-summary"><Md text={state.summary} compact /></div>}
+        </>}
+        {adopting && !running && !editing && <>
+          <label className="import-corrections">
+            <span>{state.step === "review" ? "要改的地方写在这里" : "可以补充意见，再接着起草"}</span>
+            <textarea value={comment} onChange={(e) => setComment(e.target.value)} />
+          </label>
+          <div className="btns">
+            {state.step === "review" && <button className="btn primary" onClick={onAccept}><StateIcon name="merge" /> 同意，合进主分支</button>}
+            <button className={`btn ${state.step === "draft" ? "primary" : ""}`} disabled={state.step === "review" && !comment.trim()} onClick={() => onAdopt(comment)}><StateIcon name="pencil" /> {state.step === "review" ? "按意见修改" : "接着起草"}</button>
+          </div>
+        </>}
+        {adopting && <Changes changes={view.changes} />}
+
         {(state.step === "baseline" || state.step === "done") && <Outcomes outcomes={state.outcomes} touched={state.touched} />}
         {state.step === "done" && view.verdict && <>
           <div className={`note ${view.verdict === "ready" ? "ok" : "warn"}`}>{VERDICT[view.verdict]}</div>
-          <div className="note">调查和基线都做完了。接入仓库（放框架文件、起草文档、你看过差异后合并）还没做完，先停在这里；报告和基线会留着。</div>
-          {!editing && !running && <div className="btns"><button className="btn" onClick={() => setEditing(true)}><StateIcon name="pencil" /> 改命令或结论再跑</button></div>}
+          {missing.length > 0 && <div className="note warn">有的失败是因为这台电脑没装 {missing.join("、")}，不是项目的问题。建议先装好，再点“改命令或结论再跑”；直接接入的话，这些测试会被排除。</div>}
+          {!editing && !running && <div className="btns">
+            <button className="btn primary" onClick={() => onAdopt("")} title="系统放入框架文件，架构师起草文档并接好检查（消耗模型额度）；都在 import 分支上，你同意后才合并"><StateIcon name="forward" /> 起草接入文档</button>
+            <button className="btn" onClick={() => setEditing(true)}><StateIcon name="pencil" /> 改命令或结论再跑</button>
+          </div>}
         </>}
+        {adopting && <details className="chat-fold"><summary>接入前的基线</summary><div className="import-log"><Outcomes outcomes={state.outcomes} touched={state.touched} /></div></details>}
 
         {state.step !== "survey" && <Report report={state.report} checklist={view.checklist} open={confirming} />}
         {confirming && <Confirm view={view} onConfirm={(c) => { setEditing(false); onConfirm(c); }} onSurvey={onSurvey} />}
         {!confirming && state.step !== "survey" && state.step !== "confirm" && <Confirmed view={view} />}
 
-        {entries.length > 0 && (state.step === "survey"
+        {entries.length > 0 && (state.step === "survey" || (state.step === "draft" && running)
           ? <div className="import-log"><Transcript entries={entries} live={live} running={running} /></div>
-          : <details className="chat-fold"><summary>调查过程</summary><div className="import-log"><Transcript entries={entries} live={live} running={false} /></div></details>)}
+          : <details className="chat-fold"><summary>执行过程</summary><div className="import-log"><Transcript entries={entries} live={live} running={false} /></div></details>)}
       </div>
     </>
   );
@@ -194,6 +225,21 @@ function Confirmed({ view }: { view: ImportView }) {
   );
 }
 
+const CHANGE: Record<string, string> = { A: "新增", M: "修改", D: "删除" };
+
+function Changes({ changes }: { changes: ImportView["changes"] }) {
+  if (changes.files.length === 0 && changes.framework === 0) return null;
+  return (
+    <details className="chat-fold" open>
+      <summary>接入分支上的改动（{changes.files.length} 个文件，另有框架副本 {changes.framework} 个文件）</summary>
+      <div className="import-report">
+        <ul>{changes.files.map((f) => <li key={f.path}><span className="hint">{CHANGE[f.status] ?? f.status}</span> {f.path}</li>)}</ul>
+        <Diff text={changes.diff} />
+      </div>
+    </details>
+  );
+}
+
 function Outcomes({ outcomes, touched }: { outcomes: ImportOutcome[]; touched: string[] }) {
   return (
     <>
@@ -205,6 +251,7 @@ function Outcomes({ outcomes, touched }: { outcomes: ImportOutcome[]; touched: s
           </summary>
           <div className="import-report">
             <Lines title={`每次都失败（${o.failing.length}）`} items={o.failing} />
+            {o.missing.length > 0 && <p>这台电脑没装：{o.missing.join("、")}</p>}
             <Lines title={`时好时坏（${o.flaky.length}）`} items={o.flaky} />
             {o.output && <pre>{o.output}</pre>}
           </div>

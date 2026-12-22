@@ -1,12 +1,15 @@
 //! 已有的目录怎么进 Crewforge（设计见 docs/design-import-project.md）。
 //!
 //! 预检只看不写；已经是 Crewforge 项目的直接登记；普通仓库登记为“导入中”，再走
-//! 只读调查（架构师）→ 人确认结论和命令 → 跑基线（系统）。都在分支 `import` 自己的工作区里做，不写仓库文件。
-//! 接入分支（放框架文件、起草文档、合并）还没做。走到哪一步存在 `imports/<项目编号>.json`。
+//! 只读调查（架构师）→ 人确认结论和命令 → 跑基线（系统）→ 放框架文件（系统）→ 起草文档（架构师）→ 检查（系统）→ 人看差异 → 合并。
+//! 都在分支 `import` 自己的工作区里做，合并前不动主目录。走到哪一步存在 `imports/<项目编号>.json`。
 
+mod adopt;
 mod baseline;
 mod report;
 
+pub(crate) use adopt::DRAFTED;
+pub use adopt::Changes;
 pub use baseline::{Outcome, Status, Verdict};
 pub use report::{Command, Report};
 
@@ -254,8 +257,12 @@ pub enum Step {
     Confirm,
     /// 命令确认过了，等基线跑完
     Baseline,
-    /// 基线跑完了
+    /// 基线跑完了，等人点接入
     Done,
+    /// 等接入文档起草好并通过检查
+    Draft,
+    /// 等人看差异
+    Review,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -275,6 +282,14 @@ pub struct State {
     pub outcomes: Vec<Outcome>,
     /// 运行命令改动了哪些仓库文件（没被忽略的）
     pub touched: Vec<String>,
+    /// 框架文件放好了（起草中断后接着做，不重放）
+    pub placed: bool,
+    /// 仓库原来就有、没覆盖的文件，和模板里对应的内容（起草时补缺用）
+    pub kept: Vec<(String, String)>,
+    /// 放了框架的提交检查：合并后启用
+    pub own_hook: bool,
+    /// 架构师起草完的说明
+    pub summary: String,
     /// 这一步上次没做成的原因
     pub error: String,
 }
@@ -288,6 +303,8 @@ pub struct View {
     pub moved: bool,
     /// 接入清单里各项的名称
     pub checklist: Vec<(u32, &'static str)>,
+    /// 接入分支上的改动；还没起草时是空的
+    pub changes: Changes,
 }
 
 /// 人确认的内容。
@@ -328,8 +345,11 @@ fn state(app: &AppData, project: &Project) -> Result<State> {
 pub async fn view(app: &AppData, project: &Project) -> Result<View> {
     let state = state(app, project)?;
     let head = git(&project.path, &["rev-parse", "HEAD"]).await?;
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(app.root()).worktree_path(&project.path, IMPORT);
+    let changes = if state.placed && worktree.join(".git").exists() { adopt::changes(&worktree, &state.base).await? } else { Changes::default() };
     Ok(View {
-        verdict: (state.step == Step::Done).then(|| baseline::verdict(&state.outcomes)),
+        changes,
+        verdict: matches!(state.step, Step::Done | Step::Draft | Step::Review).then(|| baseline::verdict(&state.outcomes)),
         moved: !state.base.is_empty() && state.base != head,
         checklist: report::checklist().into_iter().map(|(no, name, _)| (no, name)).collect(),
         state,
@@ -415,6 +435,9 @@ pub fn confirm(app: &mut AppData, project: &Project, given: Confirmation) -> Res
     now.outcomes.clear();
     now.touched.clear();
     now.error.clear();
+    // 起草过的按新的结论重来
+    now.placed = false;
+    now.summary.clear();
     now.step = Step::Baseline;
     app.save_import_state(&project.id, &now)?;
     app.append_event("import_confirmed", Some(&project.id), serde_json::json!({ "commands": now.commands, "base": now.base }))
@@ -451,6 +474,7 @@ pub async fn baseline(app: &mut AppData, project: &Project, observer: &dyn Obser
 }
 
 async fn measure(app: &AppData, project: &Project, confirmed: &State, observer: &dyn Observer) -> Result<Vec<String>> {
+    ensure_branch_disposable(app, project).await?;
     let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT).await?;
     // 停在调查时看的那个提交，和确认过的命令对得上
     reset(&worktree, &confirmed.base).await?;
@@ -488,20 +512,22 @@ async fn has_branch(project: &Project) -> bool {
     git(&project.path, &["rev-parse", "-q", "--verify", "refs/heads/import"]).await.is_ok()
 }
 
-/// `import` 分支上不该有别的提交（这一步只看不写）；有就停下，不重置也不删。仓库已经不在时不用管。
+/// `import` 分支能不能重置或删掉：上面只有 Crewforge 自己的提交（起草的内容）才行，有别人的提交就停下。仓库已经不在时不用管。
 pub(crate) async fn ensure_branch_disposable(app: &AppData, project: &Project) -> Result<()> {
     if !project.path.join(".git").exists() || !has_branch(project).await {
         return Ok(());
     }
     // 主分支可能被改写过（amend、rebase）：分支起点那个提交也不算“别的”
     let base = app.import_state::<State>(&project.id)?.unwrap_or_default().base;
-    let mut args = vec!["log", "--oneline", "-20", "refs/heads/import", "--not", "HEAD"];
+    let mut args = vec!["log", "--format=%ae %h %s", "refs/heads/import", "--not", "HEAD"];
     if !base.is_empty() {
         args.push(&base);
     }
-    let extra = git(&project.path, &args).await?;
+    let log = git(&project.path, &args).await?;
+    // 角色和系统的提交都用 @crewforge.local 的身份
+    let extra: Vec<&str> = log.lines().filter(|l| !l.split(' ').next().is_some_and(|mail| mail.ends_with("@crewforge.local"))).take(20).collect();
     if !extra.is_empty() {
-        bail!("import 分支上有主分支没有的提交，不能重置或删除，请先处理：\n{extra}");
+        bail!("import 分支上有主分支没有的提交，不能重置或删除，请先处理：\n{}", extra.join("\n"));
     }
     Ok(())
 }
@@ -510,5 +536,177 @@ pub(crate) async fn drop_branch(project: &Project) -> Result<()> {
     if project.path.join(".git").exists() && has_branch(project).await {
         git(&project.path, &["branch", "-q", "-D", "import"]).await?;
     }
+    Ok(())
+}
+
+// ---- 接入 ----
+
+const DRAFT_ATTEMPTS: usize = 5;
+
+/// 放框架文件、起草、检查，通过后停下等人看差异。`comment`：看过差异或停下后的意见。
+pub async fn adopt<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let mut now = state(app, project)?;
+    if !matches!(now.step, Step::Done | Step::Draft | Step::Review) {
+        bail!("要先跑完基线才能接入");
+    }
+    now.step = Step::Draft;
+    now.error.clear();
+    app.save_import_state(&project.id, &now)?;
+    observer.changed();
+    let result = draft(app, project, comment.trim(), approver, observer).await;
+    now = state(app, project)?;
+    match &result {
+        Ok(summary) => {
+            now.summary = summary.clone();
+            now.step = Step::Review;
+        }
+        Err(e) => now.error = format!("{e:#}"),
+    }
+    app.save_import_state(&project.id, &now)?;
+    observer.changed();
+    result.map(|_| ())
+}
+
+async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<String> {
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT).await?;
+    let mut now = state(app, project)?;
+    let again = now.placed;
+    if !again {
+        ensure_branch_disposable(app, project).await?;
+        reset(&worktree, &now.base).await?;
+        place(app, project, &worktree, &mut now).await?;
+        app.save_import_state(&project.id, &now)?;
+        observer.changed();
+    }
+    // 每次都带完整的要求：上次可能还没收到就中断了，或者换了引擎、会话接不上
+    let mut instruction = adopt::instruction(&now, project, &today()?);
+    if again {
+        instruction += "\n\n之前已经起草过一部分，在现有内容上接着改，写好的不用重写。";
+    }
+    if !comment.is_empty() {
+        instruction += &format!("\n\n提出人看过后的意见，优先处理：\n{comment}");
+    }
+    // 每一轮的回复都留着：最完整的说明通常在第一轮，后面几轮只讲改了什么
+    let mut replies: Vec<String> = Vec::new();
+    for attempt in 1.. {
+        let request = Request { project, target: IMPORT, role: Role::Architect, instruction: &instruction, mode: Mode::Import, purpose: "import_draft" };
+        let out = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await?;
+        if out.result.is_error {
+            bail!("架构师的会话以错误结束：{}", out.result.error_reason());
+        }
+        let found = if out.forbidden.is_empty() {
+            examine(project, &worktree, &now, observer).await?
+        } else {
+            crate::flow::discard(&worktree, &out.forbidden).await?;
+            vec![format!("改了不能改的文件，已撤销：{}。其余改动还在，没有提交", out.forbidden.join("、"))]
+        };
+        replies.push(out.result.text.trim().to_string());
+        if found.is_empty() {
+            return Ok(replies.join("\n\n---\n\n检查没通过，退回后又改了一次：\n\n"));
+        }
+        if attempt == DRAFT_ATTEMPTS {
+            bail!("改了 {DRAFT_ATTEMPTS} 次还没通过检查，已写好的留在接入分支上，补充意见后可以继续：\n- {}", found.join("\n- "));
+        }
+        instruction = format!("系统检查没通过，请改好（能改的文件不变）：\n- {}", found.join("\n- "));
+    }
+    unreachable!("次数用完时已经返回")
+}
+
+/// 放框架文件和系统写的接入记录，提交到接入分支。
+async fn place(app: &AppData, project: &Project, worktree: &Path, now: &mut State) -> Result<()> {
+    now.own_hook = !adopt::hooks_in_use(project).await?;
+    let standards = app.standards(&project.company_id)?;
+    let mut done = crewforge_store::scaffold::adopt(worktree, &project.name, &project.description, &project.scope, &standards, now.own_hook)?;
+    let record = adopt::record(now);
+    if let Some(kept) = done.kept.iter_mut().find(|(p, _)| p == adopt::RECORD) {
+        kept.1 = record;
+    } else {
+        std::fs::write(worktree.join(adopt::RECORD), record)?;
+    }
+    // 被仓库的 .gitignore 忽略的文件提交不进去，之后的工作区里就没有它们
+    let mut args = vec!["check-ignore", "--"];
+    args.extend(done.added.iter().map(String::as_str));
+    if let Ok(ignored) = git(worktree, &args).await {
+        reset(worktree, &now.base).await?;
+        bail!("这些要放进仓库的文件被 .gitignore 忽略了，先改 .gitignore 并提交到主分支，再重新调查：{}", ignored.lines().collect::<Vec<_>>().join("、"));
+    }
+    adopt::commit(worktree, "接入 Crewforge：放入框架文件和接入记录").await?;
+    now.placed = true;
+    now.kept = done.kept;
+    Ok(())
+}
+
+/// 系统检查。先查不用运行代码的，都过了再在全新的检出里真跑。可以停止。
+async fn examine(project: &Project, worktree: &Path, now: &State, observer: &dyn Observer) -> Result<Vec<String>> {
+    observer.changed();
+    let (_stoppable, signal) = Stoppable::register(&project.id, IMPORT);
+    let work = async {
+        let mut found = adopt::write_baselines(worktree, now).await?;
+        found.extend(adopt::structure(worktree, project, now).await?);
+        if found.is_empty() {
+            found = adopt::verify(worktree, now).await?;
+        }
+        Ok(found)
+    };
+    tokio::select! {
+        biased;
+        _ = signal.notified() => Err(anyhow::anyhow!(session::STOPPED)),
+        found = work => found,
+    }
+}
+
+fn today() -> Result<String> {
+    let out = std::process::Command::new("date").arg("+%F").output().context("读不到日期")?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// 看过差异后同意：合进主分支，变成普通项目。
+pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observer) -> Result<()> {
+    let mut now = state(app, project)?;
+    if now.step != Step::Review {
+        bail!("现在没有等你看的接入改动");
+    }
+    now.error.clear();
+    app.save_import_state(&project.id, &now)?;
+    let result = merge(app, project, &now, observer).await;
+    if let Err(e) = &result {
+        now.error = format!("{e:#}");
+        app.save_import_state(&project.id, &now)?;
+    }
+    observer.changed();
+    result
+}
+
+async fn merge(app: &mut AppData, project: &Project, now: &State, observer: &dyn Observer) -> Result<()> {
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT).await?;
+    crate::flow::ensure_clean(&worktree).await?;
+    let main = git(&project.path, &["branch", "--show-current"]).await?;
+    if main.is_empty() {
+        bail!("项目仓库处于游离 HEAD，请先切回主分支");
+    }
+    // 起草期间主分支有新提交：先并进来重新检查。冲突不自动解决
+    let merged_already = git(&project.path, &["rev-list", "--count", "HEAD..refs/heads/import"]).await? == "0";
+    if !merged_already && git(&worktree, &["rev-list", "--count", &format!("HEAD..refs/heads/{main}")]).await? != "0" {
+        let main_ref = format!("refs/heads/{main}");
+        if let Err(e) = git(&worktree, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "merge", "-q", "--no-edit", &main_ref]).await {
+            let _ = git(&worktree, &["merge", "--abort"]).await;
+            return Err(e.context(format!("把 {main} 的新提交并进接入分支时冲突，没有合并。可以重新调查，从最新的 {main} 开始")));
+        }
+        // 比较的起点跟着换成现在的主分支
+        let current = State { base: git(&project.path, &["rev-parse", "HEAD"]).await?, ..now.clone() };
+        let found = examine(project, &worktree, &current, observer).await?;
+        app.save_import_state(&project.id, &current)?;
+        if !found.is_empty() {
+            bail!("主分支有新提交，并进来后检查没通过。写下意见让架构师改：\n- {}", found.join("\n- "));
+        }
+    }
+    crate::flow::merge(project, IMPORT, "接入 Crewforge").await?;
+    if now.own_hook && git(&project.path, &["config", "core.hooksPath"]).await.is_err() {
+        git(&project.path, &["config", "core.hooksPath", ".githooks"]).await?;
+    }
+    app.finish_import(&project.id)?;
+    // 已经合进主分支，工作区和分支都不用留；清不掉不影响使用
+    let _ = git(&project.path, &["worktree", "remove", "--force", &worktree.to_string_lossy()]).await;
+    let _ = drop_branch(project).await;
     Ok(())
 }

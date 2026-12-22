@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// 内置副本的版本，要和 templates/agent-playbook/CHANGELOG.md 最新一节一致。
-pub const PLAYBOOK_VERSION: &str = "0.16";
+pub const PLAYBOOK_VERSION: &str = "0.17";
 
 /// 内置的框架副本：(项目里的路径, 内容)。升级老项目时用。
 pub fn playbook_files() -> &'static [(&'static str, &'static str)] {
@@ -84,6 +84,20 @@ pub(crate) struct Spec<'a> {
     pub standards: &'a str,
 }
 
+impl Spec<'_> {
+    /// 把项目的资料填进模板。
+    fn render(&self, template: &str) -> String {
+        // 不是每种工具都会自动加载 rules/，所以入口里要提到
+        let standards = if self.standards.trim().is_empty() { "" } else { "公司工程规范见 [rules/公司规范.md](rules/公司规范.md)，同样要遵守。\n" };
+        template
+            .replace("{{公司规范}}", standards)
+            .replace("{{框架版本}}", PLAYBOOK_VERSION)
+            .replace("{{项目名}}", self.name)
+            .replace("{{目标}}", if self.description.is_empty() { "待补充" } else { self.description })
+            .replace("{{边界}}", if self.scope.is_empty() { "做：待补充\n\n不做：待补充" } else { self.scope })
+    }
+}
+
 /// 与 check_knowledge.py 对 rules/ 的预算一致。
 pub(crate) fn check_standards_budget(text: &str) -> Result<()> {
     let lines = text.lines().count();
@@ -102,24 +116,12 @@ pub(crate) fn create(root: &Path, spec: &Spec) -> Result<()> {
     // 缺少 git 时在写文件之前就失败
     Command::new("git").arg("--version").output().context("没有找到 git")?;
 
-    let description = if spec.description.is_empty() { "待补充" } else { spec.description };
-    // 不是每种工具都会自动加载 rules/，所以入口里要提到
-    let standards_line = if spec.standards.trim().is_empty() {
-        ""
-    } else {
-        "公司工程规范见 [rules/公司规范.md](rules/公司规范.md)，同样要遵守。\n"
-    };
     for (path, content) in PROJECT.iter().chain(EXECUTABLES).chain(PLAYBOOK) {
         // 框架副本原样复制，不做替换
         let content = if path.starts_with("agent-playbook/") {
             (*content).to_string()
         } else {
-            content
-                .replace("{{公司规范}}", standards_line)
-                .replace("{{框架版本}}", PLAYBOOK_VERSION)
-                .replace("{{项目名}}", spec.name)
-                .replace("{{目标}}", description)
-                .replace("{{边界}}", if spec.scope.is_empty() { "做：待补充\n\n不做：待补充" } else { spec.scope })
+            spec.render(content)
         };
         files::write_atomic(&root.join(path), &content)?;
     }
@@ -142,6 +144,62 @@ pub(crate) fn create(root: &Path, spec: &Spec) -> Result<()> {
     )?;
     // 首次提交之后再启用，之后的提交都过规则守卫
     git(root, &["config", "core.hooksPath", ".githooks"])
+}
+
+/// 给已有的仓库放框架文件的结果。
+pub struct Adopted {
+    /// 新写的文件
+    pub added: Vec<String>,
+    /// 仓库原来就有、没有覆盖的：(路径, 模板里对应的内容)
+    pub kept: Vec<(String, String)>,
+}
+
+/// 给已有的仓库补上框架文件：框架副本换成内置版本，其他的只补缺，不覆盖。不提交。
+/// `hook`：放不放框架的提交检查（仓库有自己的 hook 时不放）。
+pub fn adopt(root: &Path, name: &str, description: &str, scope: &str, standards: &str, hook: bool) -> Result<Adopted> {
+    let spec = Spec { name, description, scope, standards };
+    let exists = |path: &str| std::fs::symlink_metadata(root.join(path)).is_ok();
+    if !standards.trim().is_empty() && std::fs::read_to_string(root.join("rules/公司规范.md")).is_ok_and(|old| old != standards) {
+        bail!("仓库里已经有 rules/公司规范.md，内容和公司工程规范不一样。先决定用哪一份，改成一致后再接入");
+    }
+    let mut out = Adopted { added: Vec::new(), kept: Vec::new() };
+    for (path, content) in PLAYBOOK {
+        files::write_atomic(&root.join(path), content)?;
+        out.added.push(path.to_string());
+    }
+    for (path, content) in PROJECT.iter().chain(EXECUTABLES) {
+        let content = spec.render(content);
+        match *path {
+            // 没有 README 的不替它建
+            "README.md" => {}
+            ".githooks/commit-msg" if !hook => {}
+            ".gitignore" => {
+                let old = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+                let missing: Vec<&str> = content.lines().filter(|l| !old.lines().any(|o| o.trim() == *l)).collect();
+                if !missing.is_empty() {
+                    let gap = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
+                    files::write_atomic(&root.join(path), &format!("{old}{gap}{}\n", missing.join("\n")))?;
+                    out.added.push(path.to_string());
+                }
+            }
+            _ if exists(path) => out.kept.push((path.to_string(), content)),
+            _ => {
+                files::write_atomic(&root.join(path), &content)?;
+                if EXECUTABLES.iter().any(|(p, _)| p == path) {
+                    make_executable(&root.join(path))?;
+                }
+                out.added.push(path.to_string());
+            }
+        }
+    }
+    if !standards.trim().is_empty() {
+        files::write_atomic(&root.join("rules/公司规范.md"), standards)?;
+        out.added.push("rules/公司规范.md".into());
+        if !exists(".claude/rules") {
+            link_rules(root)?;
+        }
+    }
+    Ok(out)
 }
 
 fn git(root: &Path, args: &[&str]) -> Result<()> {

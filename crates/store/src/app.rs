@@ -246,6 +246,17 @@ impl AppData {
         Ok(project)
     }
 
+    /// 接入分支合并了：变成普通项目。
+    pub fn finish_import(&mut self, project_id: &str) -> Result<Project> {
+        let mut all = self.load::<Projects>("projects.toml")?;
+        let project = all.project.iter_mut().find(|p| p.id == project_id).with_context(|| format!("项目不存在：{project_id}"))?;
+        project.importing = false;
+        let done = project.clone();
+        self.save("projects.toml", &all)?;
+        self.append_event("import_merged", Some(project_id), serde_json::json!({ "path": done.path }))?;
+        Ok(done)
+    }
+
     /// 导入走到哪一步、报告和基线，存在 `imports/<项目编号>.json`；没有返回 None。
     pub fn import_state<T: DeserializeOwned>(&self, project_id: &str) -> Result<Option<T>> {
         let path = self.import_path(project_id);
