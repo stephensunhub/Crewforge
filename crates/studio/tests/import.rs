@@ -74,6 +74,20 @@ fn commit(dir: &Path, files: &[(&str, &str)]) {
     git(dir, &["commit", "-q", "-m", "改动"]);
 }
 
+/// 有的项目用自己的提交检查要求署名行（导入真实项目时遇到过）。每个夹具都带上它：
+/// Crewforge 的任何一处提交或合并忘了署名，对应的测试就会失败。
+fn require_trailer(dir: &Path) {
+    let hook = dir.join(".githooks/commit-msg");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let old = std::fs::read_to_string(&hook).unwrap_or_else(|_| "#!/bin/sh\nset -eu\n".into());
+    let rule = "case \"$(git var GIT_COMMITTER_IDENT)\" in *@crewforge.local*) grep -qE '^Co-Authored-By: .+ <.+>' \"$1\" || { echo '缺少 Co-Authored-By 行' >&2; exit 1; } ;; esac\n";
+    std::fs::write(&hook, old + rule).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for args in [&["add", ".githooks"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "提交检查"], &["config", "core.hooksPath", ".githooks"]] {
+        assert!(std::process::Command::new("git").current_dir(dir).args(args).status().unwrap().success());
+    }
+}
+
 #[tokio::test]
 async fn ordinary_repository_is_importable_and_left_untouched() {
     let mut f = Fixture::new();
@@ -527,6 +541,11 @@ grep -q core.md AGENTS.md || printf '\n先读 agent-playbook/core.md、docs/技�
 impl Fixture {
     /// 走完基线的项目：有自己的入口文件、检查脚本、坏链接和一个本来就失败的测试。
     async fn measured(&mut self) -> Project {
+        self.measured_with(true).await
+    }
+
+    /// `strict`：仓库有自己的提交检查，要求署名行。
+    async fn measured_with(&mut self, strict: bool) -> Project {
         let dir = self.plain(&[
             ("README.md", "# 商店\n"),
             ("AGENTS.md", "# 商店\n\n不要改 src/pay。\n"),
@@ -538,6 +557,9 @@ impl Fixture {
         std::os::unix::fs::symlink("AGENTS.md", dir.join("CLAUDE.md")).unwrap();
         std::fs::set_permissions(dir.join("scripts/check"), std::fs::Permissions::from_mode(0o755)).unwrap();
         commit(&dir, &[]);
+        if strict {
+            require_trailer(&dir);
+        }
         let project = import::start(&mut self.app, &self.company.id, basics("商店", "卖东西", ""), &dir).await.unwrap();
         self.architect("", &[&report(&["README.md", "AGENTS.md", "CLAUDE.md", "docs/老文档.md"])]);
         import::survey(&mut self.app, &project, "", &Deny, &Quiet).await.unwrap();
@@ -595,7 +617,7 @@ async fn import_drafts_checks_waits_for_review_and_becomes_an_ordinary_project()
     assert!(record.contains("- 做不做物流 → 不做") && record.contains("test_old_bug") && record.contains("| docs/老文档.md | 说明 |"), "{record}");
     assert!(project.path.join("docs/图/技术地图.svg").is_file() && project.path.join("docs/新说明.md").is_file());
     assert_eq!(git(&project.path, &["branch", "--list", "import"]), "");
-    assert_eq!(git(&project.path, &["config", "core.hooksPath"]), ".githooks");
+    assert!(read(".githooks/commit-msg").contains("Co-Authored-By"), "仓库自己的提交检查保留，并且一路没有绕过");
     // 之后就是普通项目：能提需求，移除后也能直接登记回来
     flow::create_requirement(&project, "退款", "M", "能退款").await.unwrap();
     manage::delete_project(&mut f.app, &project.id).await.unwrap();
@@ -662,7 +684,7 @@ async fn existing_hooks_and_ignored_paths_are_respected() {
 #[tokio::test]
 async fn reviewers_judge_the_code_before_they_see_the_draft_or_each_other() {
     let mut f = Fixture::new();
-    let project = f.measured().await;
+    let project = f.measured_with(false).await;
     f.drafter(DRAFT, "true");
     f.reviewers("有问题\n1. 开发的意见", "核对通过", "仍有问题\n1. 没解决");
     import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
@@ -700,6 +722,7 @@ async fn reviewers_judge_the_code_before_they_see_the_draft_or_each_other() {
     assert!(f.step(&project).revised);
     import::accept(&mut f.app, &project, &Quiet).await.unwrap();
     assert_eq!(git(&project.path, &["branch", "--list", "import*"]), "");
+    assert_eq!(git(&project.path, &["config", "core.hooksPath"]), ".githooks", "仓库没有自己的提交检查时，合并后启用框架的");
 }
 
 #[tokio::test]
@@ -722,4 +745,26 @@ async fn a_reviewer_that_cannot_run_is_reported_and_retried() {
     assert_eq!(f.messages().len(), drafts, "没有新意见就不重新起草");
     manage::delete_project(&mut f.app, &project.id).await.unwrap();
     assert_eq!(git(&project.path, &["branch", "--list", "import*"]), "");
+}
+
+/// 仓库自己的提交检查拦下了起草的内容：原因退给架构师改，不停下，也不绕过。
+#[tokio::test]
+async fn a_draft_refused_by_the_repositorys_own_hook_is_sent_back() {
+    let mut f = Fixture::new();
+    let project = f.measured().await;
+    // 装一个限制入口文件的检查，并让导入从这个提交开始
+    let hook = project.path.join(".githooks/commit-msg");
+    let old = std::fs::read_to_string(&hook).unwrap();
+    std::fs::write(&hook, old + "if grep -q 啰嗦 AGENTS.md; then echo '入口文件太长' >&2; exit 1; fi\n").unwrap();
+    git(&project.path, &["commit", "-q", "--no-verify", "-am", "限制入口文件"]);
+    f.architect("", &[&report(&["README.md", "AGENTS.md", "CLAUDE.md", "docs/老文档.md"])]);
+    import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    import::confirm(&mut f.app, &project, confirmation(COMMAND)).unwrap();
+    import::baseline(&mut f.app, &project, &Quiet).await.unwrap();
+
+    f.drafter(&format!("{DRAFT}\necho 啰嗦 >> AGENTS.md"), "sed -i.bak '/啰嗦/d' AGENTS.md; rm AGENTS.md.bak");
+    import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    let messages = f.messages();
+    assert!(messages.len() == 2 && messages[1].contains("入口文件太长"), "{messages:?}");
+    assert_eq!(f.step(&project).step, Step::Review);
 }

@@ -108,6 +108,18 @@ pub fn stop(project_id: &str, thread: &str) -> bool {
 /// 导入中的项目不能做别的事时的说明。
 pub const IMPORTING: &str = "这个项目还在导入，完成后才能提需求、对话或改架构";
 
+/// 角色做完了，但改动提交不进去，多半是仓库自己的提交检查没通过。改动还在工作区里，可以让它接着改。
+#[derive(Debug)]
+pub struct CommitRefused(pub String);
+
+impl std::fmt::Display for CommitRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CommitRefused {}
+
 pub const STOPPED: &str = "已由你停止";
 
 /// 需要人决定时由宿主实现。
@@ -340,7 +352,7 @@ pub async fn run<A: Approver>(
             Ok(point) => commit = point.map(|p| p.commit),
             Err(e) => {
                 app.append_event("run_failed", Some(&project.id), merge(&record, json!({"error": e.to_string()})))?;
-                return Err(e.context(format!("改动留在 {}，没有提交", worktree.display())));
+                return Err(CommitRefused(format!("改动留在 {}，没有提交：{e:#}", worktree.display())).into());
             }
         }
         // 会话自己提交了全部改动时，这里没有可提交的

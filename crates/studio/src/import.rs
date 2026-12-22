@@ -16,6 +16,7 @@ pub use baseline::{Outcome, Status, Verdict};
 pub use crosscheck::Review;
 pub use report::{Command, Report};
 
+use crewforge_engine::workspace::git_as_system;
 use crate::flow::Observer;
 use crate::role::Role;
 use crate::session::{self, Approver, IMPORT, IMPORT_CHECK, INDEPENDENT, Mode, Request, Stoppable, git, prepare_worktree};
@@ -638,21 +639,28 @@ async fn rounds<A: Approver>(app: &mut AppData, project: &Project, worktree: &Pa
     let mut replies: Vec<String> = Vec::new();
     for attempt in 1.. {
         let request = Request { project, target: IMPORT, role: Role::Architect, instruction: &instruction, mode: Mode::Import, purpose: "import_draft" };
-        let out = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await?;
-        if out.result.is_error {
-            bail!("架构师的会话以错误结束：{}", out.result.error_reason());
-        }
-        let found = if out.forbidden.is_empty() {
-            examine(project, worktree, now, observer).await?
-        } else {
-            crate::flow::discard(worktree, &out.forbidden).await?;
-            vec![format!("改了不能改的文件，已撤销：{}。其余改动还在，没有提交", out.forbidden.join("、"))]
+        let found = match session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await {
+            // 仓库自己的提交检查拦下了（比如限制入口文件的大小）：和系统检查一样退回去改，不绕过它
+            Err(e) if e.is::<session::CommitRefused>() => vec![format!("仓库自己的提交检查没通过。{e:#}")],
+            Err(e) => return Err(e),
+            Ok(out) => {
+                if out.result.is_error {
+                    bail!("架构师的会话以错误结束：{}", out.result.error_reason());
+                }
+                replies.push(out.result.text.trim().to_string());
+                let found = if out.forbidden.is_empty() {
+                    examine(project, worktree, now, observer).await?
+                } else {
+                    crate::flow::discard(worktree, &out.forbidden).await?;
+                    vec![format!("改了不能改的文件，已撤销：{}。其余改动还在，没有提交", out.forbidden.join("、"))]
+                };
+                if found.is_empty() {
+                    let by = model_of(app, Role::Architect, &out)?;
+                    return Ok((replies.join("\n\n---\n\n检查没通过，退回后又改了一次：\n\n"), by));
+                }
+                found
+            }
         };
-        replies.push(out.result.text.trim().to_string());
-        if found.is_empty() {
-            let by = model_of(app, Role::Architect, &out)?;
-            return Ok((replies.join("\n\n---\n\n检查没通过，退回后又改了一次：\n\n"), by));
-        }
         if attempt == DRAFT_ATTEMPTS {
             bail!("改了 {DRAFT_ATTEMPTS} 次还没通过检查，已写好的留在接入分支上，补充意见后可以继续：\n- {}", found.join("\n- "));
         }
@@ -867,7 +875,7 @@ async fn merge(app: &mut AppData, project: &Project, now: &State, observer: &dyn
     let merged_already = git(&project.path, &["rev-list", "--count", "HEAD..refs/heads/import"]).await? == "0";
     if !merged_already && git(&worktree, &["rev-list", "--count", &format!("HEAD..refs/heads/{main}")]).await? != "0" {
         let main_ref = format!("refs/heads/{main}");
-        if let Err(e) = git(&worktree, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "merge", "-q", "--no-edit", &main_ref]).await {
+        if let Err(e) = git_as_system(&worktree, &["merge", "-q", "-m", &format!("Merge {main} into {IMPORT}"), &main_ref]).await {
             let _ = git(&worktree, &["merge", "--abort"]).await;
             return Err(e.context(format!("把 {main} 的新提交并进接入分支时冲突，没有合并。可以重新调查，从最新的 {main} 开始")));
         }

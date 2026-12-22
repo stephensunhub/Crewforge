@@ -51,6 +51,24 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String> {
     Ok(o.stdout.trim_end().to_string())
 }
 
+/// Crewforge 写的提交说明：结尾带署名行。有的项目用自己的提交检查要求这一行，
+/// 我们不绕过项目的检查，所以每个提交都带上。角色和系统的提交、合并都要经过这里。
+pub fn signed(message: &str) -> String {
+    format!("{}\n\nCo-Authored-By: Crewforge <crewforge@crewforge.local>", message.trim_end())
+}
+
+/// 用系统（不是某个角色）的身份提交或合并。`-m` 的说明自动带上署名行，调用方不用各自记得。
+pub async fn git_as_system(dir: &Path, args: &[&str]) -> Result<String> {
+    let mut args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+    match args.iter().position(|a| a == "-m") {
+        Some(at) if at + 1 < args.len() => args[at + 1] = signed(&args[at + 1]),
+        _ => bail!("系统提交要用 -m 写说明"),
+    }
+    let mut all = vec!["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local"];
+    all.extend(args.iter().map(String::as_str));
+    git(dir, &all).await
+}
+
 /// 供提交使用的身份，不依赖用户本机的 git 配置。
 fn identity(name: &str) -> [String; 4] {
     ["-c".into(), format!("user.name={name}"), "-c".into(), format!("user.email={name}@crewforge.local")]
@@ -105,7 +123,7 @@ impl WorkspaceManager {
             bail!("改动文件多达 {n} 个，疑似包含构建产物。请检查项目的 .gitignore 后再提交");
         }
         git(worktree, &["add", "-A"]).await?;
-        git_as(worktree, employee, &["commit", "-q", "-m", message]).await?;
+        git_as(worktree, employee, &["commit", "-q", "-m", &signed(message)]).await?;
         let commit = git(worktree, &["rev-parse", "HEAD"]).await?;
         let stat = git(worktree, &["show", "--numstat", "--format=", "HEAD"]).await?;
         let (mut files, mut ins, mut del) = (0, 0, 0);

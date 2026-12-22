@@ -5,6 +5,7 @@
 //! 需要人的时候停下：待审；开发认为测试有误、或几次都没过时任务标为阻塞，由人决定让测试还是开发处理。
 //! 开发说要改架构时也阻塞，由人定：在架构会话改好后继续（`resume_task_after_arch`），或不改、由架构师给出做法（`decline_task_arch`）。
 
+use crewforge_engine::workspace::git_as_system;
 use crate::flow::{self, BUILDING, DONE, MERGE_REVIEW, Observer, READY, TEST};
 use crate::role::{self, Role};
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
@@ -531,7 +532,7 @@ async fn merge_base(work: &Work<'_>) -> Result<Synced> {
         return Ok(Synced::UpToDate);
     }
     flow::ensure_clean(&work.worktree).await?;
-    let merged = git(&work.worktree, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "merge", "-q", "--no-edit", &work.base]).await;
+    let merged = git_as_system(&work.worktree, &["merge", "-q", "-m", &format!("Merge {} into {}", work.base, work.branch), &work.base]).await;
     let Err(e) = merged else { return Ok(Synced::Merged) };
     let files: Vec<String> = git(&work.worktree, &["diff", "--name-only", "--diff-filter=U"]).await?.lines().map(str::to_string).collect();
     if files.is_empty() {
@@ -940,7 +941,7 @@ pub(crate) async fn note_waivers(app: &mut AppData, work: &Work<'_>, out: &Outco
         return Ok(());
     }
     let message = format!("{}：文档豁免\n\n{}", work.id, lines.join("\n"));
-    git(&work.worktree, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "--allow-empty", "-m", &message]).await?;
+    git_as_system(&work.worktree, &["commit", "-q", "--allow-empty", "-m", &message]).await?;
     for line in lines {
         app.append_event("waiver", Some(&work.project.id), json!({"requirement": work.id, "text": line}))?;
     }
@@ -952,7 +953,7 @@ pub(crate) async fn note_waivers(app: &mut AppData, work: &Work<'_>, out: &Outco
 async fn block(app: &mut AppData, work: &Work<'_>, task: &str, reason: &str) -> Result<String> {
     if !git(&work.worktree, &["status", "--porcelain"]).await?.is_empty() {
         git(&work.worktree, &["add", "-A"]).await?;
-        git(&work.worktree, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "-m", &format!("任务 {task}：阻塞时的改动")]).await?;
+        git_as_system(&work.worktree, &["commit", "-q", "-m", &format!("任务 {task}：阻塞时的改动")]).await?;
     }
     work.set_task(task, TaskState::Blocked, Some(&short_reason(reason))).await?;
     app.append_event("task_blocked", Some(&work.project.id), json!({"requirement": work.id, "task": task, "reason": reason}))?;

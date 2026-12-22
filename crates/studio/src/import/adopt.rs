@@ -1,5 +1,6 @@
 //! 接入分支：放框架文件（系统）、起草文档（架构师）、检查（系统）。都在 `import` 分支的工作区里，人看过才合并。
 
+use crewforge_engine::workspace::git_as_system;
 use super::baseline::{self, Outcome, Status, Verdict};
 use super::{State, reset};
 use crate::session::git;
@@ -139,7 +140,7 @@ pub fn instruction(state: &State, project: &Project, today: &str) -> String {
          7. {UNIT}（unit 已接入时新建，可执行，#!/bin/sh 加 set -eu，先切到仓库根目录）：运行确认过的全部测试命令，不用 || true 之类的写法。以后每个需求都在全新的检出里跑它，所以依赖没装时要先装好。输出里没有测试数的运行器，加参数让它输出。\n\
          8. scripts/check：原有内容保留；要依次调用 agent-playbook/scripts/ 下的 guard.py、check_knowledge.py、check_gates.py、check_links.py、check_unit_gate.py，unit 已接入时再调用 {UNIT}。\n\
          9. scripts/verify：接收基准分支参数，运行 scripts/check、check_knowledge.py --changed、guard.py --changed。\n\
-         10. AGENTS.md 和 CLAUDE.md：原有内容一行不删，补上框架模板里缺的部分。补的要短：AGENTS.md 要让人读到 agent-playbook/core.md、{overall}、{RECORD} 和命令；CLAUDE.md 不是指向 AGENTS.md 的软链接时，开头要有 @AGENTS.md 和 @agent-playbook/core.md。\n\
+         10. AGENTS.md 和 CLAUDE.md：原有内容一行不删，补上框架模板里缺的部分。补的要短，也要满足仓库自己的提交检查（比如对入口文件大小的限制，先看它的 hook）：AGENTS.md 要让人读到 agent-playbook/core.md、{overall}、{RECORD} 和命令；CLAUDE.md 不是指向 AGENTS.md 的软链接时，开头要有 @AGENTS.md 和 @agent-playbook/core.md，一般只补这两行，别的写进 AGENTS.md。\n\
          {kept_note}{templates}\n\
          做完运行 scripts/check，能修的修好。失效路径和失效链接里，旧文档的由系统记成基线，不用管；你写的要改对。knowledge-baseline.json 和 links-baseline.json 由系统生成，不要建。\n\
          最后回复：每个文件写了什么、哪些是推断、哪些要提出人重点看。",
@@ -208,7 +209,7 @@ pub async fn commit(wt: &Path, title: &str) -> Result<()> {
     if git(wt, &["status", "--porcelain"]).await?.is_empty() {
         return Ok(());
     }
-    git(wt, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "-m", title]).await?;
+    git_as_system(wt, &["commit", "-q", "-m", title]).await?;
     Ok(())
 }
 

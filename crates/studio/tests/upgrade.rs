@@ -17,6 +17,7 @@ fn project() -> (tempfile::TempDir, AppData, Project) {
     let mut app = AppData::open(tmp.path().join("data")).unwrap();
     let company = app.create_company("公司", "").unwrap();
     let project = app.create_project(&company.id, "商店", "算退款", &tmp.path().join("shop")).unwrap();
+    require_trailer(&project.path);
     (tmp, app, project)
 }
 
@@ -33,6 +34,20 @@ fn make_old(project: &Project) {
     std::fs::write(dir.join("scripts/check"), check).unwrap();
     git(dir, &["add", "-A"]);
     git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "模拟旧版"]);
+}
+
+/// 有的项目用自己的提交检查要求署名行（导入真实项目时遇到过）。每个夹具都带上它：
+/// Crewforge 的任何一处提交或合并忘了署名，对应的测试就会失败。
+fn require_trailer(dir: &Path) {
+    let hook = dir.join(".githooks/commit-msg");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let old = std::fs::read_to_string(&hook).unwrap_or_else(|_| "#!/bin/sh\nset -eu\n".into());
+    let rule = "case \"$(git var GIT_COMMITTER_IDENT)\" in *@crewforge.local*) grep -qE '^Co-Authored-By: .+ <.+>' \"$1\" || { echo '缺少 Co-Authored-By 行' >&2; exit 1; } ;; esac\n";
+    std::fs::write(&hook, old + rule).unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for args in [&["add", ".githooks"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "提交检查"], &["config", "core.hooksPath", ".githooks"]] {
+        assert!(std::process::Command::new("git").current_dir(dir).args(args).status().unwrap().success());
+    }
 }
 
 #[tokio::test]

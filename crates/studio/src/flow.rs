@@ -6,6 +6,7 @@
 //! 进度写在需求文件的“状态”里，只由系统改。各步在需求分支上进行；批准时设计和用例合进主分支，
 //! 拆完任务后任务清单也合进主分支。每一步做完都停下，等人点继续（点继续就等于认可上一步）。
 
+use crewforge_engine::workspace::git_as_system;
 use crate::role::Role;
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
@@ -1647,7 +1648,7 @@ pub(crate) async fn commit_file(dir: &Path, file: &Path, title: &str) -> Result<
         return Ok(());
     }
     git(dir, &["add", "--", &file]).await?;
-    git(dir, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "-m", title, "--", &file]).await?;
+    git_as_system(dir, &["commit", "-q", "-m", title, "--", &file]).await?;
     Ok(())
 }
 
@@ -1665,7 +1666,7 @@ pub(crate) async fn merge(project: &Project, branch: &str, title: &str) -> Resul
     if !git(repo, &["status", "--porcelain", "--untracked-files=no"]).await?.is_empty() {
         bail!("项目仓库有未提交的改动，请先处理再继续：{}", repo.display());
     }
-    let merged = git(repo, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "merge", "-q", "--no-ff", branch, "-m", title]).await;
+    let merged = git_as_system(repo, &["merge", "-q", "--no-ff", branch, "-m", title]).await;
     if let Err(e) = merged {
         // 冲突时撤销这次合并，主分支保持原样
         let _ = git(repo, &["merge", "--abort"]).await;

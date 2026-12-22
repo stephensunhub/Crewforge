@@ -79,7 +79,7 @@ pub async fn main(args: &[String]) -> Result<()> {
             let file = requirement.path.to_string_lossy().into_owned();
             let title = format!("需求 {}：{name}", requirement.id);
             git(&project.path, &["add", "--", &file])?;
-            git(&project.path, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "-m", &title, "--", &file])?;
+            git(&project.path, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "-m", &crewforge_engine::workspace::signed(&title), "--", &file])?;
             println!("已建需求 {}：{file}", requirement.id);
         }
         ["run", project, target, role, instruction] => {

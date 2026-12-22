@@ -4,6 +4,7 @@
 //! 换的东西：`agent-playbook/` 下内置副本里的文件（覆盖或新增，项目里多出来的不删）、接入记录的框架版本、
 //! 入口文档 `AGENTS.md` 里缺的约定（补在“## 项目记忆”前）、`scripts/check` 里没有的链接检查（补在门禁检查后）。
 
+use crewforge_engine::workspace::git_as_system;
 use crate::session::{UPGRADE, git};
 use crate::standards::project_version;
 use anyhow::{Context, Result, bail};
@@ -92,7 +93,7 @@ pub async fn prepare(app: &mut AppData, project: &Project) -> Result<()> {
         bail!("框架副本已经是 {PLAYBOOK_VERSION}，没有要升级的");
     }
     git(&wt, &["add", "-A"]).await?;
-    git(&wt, &["-c", "user.name=Crewforge", "-c", "user.email=crewforge@crewforge.local", "commit", "-q", "-m", &format!("升级框架副本到 {PLAYBOOK_VERSION}")]).await?;
+    git_as_system(&wt, &["commit", "-q", "-m", &format!("升级框架副本到 {PLAYBOOK_VERSION}")]).await?;
     let problems = structure_problems(&wt).await;
     app.append_event("upgrade_prepared", Some(&project.id), json!({"files": pending(app, project).await?, "problems": problems, "notes": notes}))
 }
