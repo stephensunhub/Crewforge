@@ -183,6 +183,11 @@ pub const UPGRADE: &str = "upgrade";
 /// 导入已有项目用的工作区和分支：调查、基线都在里面做，合并前不动主目录（见 import.rs）。
 pub const IMPORT: &str = "import";
 
+/// 开发和测试独立核对接入文档用的工作区和分支：先停在起草之前，再换到草稿的版本，核对完就删（见 import/crosscheck.rs）。
+pub const IMPORT_CHECK: &str = "importcheck";
+/// 核对的第一步：必须开新会话，不带着任何以前的印象。
+pub const INDEPENDENT: &str = "import_independent";
+
 /// 整理需求用的只读工作区和分支：每次判断前重置到主分支，架构师在里面只看不改（见 tidy.rs）。
 pub const REVIEW: &str = "review";
 
@@ -222,10 +227,10 @@ pub async fn run<A: Approver>(
     let read_only = mode == Mode::ReadOnly;
     let requirement = target.split('-').next().unwrap_or(target);
     // 对话（v1）和架构会话不对应需求文件
-    if project.importing && target != IMPORT {
+    if project.importing && target != IMPORT && target != IMPORT_CHECK {
         bail!("{IMPORTING}");
     }
-    let chat = is_chat(target) || target == ARCH || target == AI_TEST || target == REVIEW || target == IMPORT;
+    let chat = is_chat(target) || target == ARCH || target == AI_TEST || target == REVIEW || target == IMPORT || target == IMPORT_CHECK;
     if !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
@@ -254,7 +259,7 @@ pub async fn run<A: Approver>(
 
     // 让 AI 测试每次都开新会话：不带着上次测试的记忆，费用也不越滚越多
     // 整理需求也每次开新会话：需求每次都变了，旧的判断只会误导
-    let previous = if mode == Mode::Test || target == REVIEW { None } else { previous_session(app, &project.id, target, role, &config.engine)? };
+    let previous = if mode == Mode::Test || target == REVIEW || purpose == INDEPENDENT { None } else { previous_session(app, &project.id, target, role, &config.engine)? };
     // 工作区有没提交的改动时，只允许留下它的那个角色接着处理，避免算到别人头上
     // 解决合并冲突时工作区本来就停在合并中，不算遗留改动
     let merging = if mode == Mode::Merge { Some(merging(&worktree).await?) } else { None };
@@ -577,6 +582,7 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
         AI_TEST => AI_TEST.to_string(),
         REVIEW => REVIEW.to_string(),
         IMPORT => IMPORT.to_string(),
+        IMPORT_CHECK => IMPORT_CHECK.to_string(),
         chat if is_chat(chat) => format!("vibe/{}", &chat[1..]),
         number => format!("req/{number}"),
     };

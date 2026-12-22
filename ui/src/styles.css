@@ -551,3 +551,4 @@ button.u-cell:hover { background: var(--panel-2); }
 .import-log { display: flex; flex-direction: column; gap: 10px; padding-top: 8px; }
 .import-summary { border-left: 3px solid var(--line-strong); padding-left: 12px; }
 .import-report .diff { max-height: 70vh; }
+.import-reviews { display: grid; gap: 8px; }

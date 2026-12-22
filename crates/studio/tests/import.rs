@@ -280,7 +280,41 @@ impl Fixture {
         let path = dir.join("cli");
         std::fs::write(&path, script).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(self.app.root().join("roles.toml"), format!("[architect]\nprogram = \"{}\"\n", path.display())).unwrap();
+        // 开发和测试也要指到假的，否则会去启动真的 CLI
+        let reviewer = self.tmp.path().join("reviewer");
+        if !reviewer.exists() {
+            self.reviewers("核对通过", "核对通过", "核对通过");
+        }
+        let toml: String = [("architect", &path), ("developer", &reviewer), ("tester", &reviewer)].iter().map(|(role, p)| format!("[{role}]\nprogram = \"{}\"\n", p.display())).collect();
+        std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    /// 假的开发和测试：第一步写自己的结论，对照时按给的回复，再次核对时回 `again`。
+    /// 每次执行记一行：角色、哪一步、当时看不看得到草稿和接入记录、有没有续接会话。
+    fn reviewers(&self, developer: &str, tester: &str, again: &str) {
+        let dir = self.tmp.path();
+        let reply = |text: &str| format!("printf '%s\\n' '{}'", serde_json::json!({"type": "result", "subtype": "success", "is_error": false, "result": text, "usage": {}}));
+        let script = format!(
+            "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{log}.messages'\ncase \"$*\" in *你是开发*) who=开发 ;; *你是测试*) who=测试 ;; *) who=别人 ;; esac\n\
+             case \"$line\" in *独立*看代码*) step=独立 ;; *多了别人起草*) step=对照 ;; *) step=再看 ;; esac\n\
+             draft=无; [ -f docs/技术地图.md ] && draft=有; record=无; [ -f docs/接入记录.md ] && record=有; resumed=新; case \"$*\" in *--resume*) resumed=续 ;; esac\n\
+             echo \"$who $step 草稿$draft 记录$record $resumed\" >> '{log}'\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
+             case \"$who$step\" in *独立) {own} ;; 开发对照) {developer} ;; 测试对照) {tester} ;; *) {again} ;; esac\n",
+            log = dir.join("reviews").display(),
+            own = reply("自己的结论"),
+            developer = reply(developer),
+            tester = reply(tester),
+            again = reply(again),
+        );
+        let path = dir.join("reviewer");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = std::fs::remove_file(dir.join("reviews"));
+        let _ = std::fs::remove_file(dir.join("reviews.messages"));
+    }
+
+    fn reviews(&self) -> Vec<String> {
+        std::fs::read_to_string(self.tmp.path().join("reviews")).unwrap_or_default().lines().map(str::to_string).collect()
     }
 
     fn messages(&self) -> Vec<String> {
@@ -620,4 +654,72 @@ async fn existing_hooks_and_ignored_paths_are_respected() {
     assert_eq!(f.messages().len(), 1, "还没花额度就停下");
     let state = f.step(&project);
     assert!(!state.own_hook && !state.placed, "有 husky 就不放框架的 hook");
+}
+
+// ---- 开发和测试的独立核对 ----
+
+/// 独立性靠机制保证：先看的版本里没有草稿，对照的版本里没有架构师的报告；互相看不到意见，也看不到架构师的理由。
+#[tokio::test]
+async fn reviewers_judge_the_code_before_they_see_the_draft_or_each_other() {
+    let mut f = Fixture::new();
+    let project = f.measured().await;
+    f.drafter(DRAFT, "true");
+    f.reviewers("有问题\n1. 开发的意见", "核对通过", "仍有问题\n1. 没解决");
+    import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.reviews(), [
+        "开发 独立 草稿无 记录无 新",
+        "开发 对照 草稿有 记录无 续",
+        "测试 独立 草稿无 记录无 新",
+        "测试 对照 草稿有 记录无 续",
+        "开发 再看 草稿有 记录无 续",
+    ], "没提意见的不用再看");
+    // 意见交给架构师；核对的角色收到的话里没有别人的意见、架构师的报告和回复
+    let architect = f.messages();
+    assert!(architect.len() == 2 && architect[1].contains("开发的意见") && architect[1].contains("不采纳"), "{architect:?}");
+    let seen = std::fs::read_to_string(f.tmp.path().join("reviews.messages")).unwrap();
+    for hidden in ["开发的意见", "一个商店", "写好了，做不做物流是推断"] {
+        assert!(!seen.contains(hidden), "核对的角色不该看到：{hidden}");
+    }
+    assert!(seen.contains("不是商店，是书店") && seen.contains("test_old_bug"), "人的更正和失败的测试要给");
+
+    let view = import::view(&f.app, &project).await.unwrap();
+    let state = &view.state;
+    assert_eq!(state.step, Step::Review, "有分歧也停下给人定，不自己拦死");
+    let (dev, tester) = (&state.reviews[0], &state.reviews[1]);
+    assert!(!dev.ok && dev.answered && !dev.settled && dev.recheck.contains("没解决") && dev.own == "自己的结论", "{dev:?}");
+    assert!(tester.ok && !tester.answered && tester.recheck.is_empty(), "{tester:?}");
+    assert!(!state.response.is_empty() && state.summary.contains("推断"));
+    assert_eq!(view.same_model, ["架构师、开发、测试用的是同一个模型（claude）"], "都没指定模型时提醒");
+    let check = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&project.path, "importcheck");
+    assert!(!check.exists(), "核对用的工作区用完就删");
+    assert!(!view.changes.files.iter().any(|c| c.status == "D"), "核对时拿掉的接入记录不影响接入分支");
+
+    // 按人的意见再改：核对过的不重来，但说明改动部分没再核对
+    import::adopt(&mut f.app, &project, "补一句", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.reviews().len(), 5);
+    assert!(f.step(&project).revised);
+    import::accept(&mut f.app, &project, &Quiet).await.unwrap();
+    assert_eq!(git(&project.path, &["branch", "--list", "import*"]), "");
+}
+
+#[tokio::test]
+async fn a_reviewer_that_cannot_run_is_reported_and_retried() {
+    let mut f = Fixture::new();
+    let project = f.measured().await;
+    f.drafter(DRAFT, "true");
+    let good = std::fs::read_to_string(f.app.root().join("roles.toml")).unwrap();
+    std::fs::write(f.app.root().join("roles.toml"), good.replacen("[tester]\nprogram = \"", "[tester]\nprogram = \"/没有", 1)).unwrap();
+    import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    let state = f.step(&project);
+    assert_eq!(state.step, Step::Review, "核对不成不挡住导入");
+    assert!(state.reviews[0].ok && !state.reviews[1].error.is_empty() && !state.reviews[1].ok, "{:?}", state.reviews);
+
+    std::fs::write(f.app.root().join("roles.toml"), good).unwrap();
+    let drafts = f.messages().len();
+    import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    let state = f.step(&project);
+    assert!(state.reviews.iter().all(|r| r.ok && r.error.is_empty()), "只补没核对成的：{:?}", state.reviews);
+    assert_eq!(f.messages().len(), drafts, "没有新意见就不重新起草");
+    manage::delete_project(&mut f.app, &project.id).await.unwrap();
+    assert_eq!(git(&project.path, &["branch", "--list", "import*"]), "");
 }

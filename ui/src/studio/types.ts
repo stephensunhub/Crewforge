@@ -171,12 +171,16 @@ export interface ImportReport {
   questions: { question: string; basis: string; options: { label: string; description: string }[] }[];
 }
 export interface ImportOutcome { kind: string; command: string; status: "passed" | "failed" | "flaky" | "timeout" | "skipped"; exit_code: number | null; duration_ms: number; failing: string[]; flaky: string[]; parsed: boolean; /** 输出里看得出没装的工具 */ missing: string[]; output: string }
+/** own：没看草稿时自己得出的结论；recheck：架构师改完后再看一次的结果；settled：都解决了；error：没核对成的原因 */
+export interface ImportReview { role: string; by: string; own: string; ok: boolean; text: string; answered: boolean; recheck: string; settled: boolean; error: string }
 export interface ImportState {
   step: "survey" | "confirm" | "baseline" | "done" | "draft" | "review"; base: string; report: ImportReport;
   commands: ImportCommand[]; answers: Record<string, string>; corrections: string; timeout_minutes: number;
   outcomes: ImportOutcome[]; touched: string[]; /** 架构师起草完的说明 */ summary: string; error: string;
+  /** 开发和测试的独立核对；response 是架构师对意见的逐条答复；revised：核对之后又按你的意见改过 */
+  drafted: boolean; reviews: ImportReview[]; response: string; revised: boolean;
 }
 /** verdict：基线跑完后单元测试门禁能怎么设；moved：调查之后主分支又有新提交 */
-export interface ImportView { state: ImportState; verdict: "ready" | "excludable" | "no_tests" | "unusable" | null; moved: boolean; checklist: [number, string][]; /** 接入分支上的改动；framework 是框架副本的文件数，diff 不含它 */ changes: { files: { status: string; path: string }[]; framework: number; diff: string } }
+export interface ImportView { state: ImportState; verdict: "ready" | "excludable" | "no_tests" | "unusable" | null; moved: boolean; checklist: [number, string][]; /** 接入分支上的改动；framework 是框架副本的文件数，diff 不含它 */ changes: { files: { status: string; path: string }[]; framework: number; diff: string }; /** 哪些角色用的是同一个模型 */ same_model: string[] }
 export interface ImportDetail { view: ImportView; running: boolean; entries: Entry[] }
 export interface ImportConfirmation { commands: ImportCommand[]; answers: Record<string, string>; corrections: string; timeout_minutes: number }

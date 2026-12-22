@@ -484,7 +484,10 @@ pub struct ImportDetail {
 pub async fn studio_import(studio: State<'_, Studio>, project_id: String) -> Result<ImportDetail> {
     let app = data()?;
     let view = import::view(&app, &any_project(&app, &project_id)?).await.map_err(text)?;
-    let entries = spent::transcript(&app, &project_id, IMPORT, 400).map_err(text)?;
+    // 架构师和核对的角色分开记，按时间合在一起看
+    let mut entries = spent::transcript(&app, &project_id, IMPORT, 400).map_err(text)?;
+    entries.extend(spent::transcript(&app, &project_id, crewforge_studio::session::IMPORT_CHECK, 400).map_err(text)?);
+    entries.sort_by_key(|e| e.at);
     let running = studio.0.lock().unwrap().running.contains(&(project_id, IMPORT.to_string()));
     Ok(ImportDetail { view, running, entries })
 }
@@ -1426,6 +1429,9 @@ pub async fn studio_transcript(project_id: String, thread: String) -> Result<Vec
 
 #[tauri::command]
 pub async fn studio_stop(project_id: String, thread: String) -> Result<bool> {
+    if thread == IMPORT {
+        return Ok(import::stop(&project_id));
+    }
     Ok(crewforge_studio::session::stop(&project_id, &thread))
 }
 

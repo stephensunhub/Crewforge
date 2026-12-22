@@ -1,21 +1,24 @@
 //! 已有的目录怎么进 Crewforge（设计见 docs/design-import-project.md）。
 //!
 //! 预检只看不写；已经是 Crewforge 项目的直接登记；普通仓库登记为“导入中”，再走
-//! 只读调查（架构师）→ 人确认结论和命令 → 跑基线（系统）→ 放框架文件（系统）→ 起草文档（架构师）→ 检查（系统）→ 人看差异 → 合并。
+//! 只读调查（架构师）→ 人确认结论和命令 → 跑基线（系统）→ 放框架文件（系统）→ 起草文档（架构师）→ 检查（系统）→
+//! 开发和测试独立核对 → 人看差异 → 合并。
 //! 都在分支 `import` 自己的工作区里做，合并前不动主目录。走到哪一步存在 `imports/<项目编号>.json`。
 
 mod adopt;
 mod baseline;
+mod crosscheck;
 mod report;
 
 pub(crate) use adopt::DRAFTED;
 pub use adopt::Changes;
 pub use baseline::{Outcome, Status, Verdict};
+pub use crosscheck::Review;
 pub use report::{Command, Report};
 
 use crate::flow::Observer;
 use crate::role::Role;
-use crate::session::{self, Approver, IMPORT, Mode, Request, Stoppable, git, prepare_worktree};
+use crate::session::{self, Approver, IMPORT, IMPORT_CHECK, INDEPENDENT, Mode, Request, Stoppable, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
 use crewforge_store::app::{AppData, Basics, Project};
 use serde::{Deserialize, Serialize};
@@ -25,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Crewforge 自己建的分支的第一段。现有流程遇到同名分支会直接拿来用，其中几个会重置到主分支。
-const RESERVED: &[&str] = &["import", "arch", "upgrade", "review", "aitest", "req", "vibe"];
+const RESERVED: &[&str] = &["import", "importcheck", "arch", "upgrade", "review", "aitest", "req", "vibe"];
 /// Crewforge 按固定格式读的文档目录（只读里面带编号的文件）。
 const FIXED_DOCS: &[&str] = &["docs/需求/", "docs/任务/", "docs/设计/", "docs/用例/", "docs/bug/"];
 /// 冲突的文件列出几个
@@ -297,6 +300,16 @@ pub struct State {
     pub own_hook: bool,
     /// 架构师起草完的说明
     pub summary: String,
+    /// 起草过了系统检查（核对中断后接着核对，不重新起草）
+    pub drafted: bool,
+    /// 起草实际用的模型
+    pub drafted_by: String,
+    /// 开发和测试的独立核对
+    pub reviews: Vec<Review>,
+    /// 架构师对核对意见的逐条答复
+    pub response: String,
+    /// 核对之后又按人的意见改过，改动的部分没有再核对
+    pub revised: bool,
     /// 这一步上次没做成的原因
     pub error: String,
 }
@@ -312,6 +325,8 @@ pub struct View {
     pub checklist: Vec<(u32, &'static str)>,
     /// 接入分支上的改动；还没起草时是空的
     pub changes: Changes,
+    /// 哪些角色用的是同一个模型：核对的独立性打折扣
+    pub same_model: Vec<String>,
 }
 
 /// 人确认的内容。
@@ -356,6 +371,7 @@ pub async fn view(app: &AppData, project: &Project) -> Result<View> {
     let changes = if state.placed && worktree.join(".git").exists() { adopt::changes(&worktree, &state.base).await? } else { Changes::default() };
     Ok(View {
         changes,
+        same_model: crosscheck::shared(&models_used(app, &state)?),
         verdict: matches!(state.step, Step::Done | Step::Draft | Step::Review).then(|| baseline::verdict(&state.outcomes)),
         moved: !state.base.is_empty() && state.base != head,
         checklist: report::checklist().into_iter().map(|(no, name, _)| (no, name)).collect(),
@@ -444,7 +460,11 @@ pub fn confirm(app: &mut AppData, project: &Project, given: Confirmation) -> Res
     now.error.clear();
     // 起草过的按新的结论重来
     now.placed = false;
+    now.drafted = false;
     now.summary.clear();
+    now.reviews.clear();
+    now.response.clear();
+    now.revised = false;
     now.step = Step::Baseline;
     app.save_import_state(&project.id, &now)?;
     app.append_event("import_confirmed", Some(&project.id), serde_json::json!({ "commands": now.commands, "base": now.base }))
@@ -540,8 +560,13 @@ pub(crate) async fn ensure_branch_disposable(app: &AppData, project: &Project) -
 }
 
 pub(crate) async fn drop_branch(project: &Project) -> Result<()> {
-    if project.path.join(".git").exists() && has_branch(project).await {
-        git(&project.path, &["branch", "-q", "-D", "import"]).await?;
+    if !project.path.join(".git").exists() {
+        return Ok(());
+    }
+    for name in [IMPORT, IMPORT_CHECK] {
+        if git(&project.path, &["rev-parse", "-q", "--verify", &format!("refs/heads/{name}")]).await.is_ok() {
+            git(&project.path, &["branch", "-q", "-D", name]).await?;
+        }
     }
     Ok(())
 }
@@ -577,22 +602,38 @@ pub async fn adopt<A: Approver>(app: &mut AppData, project: &Project, comment: &
 async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<String> {
     let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT).await?;
     let mut now = state(app, project)?;
-    let again = now.placed;
-    if !again {
-        ensure_branch_disposable(app, project).await?;
-        reset(&worktree, &now.base).await?;
-        place(app, project, &worktree, &mut now).await?;
+    // 起草过了、停在核对中间：没有新意见就直接接着核对
+    if !now.drafted || !comment.is_empty() {
+        let again = now.placed;
+        if !again {
+            ensure_branch_disposable(app, project).await?;
+            reset(&worktree, &now.base).await?;
+            place(app, project, &worktree, &mut now).await?;
+            app.save_import_state(&project.id, &now)?;
+            observer.changed();
+        }
+        // 每次都带完整的要求：上次可能还没收到就中断了，或者换了引擎、会话接不上
+        let mut instruction = adopt::instruction(&now, project, &today()?);
+        if again {
+            instruction += "\n\n之前已经起草过一部分，在现有内容上接着改，写好的不用重写。";
+        }
+        if !comment.is_empty() {
+            instruction += &format!("\n\n提出人看过后的意见，优先处理：\n{comment}");
+        }
+        let (text, by) = rounds(app, project, &worktree, &now, instruction, approver, observer).await?;
+        now.revised = now.drafted && now.reviews.iter().any(|r| r.error.is_empty());
+        now.drafted = true;
+        now.drafted_by = by;
+        now.summary = text;
         app.save_import_state(&project.id, &now)?;
         observer.changed();
     }
-    // 每次都带完整的要求：上次可能还没收到就中断了，或者换了引擎、会话接不上
-    let mut instruction = adopt::instruction(&now, project, &today()?);
-    if again {
-        instruction += "\n\n之前已经起草过一部分，在现有内容上接着改，写好的不用重写。";
-    }
-    if !comment.is_empty() {
-        instruction += &format!("\n\n提出人看过后的意见，优先处理：\n{comment}");
-    }
+    cross_check(app, project, &worktree, approver, observer).await?;
+    Ok(state(app, project)?.summary)
+}
+
+/// 架构师改，系统检查，不通过就退回再改。返回各轮的回复和实际用的模型。
+async fn rounds<A: Approver>(app: &mut AppData, project: &Project, worktree: &Path, now: &State, mut instruction: String, approver: &A, observer: &dyn Observer) -> Result<(String, String)> {
     // 每一轮的回复都留着：最完整的说明通常在第一轮，后面几轮只讲改了什么
     let mut replies: Vec<String> = Vec::new();
     for attempt in 1.. {
@@ -602,14 +643,15 @@ async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str,
             bail!("架构师的会话以错误结束：{}", out.result.error_reason());
         }
         let found = if out.forbidden.is_empty() {
-            examine(project, &worktree, &now, observer).await?
+            examine(project, worktree, now, observer).await?
         } else {
-            crate::flow::discard(&worktree, &out.forbidden).await?;
+            crate::flow::discard(worktree, &out.forbidden).await?;
             vec![format!("改了不能改的文件，已撤销：{}。其余改动还在，没有提交", out.forbidden.join("、"))]
         };
         replies.push(out.result.text.trim().to_string());
         if found.is_empty() {
-            return Ok(replies.join("\n\n---\n\n检查没通过，退回后又改了一次：\n\n"));
+            let by = model_of(app, Role::Architect, &out)?;
+            return Ok((replies.join("\n\n---\n\n检查没通过，退回后又改了一次：\n\n"), by));
         }
         if attempt == DRAFT_ATTEMPTS {
             bail!("改了 {DRAFT_ATTEMPTS} 次还没通过检查，已写好的留在接入分支上，补充意见后可以继续：\n- {}", found.join("\n- "));
@@ -617,6 +659,136 @@ async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str,
         instruction = format!("系统检查没通过，请改好（能改的文件不变）：\n- {}", found.join("\n- "));
     }
     unreachable!("次数用完时已经返回")
+}
+
+/// 这次执行实际用的模型；引擎没报就用设置里的，再没有就用引擎名。
+fn model_of(app: &AppData, role: Role, out: &session::Outcome) -> Result<String> {
+    // 一次执行可能带着别的小模型，按输出最多的算
+    if let Some(m) = out.result.models.iter().max_by_key(|m| m.output) {
+        return Ok(m.model.clone());
+    }
+    Ok(match &out.result.model {
+        Some(m) if !m.is_empty() => m.clone(),
+        _ => configured(app, role)?,
+    })
+}
+
+fn configured(app: &AppData, role: Role) -> Result<String> {
+    let config = crate::role::load_config(app.root(), role)?;
+    Ok(if config.model.is_empty() { config.engine } else { config.model })
+}
+
+/// 每个角色用的模型：已经执行过的按实际的，还没有的按设置。
+fn models_used(app: &AppData, now: &State) -> Result<Vec<(String, String)>> {
+    let mut used = vec![(Role::Architect, now.drafted_by.clone())];
+    used.extend(crosscheck::REVIEWERS.map(|role| (role, now.reviews.iter().find(|r| r.role == role.name()).map(|r| r.by.clone()).unwrap_or_default())));
+    used.into_iter().map(|(role, by)| Ok((role.name().to_string(), if by.is_empty() { configured(app, role)? } else { by }))).collect()
+}
+
+/// 开发和测试各自独立核对 → 意见交架构师处理 → 提意见的角色再看一次。没核对成的只记原因，不挡住导入，由人看着定。
+async fn cross_check<A: Approver>(app: &mut AppData, project: &Project, worktree: &Path, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let mut now = state(app, project)?;
+    for role in crosscheck::REVIEWERS {
+        if now.reviews.iter().any(|r| r.role == role.name() && r.error.is_empty()) {
+            continue;
+        }
+        let review = match one_review(app, project, worktree, &now, role, approver, observer).await {
+            Ok(review) => review,
+            Err(e) if e.to_string() == session::STOPPED => return Err(e),
+            Err(e) => Review { role: role.name().into(), error: format!("{e:#}"), ..Review::default() },
+        };
+        now.reviews.retain(|r| r.role != review.role);
+        now.reviews.push(review);
+        app.save_import_state(&project.id, &now)?;
+        observer.changed();
+    }
+
+    let open: Vec<&Review> = now.reviews.iter().filter(|r| r.error.is_empty() && !r.ok && !r.answered).collect();
+    if !open.is_empty() {
+        let instruction = crosscheck::hand_over(&open);
+        let (response, _) = rounds(app, project, worktree, &now, instruction, approver, observer).await?;
+        now.response = response;
+        now.reviews.iter_mut().filter(|r| r.error.is_empty() && !r.ok).for_each(|r| r.answered = true);
+        app.save_import_state(&project.id, &now)?;
+        observer.changed();
+    }
+
+    for role in crosscheck::REVIEWERS {
+        let Some(at) = now.reviews.iter().position(|r| r.role == role.name() && r.answered && r.recheck.is_empty()) else { continue };
+        stand(app, project, worktree, Standing::Draft).await?;
+        let result = ask(app, project, role, &crosscheck::again(), "import_recheck", approver, observer).await;
+        let review = &mut now.reviews[at];
+        match result {
+            Ok((text, _)) => {
+                review.settled = crosscheck::passed(&text);
+                review.recheck = text;
+            }
+            Err(e) if e.to_string() == session::STOPPED => return Err(e),
+            Err(e) => review.recheck = format!("没确认成：{e:#}"),
+        }
+        app.save_import_state(&project.id, &now)?;
+        observer.changed();
+    }
+    // 核对用的工作区用完就删（大仓库很占地方）；要重新核对时会再建。删不掉不影响结果
+    let check = crewforge_engine::workspace::WorkspaceManager::new(app.root()).worktree_path(&project.path, IMPORT_CHECK);
+    if check.exists() {
+        let _ = git(&project.path, &["worktree", "remove", "--force", &check.to_string_lossy()]).await;
+    }
+    Ok(())
+}
+
+async fn one_review<A: Approver>(app: &mut AppData, project: &Project, worktree: &Path, now: &State, role: Role, approver: &A, observer: &dyn Observer) -> Result<Review> {
+    stand(app, project, worktree, Standing::Before(&now.base)).await?;
+    let (own, _) = ask(app, project, role, &crosscheck::independent(role, now), INDEPENDENT, approver, observer).await?;
+    let files: Vec<String> = adopt::changes(worktree, &now.base).await?.files.into_iter().map(|c| c.path).filter(|p| DRAFTED.contains(&p.as_str()) && p != adopt::RECORD).collect();
+    stand(app, project, worktree, Standing::Draft).await?;
+    let (text, by) = ask(app, project, role, &crosscheck::compare(role, now, &files), "import_review", approver, observer).await?;
+    Ok(Review { role: role.name().into(), by, own, ok: crosscheck::passed(&text), text, ..Review::default() })
+}
+
+/// 核对的角色站在哪个版本上看。
+enum Standing<'a> {
+    /// 起草之前：文件里没有草稿
+    Before(&'a str),
+    /// 草稿现在的样子，去掉接入记录（里面是架构师的整份报告）
+    Draft,
+}
+
+async fn stand(app: &AppData, project: &Project, draft: &Path, standing: Standing<'_>) -> Result<()> {
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT_CHECK).await?;
+    match standing {
+        Standing::Before(base) => reset(&worktree, base).await,
+        Standing::Draft => {
+            reset(&worktree, &git(draft, &["rev-parse", "HEAD"]).await?).await?;
+            if worktree.join(adopt::RECORD).exists() {
+                std::fs::remove_file(worktree.join(adopt::RECORD))?;
+                adopt::commit(&worktree, "核对用：去掉接入记录").await?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// 让核对的角色只读地回答一次。返回回复和实际用的模型。
+async fn ask<A: Approver>(app: &mut AppData, project: &Project, role: Role, instruction: &str, purpose: &str, approver: &A, observer: &dyn Observer) -> Result<(String, String)> {
+    let request = Request { project, target: IMPORT_CHECK, role, instruction, mode: Mode::ReadOnly, purpose };
+    let out = session::run(app, &request, approver, &|event| observer.event(role, event)).await?;
+    // 只看不改：改了的撤掉，免得影响下一个角色
+    crate::flow::discard(&out.worktree, &out.forbidden).await?;
+    if out.result.is_error {
+        bail!("{}的会话以错误结束：{}", role.name(), out.result.error_reason());
+    }
+    let text = out.result.text.trim().to_string();
+    if text.is_empty() {
+        bail!("{}没有给出结论", role.name());
+    }
+    let by = model_of(app, role, &out)?;
+    Ok((text, by))
+}
+
+/// 停掉导入正在进行的执行，包括核对的角色。
+pub fn stop(project_id: &str) -> bool {
+    session::stop(project_id, IMPORT) | session::stop(project_id, IMPORT_CHECK)
 }
 
 /// 放框架文件和系统写的接入记录，提交到接入分支。
@@ -714,6 +886,8 @@ async fn merge(app: &mut AppData, project: &Project, now: &State, observer: &dyn
     app.finish_import(&project.id)?;
     // 已经合进主分支，工作区和分支都不用留；清不掉不影响使用
     let _ = git(&project.path, &["worktree", "remove", "--force", &worktree.to_string_lossy()]).await;
+    let check = crewforge_engine::workspace::WorkspaceManager::new(app.root()).worktree_path(&project.path, IMPORT_CHECK);
+    let _ = git(&project.path, &["worktree", "remove", "--force", &check.to_string_lossy()]).await;
     let _ = drop_branch(project).await;
     Ok(())
 }

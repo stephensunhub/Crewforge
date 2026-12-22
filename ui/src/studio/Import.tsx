@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Md, StateIcon } from "../common";
 import { Transcript } from "./Transcript";
 import { Diff } from "./Work";
-import type { ImportCommand, ImportConfirmation, ImportDetail, ImportOutcome, ImportReport, ImportView, Live } from "./types";
+import type { ImportCommand, ImportConfirmation, ImportDetail, ImportOutcome, ImportReport, ImportReview, ImportView, Live } from "./types";
 
 const STEPS = [["survey", "只读调查"], ["confirm", "确认结论"], ["baseline", "跑基线"], ["draft", "起草接入"], ["review", "看差异"]] as const;
 const KIND: Record<string, string> = { install: "安装依赖", build: "构建", check: "静态检查", test: "测试" };
@@ -69,10 +69,12 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
             <button className="btn" onClick={() => setEditing(true)}><StateIcon name="pencil" /> 改命令或结论</button>
           </div>)}
 
-        {state.step === "draft" && running && <div className="hint"><StateIcon name="spinner" label="执行中" spin /> 架构师正在起草接入文档。写完后系统会在全新的检出里装依赖、跑测试，通过了停下等你看。</div>}
+        {state.step === "draft" && running && <div className="hint"><StateIcon name="spinner" label="执行中" spin /> 架构师正在起草接入文档。写完后系统在全新的检出里装依赖、跑测试，再由开发和测试各自独立核对，然后停下等你看。</div>}
+        {state.step === "draft" && state.reviews.length > 0 && <Reviews view={view} />}
         {state.step === "review" && <>
           {running ? <div className="hint"><StateIcon name="spinner" label="执行中" spin /> 正在合并。主分支有新提交时会先重新检查。</div>
-            : <div className="note ok">起草好了，检查和测试都通过。检查只能证明格式和覆盖，内容对不对请你看，尤其是标了“推断”的地方。</div>}
+            : <div className="note ok">起草好了，检查和测试都通过。内容对不对请你看，尤其是标了“推断”的地方和下面没有一致的意见。</div>}
+          <Reviews view={view} />
           {state.summary && <div className="import-summary"><Md text={state.summary} compact /></div>}
         </>}
         {adopting && !running && !editing && <>
@@ -83,6 +85,7 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
           <div className="btns">
             {state.step === "review" && <button className="btn primary" onClick={onAccept}><StateIcon name="merge" /> 同意，合进主分支</button>}
             <button className={`btn ${state.step === "draft" ? "primary" : ""}`} disabled={state.step === "review" && !comment.trim()} onClick={() => onAdopt(comment)}><StateIcon name="pencil" /> {state.step === "review" ? "按意见修改" : "接着起草"}</button>
+            {state.step === "review" && state.reviews.some((r) => r.error) && <button className="btn" onClick={() => onAdopt("")} title="只让没核对成的角色再核对一次"><StateIcon name="refresh" /> 重新核对</button>}
           </div>
         </>}
         {adopting && <Changes changes={view.changes} />}
@@ -91,8 +94,9 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
         {state.step === "done" && view.verdict && <>
           <div className={`note ${view.verdict === "ready" ? "ok" : "warn"}`}>{VERDICT[view.verdict]}</div>
           {missing.length > 0 && <div className="note warn">有的失败是因为这台电脑没装 {missing.join("、")}，不是项目的问题。建议先装好，再点“改命令或结论再跑”；直接接入的话，这些测试会被排除。</div>}
+          {view.same_model.length > 0 && <SameModel view={view} />}
           {!editing && !running && <div className="btns">
-            <button className="btn primary" onClick={() => onAdopt("")} title="系统放入框架文件，架构师起草文档并接好检查（消耗模型额度）；都在 import 分支上，你同意后才合并"><StateIcon name="forward" /> 起草接入文档</button>
+            <button className="btn primary" onClick={() => onAdopt("")} title="系统放入框架文件，架构师起草文档并接好检查，开发和测试独立核对（消耗模型额度）；都在 import 分支上，你同意后才合并"><StateIcon name="forward" /> 起草接入文档</button>
             <button className="btn" onClick={() => setEditing(true)}><StateIcon name="pencil" /> 改命令或结论再跑</button>
           </div>}
         </>}
@@ -222,6 +226,39 @@ function Confirmed({ view }: { view: ImportView }) {
         {corrections && <p style={{ whiteSpace: "pre-wrap" }}>更正：{corrections}</p>}
       </div>
     </details>
+  );
+}
+
+function SameModel({ view }: { view: ImportView }) {
+  return <div className="note warn">{view.same_model.join("；")}。同一个模型看法容易一样，核对的独立性会打折扣；想更可靠，在“模型”页给它们换成不同的模型{view.state.step === "done" ? "再开始" : ""}。</div>;
+}
+
+/** 开发和测试的独立核对。没有一致的排在前面、默认展开，留给你定。 */
+function Reviews({ view }: { view: ImportView }) {
+  const { reviews, response, revised, step } = view.state;
+  if (reviews.length === 0) return null;
+  const open = (r: ImportReview) => r.error !== "" || (!r.ok && !r.settled);
+  const status = (r: ImportReview) => r.error ? "没核对成" : r.ok ? "没有意见" : r.settled ? "提过意见，改后确认解决" : r.recheck ? "仍有分歧，要你定" : "有意见，等架构师处理";
+  return (
+    <div className="import-reviews">
+      <b>开发和测试的独立核对</b>
+      <div className="hint">他们先在没有草稿的版本上自己看代码得出结论，再对照文档；互相看不到意见，也没看过架构师的报告和理由。</div>
+      {view.same_model.length > 0 && <SameModel view={view} />}
+      {revised && step === "review" && <div className="note warn">核对之后又按你的意见改过，改动的部分没有再核对。</div>}
+      {[...reviews].sort((a, b) => Number(open(b)) - Number(open(a))).map((r) => (
+        <details key={r.role} className="chat-fold" open={open(r)}>
+          <summary><StateIcon name={open(r) ? "alert" : "check-circle"} label={status(r)} /> {r.role}：{status(r)}{r.by && <span className="hint"> {r.by}</span>}</summary>
+          <div className="import-report">
+            {r.error ? <p style={{ whiteSpace: "pre-wrap" }}>{r.error}{"\n"}可以点“重新核对”再试，也可以就这样由你自己看。</p> : <>
+              {r.recheck && <div><b>改完后再看一次</b><Md text={r.recheck} compact /></div>}
+              <div><b>{r.ok ? "核对结果" : "提出的意见"}</b><Md text={r.text} compact /></div>
+              <details><summary>看草稿之前自己得出的结论</summary><Md text={r.own} compact /></details>
+            </>}
+          </div>
+        </details>
+      ))}
+      {response && <details className="chat-fold" open={reviews.some((r) => open(r) && !r.error)}><summary>架构师的逐条答复（核对的角色没有看到）</summary><div className="import-report"><Md text={response} compact /></div></details>}
+    </div>
   );
 }
 
