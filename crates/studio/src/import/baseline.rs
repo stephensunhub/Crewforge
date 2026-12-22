@@ -65,7 +65,7 @@ pub fn verdict(outcomes: &[Outcome]) -> Verdict {
     }
 }
 
-/// 按安装、构建、测试的顺序运行。安装失败时后面的结果没有意义，不再运行。
+/// 按安装、构建、静态检查、测试的顺序运行。安装失败时后面的结果没有意义，不再运行。
 pub async fn run(dir: &Path, commands: &[Command], timeout: Duration, done: &(dyn Fn(&Outcome) -> Result<()> + Sync)) -> Result<Vec<Outcome>> {
     let mut outcomes: Vec<Outcome> = Vec::new();
     for kind in super::report::KINDS {
@@ -235,5 +235,12 @@ mod tests {
         assert_eq!(out.iter().map(|o| (o.kind.as_str(), o.status)).collect::<Vec<_>>(), [("install", Status::Failed), ("test", Status::Skipped)]);
         assert!(!dir.path().join("ran").exists());
         assert_eq!(verdict(&out), Verdict::Unusable);
+    }
+
+    #[tokio::test]
+    async fn static_checks_do_not_decide_the_test_gate() {
+        let (_d, out) = result("check", "true").await;
+        assert_eq!(out.iter().map(|o| (o.kind.as_str(), o.status)).collect::<Vec<_>>(), [("check", Status::Failed), ("test", Status::Passed)]);
+        assert_eq!(verdict(&out), Verdict::Ready);
     }
 }

@@ -290,7 +290,7 @@ async fn import_surveys_waits_for_confirmation_then_records_the_baseline() {
     import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
     let messages = f.messages();
     assert_eq!(messages.len(), 2);
-    assert!(messages[0].contains("docs/老文档.md") && messages[0].contains("项目记忆"), "带上文档清单和接入清单");
+    assert!(messages[0].contains("docs/老文档.md") && messages[0].contains("项目记忆") && messages[0].contains("主分支是 main"), "带上文档清单、接入清单和主分支");
     assert!(messages[1].contains("漏了这些文档：docs/老文档.md"), "{}", messages[1]);
     let view = import::view(&f.app, &project).await.unwrap();
     assert_eq!((view.state.step, view.state.commands[0].command.as_str(), view.moved, view.verdict), (Step::Confirm, COMMAND, false, None));

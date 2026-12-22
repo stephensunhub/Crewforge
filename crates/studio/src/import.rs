@@ -366,7 +366,7 @@ async fn investigate<A: Approver>(app: &mut AppData, project: &Project, comment:
     now.base = base.clone();
     app.save_import_state(&project.id, &now)?;
     let docs: Vec<String> = git(&worktree, &["ls-files"]).await?.lines().filter(|f| f.to_lowercase().ends_with(".md") && !f.starts_with("agent-playbook/")).map(str::to_string).collect();
-    let mut instruction = report::instruction(&docs, comment.trim());
+    let mut instruction = report::instruction(&git(&project.path, &["branch", "--show-current"]).await?, &docs, comment.trim());
     for attempt in 1.. {
         let request = Request { project, target: IMPORT, role: Role::Architect, instruction: &instruction, mode: Mode::ReadOnly, purpose: "import_survey" };
         let out = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await?;

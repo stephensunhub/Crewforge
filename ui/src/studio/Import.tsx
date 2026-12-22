@@ -6,7 +6,7 @@ import { Transcript } from "./Transcript";
 import type { ImportCommand, ImportConfirmation, ImportDetail, ImportOutcome, ImportReport, ImportView, Live } from "./types";
 
 const STEPS = [["survey", "只读调查"], ["confirm", "确认结论"], ["baseline", "跑基线"], ["done", "接入仓库"]] as const;
-const KIND: Record<string, string> = { install: "安装依赖", build: "构建", test: "测试" };
+const KIND: Record<string, string> = { install: "安装依赖", build: "构建", check: "静态检查", test: "测试" };
 const STATUS: Record<ImportOutcome["status"], string> = { passed: "通过", failed: "失败", flaky: "时好时坏", timeout: "超时", skipped: "没运行（依赖没装好）" };
 const VERDICT: Record<NonNullable<ImportView["verdict"]>, string> = {
   ready: "测试全部通过。接入时单元测试门禁可以直接接上。",
