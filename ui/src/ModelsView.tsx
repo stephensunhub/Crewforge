@@ -26,6 +26,7 @@ export function ModelsView({ onError }: { onError: (m: string) => void }) {
     try {
       const result = await run();
       setNote(done ? (typeof result === "number" ? `${done}：新增 ${result} 个` : done) : "");
+      if (key === "discover" && typeof result === "string") setNote(result);
       await load();
     } catch (e) {
       onError(String(e));
@@ -133,14 +134,14 @@ function EnginePanel({ engine, models, busy, act }: { engine: Engine; models: Mo
       <section className="panel-box">
         <div className="page-head" style={{ marginBottom: 6 }}>
           <h4 className="group-title" style={{ margin: 0 }}>可选模型（{models.length}）</h4>
-          {engine.provider !== "claude" && <button className="btn" disabled={busy === "discover"} title={`读取 ${engine.label} 自己列出的模型`} onClick={() => void act("discover", () => copilot ? api.discoverCopilotModels() : engine.provider === "codex" ? api.discoverCodexModels() : api.discoverAntigravityModels(), "已读取模型清单")} aria-label="读取模型清单"><StateIcon name="refresh" /></button>}
+          <button className="btn" disabled={busy === "discover"} title={`读取 ${engine.label} 自己列出的模型`} onClick={() => void act("discover", () => engine.provider === "claude" ? api.discoverClaudeModels() : copilot ? api.discoverCopilotModels() : engine.provider === "codex" ? api.discoverCodexModels() : api.discoverAntigravityModels(), "已读取模型清单")} aria-label="同步模型"><StateIcon name="refresh" spin={busy === "discover"} /> 同步模型</button>
         </div>
         <table className="cost-table">
           <thead><tr><Th icon="cube" label="模型" /><Th icon="doc" label="说明" /><Th icon="check" label="启用" /><th></th></tr></thead>
           <tbody>{models.map((m) => (
             <tr key={m.model_id}>
               <td><b>{m.label && m.label !== m.model_id ? m.label : m.model_id}</b>{m.label && m.label !== m.model_id && <div className="hint"><code>{m.model_id}</code></div>}</td>
-              <td className="hint">{m.note}{!m.builtin && "自己添加"}</td>
+              <td className="hint">{m.note || (!m.builtin && "同步或自己添加")}</td>
               <td><input type="checkbox" checked={m.enabled} onChange={(e) => void act(m.model_id, () => api.setModelEnabled(m.provider, m.model_id, e.target.checked))} /></td>
               <td>{!m.builtin && <button className="link" onClick={() => void act(m.model_id, () => api.removeModel(m.provider, m.model_id))} title="删除" aria-label="删除"><StateIcon name="trash" /></button>}</td>
             </tr>))}</tbody>

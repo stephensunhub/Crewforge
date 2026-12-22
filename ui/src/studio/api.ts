@@ -113,6 +113,8 @@ export const api = {
   setModelEnabled: (provider: string, modelId: string, enabled: boolean) => invoke<void>("studio_set_model_enabled", { provider, modelId, enabled }),
   removeModel: (provider: string, modelId: string) => invoke<void>("studio_remove_model", { provider, modelId }),
   setCopilotProgram: (path: string) => invoke<void>("studio_set_copilot_program", { path }),
+  /** 返回给人看的结果（新增几个、有没有要先升级才能用的） */
+  discoverClaudeModels: () => invoke<string>("studio_discover_claude_models"),
   discoverCopilotModels: () => invoke<number>("studio_discover_copilot_models"),
   discoverCodexModels: () => invoke<number>("studio_discover_codex_models"),
   discoverAntigravityModels: () => invoke<number>("studio_discover_antigravity_models"),

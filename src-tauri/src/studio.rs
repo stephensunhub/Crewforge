@@ -4,6 +4,7 @@
 use crewforge_engine::keep_awake;
 use crewforge_engine::provider::claude::{self, AgentEvent, ApprovalRequest, Decision};
 use crewforge_engine::provider::antigravity;
+use crewforge_engine::provider::claude_models;
 use crewforge_engine::provider::codex;
 use crewforge_engine::provider::copilot::parse_copilot_models;
 use crewforge_engine::sandbox::{self, BUILTIN_DOMAINS};
@@ -1000,15 +1001,33 @@ pub async fn studio_set_copilot_program(path: String) -> Result<()> {
 fn add_discovered(provider: &str, ids: Vec<String>) -> Result<usize> {
     let mut added = 0;
     change(|s| {
-        for id in ids {
-            if !s.models.iter().any(|m| m.provider == provider && m.model_id == id) {
-                s.models.push(Model { provider: provider.into(), model_id: id.clone(), label: id, note: String::new(), enabled: true, builtin: false });
-                added += 1;
-            }
-        }
+        added = s.merge_models(provider, ids.into_iter().map(|id| (id.clone(), id, None)).collect());
         Ok(())
     })?;
     Ok(added)
+}
+
+/// 读 Claude Code 列出的模型（当前账号能用的）。返回给人看的结果；有新模型要先升级才能用时一并说明。
+#[tauri::command]
+pub async fn studio_discover_claude_models() -> Result<String> {
+    let found = claude_models::list("claude").await.map_err(text)?;
+    if found.list.is_empty() {
+        return Err("Claude Code 给出的模型清单是空的（版本可能变了）。可以手动添加模型。".into());
+    }
+    let mut added = 0;
+    change(|s| {
+        added = s.merge_models("claude", found.list.into_iter().map(|m| (m.id, m.label, m.points_to)).collect());
+        Ok(())
+    })?;
+    let mut note = format!("已读取模型清单：新增 {added} 个");
+    // 读不到就不提示，不影响同步
+    let home = std::env::var_os("CLAUDE_CONFIG_DIR").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+    let locked = claude_models::locked(&std::fs::read_to_string(home.join(".claude.json")).unwrap_or_default(), &found.version);
+    if !locked.is_empty() {
+        let list: Vec<String> = locked.iter().map(|(name, version)| format!("{name}（要 {version} 以上）")).collect();
+        note += &format!("。还有新模型要先升级 Claude Code 才能用：{}。现在是 {}，在终端运行 claude update 升级后再同步一次", list.join("、"), found.version);
+    }
+    Ok(note)
 }
 
 #[tauri::command]

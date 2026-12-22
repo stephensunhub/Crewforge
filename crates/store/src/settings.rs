@@ -45,7 +45,8 @@ pub struct Settings {
     pub models: Vec<Model>,
 }
 
-/// 内置模型清单（设置文件还没有时用它）。Claude 用完整模型名：别名会随 CLI 升级悄悄换版本。
+/// 内置模型清单（设置文件还没有时用它）。Claude 用完整模型名：别名会随 CLI 升级换版本，
+/// 只在同步后作为标明“总是最新”的选项给出，由人自己选。
 fn builtin_models() -> Vec<Model> {
     let claude = [
         ("claude-opus-5-5", "Claude Opus 5.5", "最强，适合难任务；用量大时很贵"),
@@ -54,7 +55,7 @@ fn builtin_models() -> Vec<Model> {
         ("claude-fable-5-2", "Claude Fable 5.2", ""),
         ("claude-fable-5-1", "Claude Fable 5.1", ""),
     ];
-    // Copilot 的备用清单，正常以“读取模型清单”的结果为准
+    // Copilot 的备用清单，正常以“同步模型”的结果为准
     let copilot = ["auto", "claude-sonnet-5.5", "claude-opus-5.5", "claude-haiku-5.5", "gpt-6.1-sol", "gemini-3.8-flash", "grok-4.7"];
     let model = |provider: &str, id: &str, label: &str, note: &str| Model { provider: provider.into(), model_id: id.into(), label: label.into(), note: note.into(), enabled: true, builtin: true };
     claude.iter().map(|(id, label, note)| model("claude", id, label, note)).chain(copilot.iter().map(|id| model("copilot", id, id, ""))).collect()
@@ -76,6 +77,29 @@ impl Default for Settings {
     }
 }
 
+/// 说明里自动写的部分，同步时更新；人改过的不动
+const POINTS_TO: &str = "现在指向 ";
+
+impl Settings {
+    /// 把引擎列出的模型并进清单：没有的加上，已有的保留启用状态、名称和说明。返回新增几个。
+    /// 每项是 (模型名, 显示名, 别名现在指向的模型)。
+    pub fn merge_models(&mut self, provider: &str, found: Vec<(String, String, Option<String>)>) -> usize {
+        let mut added = 0;
+        for (id, label, points_to) in found {
+            let note = points_to.map(|m| format!("{POINTS_TO}{m}")).unwrap_or_default();
+            match self.models.iter_mut().find(|m| m.provider == provider && m.model_id == id) {
+                Some(old) if !note.is_empty() && old.note.starts_with(POINTS_TO) => old.note = note,
+                Some(_) => {}
+                None => {
+                    self.models.push(Model { provider: provider.into(), model_id: id, label, note, enabled: true, builtin: false });
+                    added += 1;
+                }
+            }
+        }
+        added
+    }
+}
+
 const FILE: &str = "settings.toml";
 
 pub fn load(data_root: &Path) -> Result<Settings> {
@@ -88,4 +112,26 @@ pub fn load(data_root: &Path) -> Result<Settings> {
 
 pub fn save(data_root: &Path, settings: &Settings) -> Result<()> {
     files::write_atomic(&data_root.join(FILE), &toml::to_string_pretty(settings)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn syncing_adds_new_models_and_keeps_your_choices() {
+        let mut s = Settings::default();
+        let before = s.models.len();
+        s.models[0].enabled = false;
+        let old = s.models[0].clone();
+        let found = |to: &str| vec![("opus".to_string(), "Opus".to_string(), Some(to.to_string())), (old.model_id.clone(), "别的名字".to_string(), None)];
+        assert_eq!(s.merge_models("claude", found("a")), 1);
+        assert_eq!(s.models[0], old, "停用状态、名称和说明不变");
+        assert_eq!(s.merge_models("claude", found("b")), 0);
+        assert_eq!((s.models.len(), s.models[before].note.as_str()), (before + 1, "现在指向 b"), "别名指向的模型跟着更新");
+        s.models[before].note = "我写的".into();
+        s.merge_models("claude", found("c"));
+        assert_eq!(s.models[before].note, "我写的");
+        assert_eq!(s.merge_models("codex", found("a")), 2, "引擎之间不混");
+    }
 }
