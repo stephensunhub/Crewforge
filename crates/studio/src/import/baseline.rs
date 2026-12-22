@@ -139,6 +139,9 @@ fn tail(text: &str) -> String {
 fn failures(command: &str, output: &str) -> Option<BTreeSet<String>> {
     let mut found = BTreeSet::new();
     let mut maven = false;
+    // node --test：结尾的汇总先写“test at 文件:行:列”再写失败的测试，前面的明细没有文件名；有汇总就用汇总
+    let mut node_file: Option<&str> = None;
+    let (mut node_named, mut node_plain) = (BTreeSet::new(), BTreeSet::new());
     let mut add = |name: &str| {
         let name = name.trim();
         if !name.is_empty() {
@@ -167,6 +170,14 @@ fn failures(command: &str, output: &str) -> Option<BTreeSet<String>> {
         // jest / vitest：FAIL src/a.test.ts > adds
         } else if let Some(rest) = t.strip_prefix("FAIL ").filter(|_| !go) {
             add(rest);
+        } else if let Some(at) = line.strip_prefix("test at ") {
+            // 去掉行列号：代码一动就变
+            node_file = at.rsplitn(3, ':').nth(2);
+        } else if let Some((name, _)) = t.strip_prefix("✖ ").filter(|r| r.ends_with("ms)")).and_then(|r| r.rsplit_once(" (")) {
+            match node_file.take() {
+                Some(file) => node_named.insert(format!("{file} > {name}")),
+                None => node_plain.insert(name.to_string()),
+            };
         } else if line.starts_with("[ERROR] Failures:") || line.starts_with("[ERROR] Errors:") {
             maven = true;
         } else if maven {
@@ -182,6 +193,7 @@ fn failures(command: &str, output: &str) -> Option<BTreeSet<String>> {
             }
         }
     }
+    found.extend(if node_named.is_empty() { node_plain } else { node_named });
     (!found.is_empty()).then_some(found)
 }
 
@@ -203,6 +215,10 @@ mod tests {
         assert_eq!(names("npm test", " FAIL  src/a.test.ts > adds\n"), ["src/a.test.ts > adds"]);
         let maven = "[ERROR] Failures: \n[ERROR]   OrderTest.shouldPay:42 expected 1\n[ERROR] Errors: \n[ERROR]   UserTest.load » NullPointer\n[INFO] \n[ERROR]   Other.x:1\n";
         assert_eq!(names("./mvnw test", maven), ["OrderTest.shouldPay", "UserTest.load"]);
+        let node = "✔ 好的 (0.1ms)\n✖ 旧的 (坏了) (0.4ms)\nℹ fail 1\n\n✖ failing tests:\n\ntest at tests/a.test.ts:231:1\n✖ 旧的 (坏了) (0.4ms)\n  Error: X\n";
+        assert_eq!(names("npm test", node), ["tests/a.test.ts > 旧的 (坏了)"]);
+        assert_eq!(names("npm test", "✖ 只有明细 (1ms)\n"), ["只有明细"]);
+        assert!(failures("npm test", "✖ 3 problems (3 errors, 0 warnings)\n").is_none(), "eslint 的汇总不是测试");
         assert!(failures("cargo test", "error[E0432]: unresolved import").is_none(), "编译错误认不出测试");
     }
 
