@@ -528,3 +528,24 @@ button.u-cell:hover { background: var(--panel-2); }
 .crashed { padding: 32px; display: grid; gap: 12px; max-width: 900px; }
 .crashed pre { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Menlo, monospace; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; max-height: 60vh; overflow: auto; }
 .crashed .btn { justify-self: start; }
+
+/* 导入项目 */
+.import-page { display: flex; flex-direction: column; gap: 12px; }
+.import-page > * { width: 100%; flex: none; }
+.import-page > .btns { display: flex; gap: 8px; }
+.import-page > .hint { margin-top: 0; }
+.import-ask { max-height: none; }
+.import-report { display: grid; gap: 10px; padding-top: 8px; }
+.import-report p { margin: 2px 0; }
+.import-report ul { margin: 4px 0; padding-left: 20px; }
+.import-report details { overflow-x: auto; }
+.import-report summary { cursor: pointer; }
+.import-report table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.import-report th, .import-report td { text-align: left; vertical-align: top; padding: 4px 8px 4px 0; border-bottom: 1px solid var(--line); }
+.import-report pre { margin: 0; max-height: 320px; overflow: auto; white-space: pre-wrap; font: 12px/1.5 ui-monospace, Menlo, monospace; }
+.import-command { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 8px; align-items: center; }
+.import-command input { font-family: ui-monospace, Menlo, monospace; }
+.import-command .hint { grid-column: 1 / -1; }
+.import-ask .row .spacer { flex: 1; }
+.import-corrections { display: grid; gap: 4px; }
+.import-log { display: flex; flex-direction: column; gap: 10px; padding-top: 8px; }

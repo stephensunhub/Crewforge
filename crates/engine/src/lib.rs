@@ -1,5 +1,6 @@
 //! 和存储无关的执行部件。这里不能引入数据库依赖。
 
+pub mod command;
 pub mod keep_awake;
 pub mod policy;
 pub mod proc_registry;

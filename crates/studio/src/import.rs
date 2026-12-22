@@ -1,14 +1,25 @@
 //! 已有的目录怎么进 Crewforge（设计见 docs/design-import-project.md）。
 //!
-//! 现在做了第一步：预检（只看不写），以及把已经是 Crewforge 项目的目录直接登记回来。
-//! 调查、基线和接入分支还没做，能导入的普通仓库目前只给出结论。
+//! 预检只看不写；已经是 Crewforge 项目的直接登记；普通仓库登记为“导入中”，再走
+//! 只读调查（架构师）→ 人确认结论和命令 → 跑基线（系统）。都在分支 `import` 自己的工作区里做，不写仓库文件。
+//! 接入分支（放框架文件、起草文档、合并）还没做。走到哪一步存在 `imports/<项目编号>.json`。
 
-use crate::session::git;
+mod baseline;
+mod report;
+
+pub use baseline::{Outcome, Status, Verdict};
+pub use report::{Command, Report};
+
+use crate::flow::Observer;
+use crate::role::Role;
+use crate::session::{self, Approver, IMPORT, Mode, Request, Stoppable, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
-use crewforge_store::app::{AppData, Project};
-use serde::Serialize;
+use crewforge_store::app::{AppData, Basics, Project};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Crewforge 自己建的分支的第一段。现有流程遇到同名分支会直接拿来用，其中几个会重置到主分支。
 const RESERVED: &[&str] = &["import", "arch", "upgrade", "review", "aitest", "req", "vibe"];
@@ -66,7 +77,7 @@ pub async fn preflight(app: &AppData, path: &Path) -> Result<Preflight> {
 }
 
 /// 把已经是 Crewforge 项目的目录登记回来。以前移除过的沿用原来的项目编号，事件和执行记录接得上。
-pub async fn reconnect(app: &mut AppData, company_id: &str, name: &str, description: &str, scope: &str, path: &Path) -> Result<Project> {
+pub async fn reconnect(app: &mut AppData, company_id: &str, basics: Basics<'_>, path: &Path) -> Result<Project> {
     let Checked { view, removed } = check(app, path).await?;
     match view.kind {
         Kind::Crewforge => {}
@@ -78,7 +89,7 @@ pub async fn reconnect(app: &mut AppData, company_id: &str, name: &str, descript
         None => (None, path.to_path_buf()),
     };
     let root = first_commit(&path).await?.0;
-    app.register_project(id, company_id, name, description, scope, &path, &root)
+    app.register_project(id, company_id, basics, &path, false, &root)
 }
 
 async fn check(app: &AppData, path: &Path) -> Result<Checked> {
@@ -211,7 +222,7 @@ async fn first_commit(root: &Path) -> Result<(String, i64)> {
 }
 
 /// 找以前移除的登记。同一个位置可能已经换成别的项目，所以还要核对最早一次提交：
-/// 登记回来过的，事件里记了它的编号；新建的没记，但新建时先提交再记事件，提交时间要和当时的 `project_created` 对得上。
+/// 登记回来或导入的，事件里记了它的编号；新建的没记，但新建时先提交再记事件，提交时间要和当时的 `project_created` 对得上。
 async fn removed(app: &AppData, real: &Path) -> Result<Option<Removed>> {
     let events = app.events()?.events;
     let Some((id, path, data)) = events.iter().rev().filter(|e| e.kind == "project_deleted").find_map(|e| {
@@ -222,11 +233,282 @@ async fn removed(app: &AppData, real: &Path) -> Result<Option<Removed>> {
     };
     let Some(id) = id else { return Ok(None) };
     let (hash, time) = first_commit(real).await?;
-    let of = |kind: &str| events.iter().rev().find(|e| e.kind == kind && e.project_id.as_ref() == Some(&id));
-    let same = match (of("project_reconnected"), of("project_created")) {
-        (Some(e), _) => e.data["root"] == hash.as_str(),
-        (None, Some(e)) => (0..=CREATED_WITHIN).contains(&(e.at - time)),
-        (None, None) => false,
+    let mut own = events.iter().rev().filter(|e| e.project_id.as_ref() == Some(&id));
+    let same = match own.clone().find_map(|e| e.data["root"].as_str()) {
+        Some(root) => root == hash,
+        None => own.find(|e| e.kind == "project_created").is_some_and(|e| (0..=CREATED_WITHIN).contains(&(e.at - time))),
     };
     Ok(same.then_some(Removed { id, path, data }))
+}
+
+// ---- 导入 ----
+
+/// 走到哪一步。正在执行的不另记：中断后从这一步重做。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// 等只读调查做完
+    #[default]
+    Survey,
+    /// 等人确认结论和命令
+    Confirm,
+    /// 命令确认过了，等基线跑完
+    Baseline,
+    /// 基线跑完了
+    Done,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    pub step: Step,
+    /// 调查和基线看的是哪个提交
+    pub base: String,
+    pub report: Report,
+    /// 人确认过的命令
+    pub commands: Vec<Command>,
+    /// 问题 → 回答；没回答的不在里面，保持未知
+    pub answers: BTreeMap<String, String>,
+    /// 人对报告的更正
+    pub corrections: String,
+    pub timeout_minutes: u64,
+    pub outcomes: Vec<Outcome>,
+    /// 运行命令改动了哪些仓库文件（没被忽略的）
+    pub touched: Vec<String>,
+    /// 这一步上次没做成的原因
+    pub error: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct View {
+    pub state: State,
+    /// 基线跑完后，单元测试门禁能怎么设
+    pub verdict: Option<Verdict>,
+    /// 调查之后主分支又有了新提交
+    pub moved: bool,
+    /// 接入清单里各项的名称
+    pub checklist: Vec<(u32, &'static str)>,
+}
+
+/// 人确认的内容。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Confirmation {
+    pub commands: Vec<Command>,
+    pub answers: BTreeMap<String, String>,
+    pub corrections: String,
+    pub timeout_minutes: u64,
+}
+
+const ATTEMPTS: usize = 3;
+const MAX_MINUTES: u64 = 180;
+/// 只列这么多，免得没忽略的依赖目录刷屏
+const TOUCHED_LIMIT: usize = 20;
+
+/// 登记为“导入中”并建好工作区。不写仓库的文件，只多一个 `import` 分支。
+pub async fn start(app: &mut AppData, company_id: &str, basics: Basics<'_>, path: &Path) -> Result<Project> {
+    let view = check(app, path).await?.view;
+    match view.kind {
+        Kind::Importable => {}
+        Kind::Blocked => bail!("不能导入：\n- {}", view.problems.join("\n- ")),
+        Kind::Crewforge => bail!("这已经是 Crewforge 项目，直接登记就行，不用导入"),
+    }
+    let root = first_commit(path).await?.0;
+    let project = app.register_project(None, company_id, basics, path, true, &root)?;
+    app.save_import_state(&project.id, &State::default())?;
+    Ok(project)
+}
+
+fn state(app: &AppData, project: &Project) -> Result<State> {
+    if !project.importing {
+        bail!("这个项目不在导入中");
+    }
+    Ok(app.import_state(&project.id)?.unwrap_or_default())
+}
+
+pub async fn view(app: &AppData, project: &Project) -> Result<View> {
+    let state = state(app, project)?;
+    let head = git(&project.path, &["rev-parse", "HEAD"]).await?;
+    Ok(View {
+        verdict: (state.step == Step::Done).then(|| baseline::verdict(&state.outcomes)),
+        moved: !state.base.is_empty() && state.base != head,
+        checklist: report::checklist().into_iter().map(|(no, name, _)| (no, name)).collect(),
+        state,
+    })
+}
+
+/// 只读调查。`comment`：看过报告后的意见，空的就是第一次。之前确认过的内容和基线作废。
+pub async fn survey<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let mut now = state(app, project)?;
+    now = State { base: now.base, report: now.report, timeout_minutes: now.timeout_minutes, ..State::default() };
+    app.save_import_state(&project.id, &now)?;
+    observer.changed();
+    let result = investigate(app, project, comment, approver, observer).await;
+    match &result {
+        Ok((base, report)) => {
+            now.base = base.clone();
+            now.commands = report.commands.clone();
+            now.report = report.clone();
+            now.step = Step::Confirm;
+        }
+        Err(e) => {
+            now.base = state(app, project)?.base;
+            now.error = format!("{e:#}");
+        }
+    }
+    app.save_import_state(&project.id, &now)?;
+    observer.changed();
+    result.map(|_| ())
+}
+
+async fn investigate<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<(String, Report)> {
+    let (worktree, base) = fresh(app, project).await?;
+    let mut now = state(app, project)?;
+    now.base = base.clone();
+    app.save_import_state(&project.id, &now)?;
+    let docs: Vec<String> = git(&worktree, &["ls-files"]).await?.lines().filter(|f| f.to_lowercase().ends_with(".md") && !f.starts_with("agent-playbook/")).map(str::to_string).collect();
+    let mut instruction = report::instruction(&docs, comment.trim());
+    for attempt in 1.. {
+        let request = Request { project, target: IMPORT, role: Role::Architect, instruction: &instruction, mode: Mode::ReadOnly, purpose: "import_survey" };
+        let out = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await?;
+        if !out.forbidden.is_empty() {
+            reset(&worktree, &base).await?;
+            bail!("架构师改了文件（调查只看不改），已撤销：{}", out.forbidden.join("、"));
+        }
+        if out.result.is_error {
+            bail!("架构师的会话以错误结束：{}", out.result.error_reason());
+        }
+        let found = match report::parse(&out.result.text) {
+            Ok(report) => {
+                let found = report::problems(&report, &docs);
+                if found.is_empty() {
+                    return Ok((base, report));
+                }
+                found
+            }
+            Err(e) => vec![format!("{e:#}")],
+        };
+        if attempt == ATTEMPTS {
+            bail!("报告改了 {ATTEMPTS} 次还不合格：\n- {}", found.join("\n- "));
+        }
+        instruction = format!("系统检查没通过，请改好后重新给出完整的 ```json 报告：\n- {}", found.join("\n- "));
+    }
+    unreachable!("次数用完时已经返回")
+}
+
+/// 人确认结论和要运行的命令。基线跑过之后也能改了重来。
+pub fn confirm(app: &mut AppData, project: &Project, given: Confirmation) -> Result<()> {
+    let mut now = state(app, project)?;
+    if now.step == Step::Survey {
+        bail!("调查还没做完，没有可以确认的结论");
+    }
+    let found = report::command_problems(&given.commands);
+    if !found.is_empty() {
+        bail!("{}", found.join("\n"));
+    }
+    if !(1..=MAX_MINUTES).contains(&given.timeout_minutes) {
+        bail!("每条命令的时间上限写 1 到 {MAX_MINUTES} 分钟");
+    }
+    now.answers = given.answers.into_iter().map(|(q, a)| (q, a.trim().to_string())).filter(|(q, a)| !a.is_empty() && now.report.questions.iter().any(|x| &x.question == q)).collect();
+    now.commands = given.commands;
+    now.corrections = given.corrections.trim().into();
+    now.timeout_minutes = given.timeout_minutes;
+    now.outcomes.clear();
+    now.touched.clear();
+    now.error.clear();
+    now.step = Step::Baseline;
+    app.save_import_state(&project.id, &now)?;
+    app.append_event("import_confirmed", Some(&project.id), serde_json::json!({ "commands": now.commands, "base": now.base }))
+}
+
+/// 运行确认过的命令。在工作区里、加任何文件之前跑：以后的需求也在同样的工作区里做，这里跑不起来以后也跑不起来。
+pub async fn baseline(app: &mut AppData, project: &Project, observer: &dyn Observer) -> Result<()> {
+    let mut now = state(app, project)?;
+    if now.step != Step::Baseline {
+        bail!("要先确认调查结论和命令");
+    }
+    now.error.clear();
+    now.outcomes.clear();
+    app.save_import_state(&project.id, &now)?;
+    observer.changed();
+    let (_stoppable, signal) = Stoppable::register(&project.id, IMPORT);
+    let result = tokio::select! {
+        biased;
+        _ = signal.notified() => Err(anyhow::anyhow!(session::STOPPED)),
+        result = measure(app, project, &now, observer) => result,
+    };
+    // 跑完一条存一条，以存下的为准
+    now = state(app, project)?;
+    match &result {
+        Ok(touched) => {
+            now.touched = touched.clone();
+            now.step = Step::Done;
+        }
+        Err(e) => now.error = format!("{e:#}"),
+    }
+    app.save_import_state(&project.id, &now)?;
+    observer.changed();
+    result.map(|_| ())
+}
+
+async fn measure(app: &AppData, project: &Project, confirmed: &State, observer: &dyn Observer) -> Result<Vec<String>> {
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT).await?;
+    // 停在调查时看的那个提交，和确认过的命令对得上
+    reset(&worktree, &confirmed.base).await?;
+    let timeout = Duration::from_secs(confirmed.timeout_minutes * 60);
+    baseline::run(&worktree, &confirmed.commands, timeout, &|outcome| {
+        let mut now = state(app, project)?;
+        now.outcomes.push(outcome.clone());
+        app.save_import_state(&project.id, &now)?;
+        observer.changed();
+        Ok(())
+    })
+    .await?;
+    let touched = git(&worktree, &["status", "--porcelain"]).await?.lines().take(TOUCHED_LIMIT).map(|l| l.get(3..).unwrap_or(l).to_string()).collect();
+    // 仓库文件还原；.gitignore 忽略的（依赖、构建产物）留着，后面还要用
+    reset(&worktree, &confirmed.base).await?;
+    Ok(touched)
+}
+
+/// 工作区回到主分支现在的样子。
+async fn fresh(app: &AppData, project: &Project) -> Result<(PathBuf, String)> {
+    ensure_branch_disposable(app, project).await?;
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT).await?;
+    let base = git(&project.path, &["rev-parse", "HEAD"]).await?;
+    reset(&worktree, &base).await?;
+    Ok((worktree, base))
+}
+
+async fn reset(worktree: &Path, base: &str) -> Result<()> {
+    git(worktree, &["reset", "-q", "--hard", base]).await?;
+    git(worktree, &["clean", "-q", "-fd"]).await?;
+    Ok(())
+}
+
+async fn has_branch(project: &Project) -> bool {
+    git(&project.path, &["rev-parse", "-q", "--verify", "refs/heads/import"]).await.is_ok()
+}
+
+/// `import` 分支上不该有别的提交（这一步只看不写）；有就停下，不重置也不删。仓库已经不在时不用管。
+pub(crate) async fn ensure_branch_disposable(app: &AppData, project: &Project) -> Result<()> {
+    if !project.path.join(".git").exists() || !has_branch(project).await {
+        return Ok(());
+    }
+    // 主分支可能被改写过（amend、rebase）：分支起点那个提交也不算“别的”
+    let base = app.import_state::<State>(&project.id)?.unwrap_or_default().base;
+    let mut args = vec!["log", "--oneline", "-20", "refs/heads/import", "--not", "HEAD"];
+    if !base.is_empty() {
+        args.push(&base);
+    }
+    let extra = git(&project.path, &args).await?;
+    if !extra.is_empty() {
+        bail!("import 分支上有主分支没有的提交，不能重置或删除，请先处理：\n{extra}");
+    }
+    Ok(())
+}
+
+pub(crate) async fn drop_branch(project: &Project) -> Result<()> {
+    if project.path.join(".git").exists() && has_branch(project).await {
+        git(&project.path, &["branch", "-q", "-D", "import"]).await?;
+    }
+    Ok(())
 }

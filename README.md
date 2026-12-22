@@ -116,7 +116,7 @@ npm install
 
 ## 现在做不到的
 
-- 导入已有代码的项目（正在分步实现，见 [导入设计](docs/design-import-project.md)）。
+- 导入已有代码的项目（正在分步实现，目前能只读调查和跑测试基线，还不能接入，见 [导入设计](docs/design-import-project.md)）。
 - 定时执行。
 - Windows、Linux。
 

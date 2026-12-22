@@ -7,11 +7,11 @@ use crewforge_engine::provider::antigravity;
 use crewforge_engine::provider::codex;
 use crewforge_engine::provider::copilot::parse_copilot_models;
 use crewforge_engine::sandbox::{self, BUILTIN_DOMAINS};
-use crewforge_store::app::{AppData, Company, Project};
+use crewforge_store::app::{AppData, Basics, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::session::{ARCH, REVIEW};
+use crewforge_studio::session::{ARCH, IMPORT, IMPORTING, REVIEW};
 use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, sessions, standards, tidy, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
@@ -177,6 +177,8 @@ enum Action {
     Reassess,
     Tidy,
     GatesReview,
+    ImportSurvey(String),
+    ImportBaseline,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -189,8 +191,13 @@ fn data() -> Result<AppData> {
     AppData::default_root().and_then(AppData::open).map_err(text)
 }
 
-fn project(app: &AppData, id: &str) -> Result<Project> {
+fn any_project(app: &AppData, id: &str) -> Result<Project> {
     app.projects().map_err(text)?.into_iter().find(|p| p.id == id).ok_or_else(|| format!("项目不存在：{id}"))
+}
+
+/// 能正常使用的项目；导入中的只能走导入的命令。
+fn project(app: &AppData, id: &str) -> Result<Project> {
+    any_project(app, id).and_then(|p| if p.importing { Err(IMPORTING.into()) } else { Ok(p) })
 }
 
 const HELD: &str = "你正在终端里接管这个需求的会话。点终端里的“结束接管”或关掉那个终端后再继续";
@@ -203,7 +210,7 @@ fn held(handle: &AppHandle, key: &(String, String)) -> bool {
 /// 在后台跑一段流程；同一需求同时只跑一个。
 fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: String, action: Action) -> Result<()> {
     let mut app = data()?;
-    let target = project(&app, &project_id)?;
+    let target = if requirement == IMPORT { any_project(&app, &project_id)? } else { project(&app, &project_id)? };
     let key = (project_id.clone(), requirement.clone());
     {
         let mut shared = studio.0.lock().unwrap();
@@ -243,6 +250,8 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
             Action::Tidy => tidy::run(&mut app, &target, &host, &host).await,
             Action::GatesReview => gates::run(&mut app, &target, &host, &host).await,
+            Action::ImportSurvey(comment) => import::survey(&mut app, &target, &comment, &host, &host).await,
+            Action::ImportBaseline => import::baseline(&mut app, &target, &host).await,
         };
         // 失败原因已经记进事件，页面从那里读；这里只补一行动态
         let tidy = matches!(&result, Err(e) if e.downcast_ref::<flow::StructureProblems>().is_some_and(|p| p.in_other_requirements(&id)));
@@ -343,6 +352,16 @@ pub struct Quota {
 fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, String)>) -> Vec<Attention> {
     let mut out = Vec::new();
     for p in projects {
+        if p.importing {
+            if !running.contains(&(p.id.clone(), IMPORT.to_string()))
+                && let Ok(Some(state)) = app.import_state::<import::State>(&p.id)
+                && (state.step != import::Step::Done || !state.error.is_empty())
+            {
+                let kind = if state.error.is_empty() { "import" } else { "stopped" };
+                out.push(Attention { project_id: p.id.clone(), requirement: IMPORT.into(), name: "导入".into(), kind });
+            }
+            continue;
+        }
         let chat_waits = |c: vibe::View| c.status == vibe::REVIEW || c.status == vibe::ESCALATE || !c.error.is_empty();
         if !running.contains(&(p.id.clone(), CHAT.to_string())) && vibe::view(app, p).is_ok_and(chat_waits) {
             out.push(Attention { project_id: p.id.clone(), requirement: CHAT.into(), name: "对话".into(), kind: "chat" });
@@ -435,7 +454,59 @@ pub async fn studio_preflight_project(path: String) -> Result<import::Preflight>
 /// 把已经是 Crewforge 项目的目录登记回来，不写它的仓库。
 #[tauri::command]
 pub async fn studio_reconnect_project(company_id: String, name: String, description: String, scope: String, path: String) -> Result<Project> {
-    import::reconnect(&mut data()?, &company_id, &name, &description, &scope, &PathBuf::from(path)).await.map_err(text)
+    let basics = Basics { name: &name, description: &description, scope: &scope };
+    import::reconnect(&mut data()?, &company_id, basics, &PathBuf::from(path)).await.map_err(text)
+}
+
+// ---- 导入普通仓库 ----
+
+/// 登记为导入中，并马上开始只读调查。
+#[tauri::command]
+pub async fn studio_import_start(handle: AppHandle, studio: State<'_, Studio>, company_id: String, name: String, description: String, scope: String, path: String) -> Result<Project> {
+    let basics = Basics { name: &name, description: &description, scope: &scope };
+    let project = import::start(&mut data()?, &company_id, basics, &PathBuf::from(path)).await.map_err(text)?;
+    start(handle, studio.inner().clone(), project.id.clone(), IMPORT.to_string(), Action::ImportSurvey(String::new()))?;
+    Ok(project)
+}
+
+#[derive(Serialize)]
+pub struct ImportDetail {
+    view: import::View,
+    running: bool,
+    entries: Vec<transcript::Entry>,
+}
+
+#[tauri::command]
+pub async fn studio_import(studio: State<'_, Studio>, project_id: String) -> Result<ImportDetail> {
+    let app = data()?;
+    let view = import::view(&app, &any_project(&app, &project_id)?).await.map_err(text)?;
+    let entries = transcript::read(app.root(), &project_id, IMPORT, 400).map_err(text)?;
+    let running = studio.0.lock().unwrap().running.contains(&(project_id, IMPORT.to_string()));
+    Ok(ImportDetail { view, running, entries })
+}
+
+/// 重新调查；`comment` 是看过上一份报告后的意见。
+#[tauri::command]
+pub async fn studio_import_survey(handle: AppHandle, studio: State<'_, Studio>, project_id: String, comment: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, IMPORT.to_string(), Action::ImportSurvey(comment))
+}
+
+/// 确认结论和命令，然后跑基线。
+#[tauri::command]
+pub async fn studio_import_confirm(handle: AppHandle, studio: State<'_, Studio>, project_id: String, confirmation: import::Confirmation) -> Result<()> {
+    if studio.0.lock().unwrap().running.contains(&(project_id.clone(), IMPORT.to_string())) {
+        return Err("正在执行中，等它结束".into());
+    }
+    let mut app = data()?;
+    let target = any_project(&app, &project_id)?;
+    import::confirm(&mut app, &target, confirmation).map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, IMPORT.to_string(), Action::ImportBaseline)
+}
+
+/// 基线停下后按确认过的命令再跑一次。
+#[tauri::command]
+pub async fn studio_import_baseline(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, IMPORT.to_string(), Action::ImportBaseline)
 }
 
 /// 改公司的名称和简介（Crewforge 的基础资料）。

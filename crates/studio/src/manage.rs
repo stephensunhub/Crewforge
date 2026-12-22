@@ -10,6 +10,10 @@ use crewforge_store::app::{AppData, Project};
 /// （没提交的改动丢弃，分支保留），再删登记。仓库目录已经不在时只删工作区目录。正在执行的由调用方先拦住。
 pub async fn delete_project(app: &mut AppData, project_id: &str) -> Result<Project> {
     let project = app.projects()?.into_iter().find(|p| p.id == project_id).with_context(|| format!("项目不存在：{project_id}"))?;
+    // 导入中的：分支是这次导入建的，要一起删，否则下次导入会被它挡住。先核对，有别的提交就什么都不动
+    if project.importing {
+        crate::import::ensure_branch_disposable(app, &project).await?;
+    }
     let base = WorkspaceManager::new(app.root()).worktree_path(&project.path, "_").parent().map(|p| p.to_path_buf()).context("无效的工作区路径")?;
     let repo = project.path.join(".git").exists();
     if base.is_dir() {
@@ -24,6 +28,10 @@ pub async fn delete_project(app: &mut AppData, project_id: &str) -> Result<Proje
     }
     if repo {
         let _ = git(&project.path, &["worktree", "prune"]).await;
+    }
+    if project.importing {
+        crate::import::drop_branch(&project).await?;
+        app.remove_import_state(project_id)?;
     }
     app.delete_project(project_id)
 }

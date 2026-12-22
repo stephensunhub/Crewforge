@@ -29,6 +29,9 @@ pub(crate) struct Work<'a> {
 
 impl<'a> Work<'a> {
     pub(crate) async fn open(app: &AppData, project: &'a Project, id: &'a str) -> Result<Work<'a>> {
+        if project.importing {
+            bail!("{}", crate::session::IMPORTING);
+        }
         let (worktree, branch) = prepare_worktree(app.root(), &project.path, id).await?;
         let base = git(&project.path, &["branch", "--show-current"]).await?;
         Ok(Work { project, id, worktree, branch, base })

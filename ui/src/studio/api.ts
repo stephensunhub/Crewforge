@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight } from "./types";
+import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportDetail, ImportConfirmation } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -13,6 +13,13 @@ export const api = {
   preflightProject: (path: string) => invoke<Preflight>("studio_preflight_project", { path }),
   reconnectProject: (companyId: string, name: string, description: string, scope: string, path: string) =>
     invoke<Project>("studio_reconnect_project", { companyId, name, description, scope, path }),
+  /** 导入普通仓库：登记后马上开始只读调查；确认后跑基线 */
+  importStart: (companyId: string, name: string, description: string, scope: string, path: string) =>
+    invoke<Project>("studio_import_start", { companyId, name, description, scope, path }),
+  importView: (projectId: string) => invoke<ImportDetail>("studio_import", { projectId }),
+  importSurvey: (projectId: string, comment: string) => invoke<void>("studio_import_survey", { projectId, comment }),
+  importConfirm: (projectId: string, confirmation: ImportConfirmation) => invoke<void>("studio_import_confirm", { projectId, confirmation }),
+  importBaseline: (projectId: string) => invoke<void>("studio_import_baseline", { projectId }),
   /** 公司和项目的基础资料（存在 Crewforge 里，不动项目仓库） */
   updateCompany: (id: string, name: string, description: string) => invoke<Company>("studio_update_company", { id, name, description }),
   deleteCompany: (id: string) => invoke<void>("studio_delete_company", { id }),

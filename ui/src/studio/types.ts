@@ -1,10 +1,10 @@
 // crates/store、crates/studio 和 src-tauri/src/studio.rs 里结构的镜像
 export interface Company { id: string; name: string; description: string }
-export interface Project { id: string; company_id: string; name: string; description: string; /** 边界：做什么、不做什么（Crewforge 的基础资料） */ scope: string; path: string }
+export interface Project { id: string; company_id: string; name: string; description: string; /** 边界：做什么、不做什么（Crewforge 的基础资料） */ scope: string; path: string; /** 正在导入：只能走导入流程；不在导入时没有这个字段 */ importing?: boolean }
 /** 已有目录的预检结果。problems：不能用的原因；name、description、scope：登记时预填的资料 */
 export interface Preflight { kind: "blocked" | "crewforge" | "importable"; problems: string[]; notes: string[]; branch: string; name: string; description: string; scope: string }
 export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string }
-export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "prereq" | "arch" | "stopped" | "chat" | "check" }
+export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "prereq" | "arch" | "stopped" | "chat" | "check" | "import" }
 export interface Quota { status: string; five_hour: number | null; seven_day: number | null; at: number }
 export interface Overview { companies: Company[]; projects: Project[]; approvals: Approval[]; running: [string, string][]; attention: Attention[]; quota: Quota | null }
 export interface Summary { id: string; name: string; level: string; status: string; tasks_done: number; tasks_total: number }
@@ -160,3 +160,23 @@ export interface TidyView { review: { items: TidyItem[]; text: string; error: st
 
 /** 门禁建议 */
 export interface GatesView { review: { items: { gate: string; label: string; verdict: string; reason: string }[]; text: string; error: string; at: number; stale: boolean }; running: boolean }
+/** 导入：架构师的调查报告。questions 每题第一个选项是推荐的 */
+export interface ImportCommand { kind: string; command: string; basis: string }
+export interface ImportReport {
+  summary: string; verified: string[]; inferred: string[]; unknown: string[]; covered: string; skipped: string;
+  commands: ImportCommand[]; start: string;
+  docs: { path: string; category: string; trust: string; basis: string; action: string }[];
+  tooling: string[]; risks: string[];
+  checklist: { no: number; status: string; note: string }[];
+  questions: { question: string; basis: string; options: { label: string; description: string }[] }[];
+}
+export interface ImportOutcome { kind: string; command: string; status: "passed" | "failed" | "flaky" | "timeout" | "skipped"; exit_code: number | null; duration_ms: number; failing: string[]; flaky: string[]; parsed: boolean; output: string }
+export interface ImportState {
+  step: "survey" | "confirm" | "baseline" | "done"; base: string; report: ImportReport;
+  commands: ImportCommand[]; answers: Record<string, string>; corrections: string; timeout_minutes: number;
+  outcomes: ImportOutcome[]; touched: string[]; error: string;
+}
+/** verdict：基线跑完后单元测试门禁能怎么设；moved：调查之后主分支又有新提交 */
+export interface ImportView { state: ImportState; verdict: "ready" | "excludable" | "no_tests" | "unusable" | null; moved: boolean; checklist: [number, string][] }
+export interface ImportDetail { view: ImportView; running: boolean; entries: Entry[] }
+export interface ImportConfirmation { commands: ImportCommand[]; answers: Record<string, string>; corrections: string; timeout_minutes: number }

@@ -1,8 +1,13 @@
 //! 已有的目录进 Crewforge：预检只看不写；移除过的 Crewforge 项目能登记回来。
 
-use crewforge_store::app::{AppData, Company, Project};
-use crewforge_studio::import::{Kind, Preflight, preflight, reconnect};
-use crewforge_studio::{flow, manage};
+use crewforge_store::app::{AppData, Basics, Company, Project};
+use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
+use crewforge_studio::flow::{self, Observer};
+use crewforge_studio::import::{self, Confirmation, Kind, Preflight, Step, Verdict, preflight, reconnect};
+use crewforge_studio::manage;
+use crewforge_studio::role::Role;
+use crewforge_studio::session::Approver;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -15,6 +20,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn basics<'a>(name: &'a str, description: &'a str, scope: &'a str) -> Basics<'a> {
+    Basics { name, description, scope }
 }
 
 struct Fixture {
@@ -76,7 +85,7 @@ async fn ordinary_repository_is_importable_and_left_untouched() {
     let found = f.look(&dir).await;
     assert_eq!((found.kind, found.name.as_str(), found.branch.as_str()), (Kind::Importable, "老项目", "main"), "{found:?}");
     assert!(found.notes.join("").contains("没提交的改动"), "{found:?}");
-    let error = reconnect(&mut f.app, &f.company.id, "老项目", "", "", &dir).await.unwrap_err();
+    let error = reconnect(&mut f.app, &f.company.id, basics("老项目", "", ""), &dir).await.unwrap_err();
     assert!(error.to_string().contains("还不是 Crewforge 项目"), "{error}");
     assert_eq!(state(), before, "预检不写任何东西");
     assert!(f.app.projects().unwrap().is_empty());
@@ -163,12 +172,12 @@ async fn removed_project_comes_back_with_its_id_requirements_and_branches() {
         let head = git(&project.path, &["for-each-ref"]);
         let found = f.look(&project.path).await;
         assert_eq!((found.kind, found.name.as_str(), found.description.as_str(), found.scope.as_str()), (Kind::Crewforge, "商店", "算退款", "做：退款"), "第 {round} 次：{found:?}");
-        let back = reconnect(&mut f.app, &f.company.id, &found.name, &found.description, &found.scope, &project.path).await.unwrap();
+        let back = reconnect(&mut f.app, &f.company.id, basics(&found.name, &found.description, &found.scope), &project.path).await.unwrap();
         assert_eq!(back, project, "编号不变，事件接得上");
         assert_eq!(git(&project.path, &["for-each-ref"]), head, "不动仓库");
         assert_eq!(flow::list(f.app.root(), &back).unwrap()[0].name, "退款");
     }
-    assert!(reconnect(&mut f.app, &f.company.id, "商店", "", "", &project.path).await.is_err(), "不能重复登记");
+    assert!(reconnect(&mut f.app, &f.company.id, basics("商店", "", ""), &project.path).await.is_err(), "不能重复登记");
 }
 
 /// 换了位置的克隆、同一个位置换成了别的项目，都不能接上原来的记录。
@@ -181,11 +190,11 @@ async fn another_repository_gets_its_own_id() {
     let found = f.look(&clone).await;
     assert_eq!(found.kind, Kind::Crewforge, "{found:?}");
     assert!(found.notes.join("").contains("core.hooksPath"), "{found:?}");
-    let first = reconnect(&mut f.app, &f.company.id, "克隆", "", "", &clone).await.unwrap();
+    let first = reconnect(&mut f.app, &f.company.id, basics("克隆", "", ""), &clone).await.unwrap();
     assert_ne!(first.id, project.id);
     // 登记回来的再移除，还认得出是同一个
     manage::delete_project(&mut f.app, &first.id).await.unwrap();
-    assert_eq!(reconnect(&mut f.app, &f.company.id, "克隆", "", "", &clone).await.unwrap().id, first.id);
+    assert_eq!(reconnect(&mut f.app, &f.company.id, basics("克隆", "", ""), &clone).await.unwrap().id, first.id);
 
     // 原来的位置换成一个更早建的 Crewforge 项目
     manage::delete_project(&mut f.app, &project.id).await.unwrap();
@@ -196,6 +205,189 @@ async fn another_repository_gets_its_own_id() {
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let other = reconnect(&mut f.app, &f.company.id, "另一个", "", "", &project.path).await.unwrap();
+    let other = reconnect(&mut f.app, &f.company.id, basics("另一个", "", ""), &project.path).await.unwrap();
     assert_ne!(other.id, project.id);
+}
+
+// ---- 导入普通仓库：调查、确认、基线 ----
+
+struct Deny;
+impl Approver for Deny {
+    async fn ask(&self, _: Role, _: &ApprovalRequest, _: &str) -> Decision {
+        Decision::Deny("测试里没人批准".into())
+    }
+}
+struct Quiet;
+impl Observer for Quiet {
+    fn event(&self, _: Role, _: &AgentEvent) {}
+    fn changed(&self) {}
+}
+
+const TESTS: &str = "import unittest\n\nclass Case(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n\n    def test_old_bug(self):\n        self.assertEqual(1, 2)\n";
+const COMMAND: &str = "python3 -m unittest -v test_shop";
+
+impl Fixture {
+    async fn importing(&mut self) -> Project {
+        let dir = self.plain(&[("README.md", "# 商店\n"), ("docs/老文档.md", "旧\n"), ("test_shop.py", TESTS)]);
+        import::start(&mut self.app, &self.company.id, basics("商店", "卖东西", ""), &dir).await.unwrap()
+    }
+
+    /// 第 n 次被调用时用第 n 份回复（用完了重复最后一份），回复前先执行 `before`。
+    fn architect(&self, before: &str, replies: &[&str]) {
+        let dir = self.tmp.path().join("fake");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, reply) in replies.iter().enumerate() {
+            let line = serde_json::json!({"type": "result", "subtype": "success", "is_error": false, "result": reply, "usage": {}});
+            std::fs::write(dir.join(format!("{}.json", i + 1)), format!("{line}\n")).unwrap();
+        }
+        let script = format!(
+            "#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{dir}/messages'\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n{before}\n\
+             n=$(wc -l < '{dir}/messages' | tr -d ' ')\n[ -f \"{dir}/$n.json\" ] || n={last}\ncat \"{dir}/$n.json\"\n",
+            dir = dir.display(),
+            last = replies.len()
+        );
+        let path = dir.join("cli");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(self.app.root().join("roles.toml"), format!("[architect]\nprogram = \"{}\"\n", path.display())).unwrap();
+    }
+
+    fn messages(&self) -> Vec<String> {
+        std::fs::read_to_string(self.tmp.path().join("fake/messages")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+}
+
+fn report(docs: &[&str]) -> String {
+    let docs: Vec<_> = docs.iter().map(|d| serde_json::json!({"path": d, "category": "说明", "trust": "与代码一致", "basis": "对照过", "action": "只登记"})).collect();
+    let checklist: Vec<_> = (1..=17).map(|no| serde_json::json!({"no": no, "status": "现状", "note": "有"})).collect();
+    let report = serde_json::json!({
+        "summary": "一个商店", "verified": ["Python：src/main.py"], "covered": "全部", "skipped": "无",
+        "commands": [{"kind": "test", "command": COMMAND, "basis": "test_shop.py"}],
+        "docs": docs, "checklist": checklist,
+        "questions": [{"question": "做不做物流", "basis": "代码里没有", "options": [{"label": "不做", "description": ""}, {"label": "以后做", "description": ""}]}],
+    });
+    format!("调查完了。\n```json\n{report}\n```")
+}
+
+fn confirmation(command: &str) -> Confirmation {
+    Confirmation {
+        commands: vec![import::Command { kind: "test".into(), command: command.into(), basis: String::new() }],
+        answers: [("做不做物流".to_string(), "不做".to_string()), ("没问过的".to_string(), "x".to_string())].into(),
+        corrections: "不是商店，是书店".into(),
+        timeout_minutes: 1,
+    }
+}
+
+#[tokio::test]
+async fn import_surveys_waits_for_confirmation_then_records_the_baseline() {
+    let mut f = Fixture::new();
+    let project = f.importing().await;
+    let main = || (git(&project.path, &["status", "--porcelain"]), git(&project.path, &["rev-parse", "main"]), git(&project.path, &["branch", "--show-current"]));
+    let before = main();
+    // 第一份漏了一篇文档，退回后补齐
+    f.architect("", &[&report(&["README.md"]), &report(&["README.md", "docs/老文档.md"])]);
+    import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    let messages = f.messages();
+    assert_eq!(messages.len(), 2);
+    assert!(messages[0].contains("docs/老文档.md") && messages[0].contains("项目记忆"), "带上文档清单和接入清单");
+    assert!(messages[1].contains("漏了这些文档：docs/老文档.md"), "{}", messages[1]);
+    let view = import::view(&f.app, &project).await.unwrap();
+    assert_eq!((view.state.step, view.state.commands[0].command.as_str(), view.moved, view.verdict), (Step::Confirm, COMMAND, false, None));
+
+    assert!(import::baseline(&mut f.app, &project, &Quiet).await.is_err(), "没确认不能运行命令");
+    let given = confirmation(&format!("touch 产物; {COMMAND}"));
+    import::confirm(&mut f.app, &project, given).unwrap();
+    import::baseline(&mut f.app, &project, &Quiet).await.unwrap();
+    let view = import::view(&f.app, &project).await.unwrap();
+    let state = &view.state;
+    assert_eq!((state.step, view.verdict), (Step::Done, Some(Verdict::Excludable)), "{state:?}");
+    // 括号里的写法随 Python 版本不同
+    assert!(state.outcomes[0].failing.len() == 1 && state.outcomes[0].failing[0].starts_with("test_old_bug (test_shop.Case"), "{state:?}");
+    assert_eq!(state.touched, ["产物"], "命令产生的文件要告诉人");
+    assert_eq!(state.answers.iter().collect::<Vec<_>>(), [(&"做不做物流".to_string(), &"不做".to_string())], "没问过的不记");
+    assert_eq!(state.corrections, "不是商店，是书店");
+    assert_eq!(main(), before, "主目录和主分支不变");
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&project.path, "import");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "", "工作区还原");
+
+    // 主分支又有提交：提示；带意见重新调查后之前的确认和基线作废
+    commit(&project.path, &[("src/new.py", "x = 1\n")]);
+    assert!(import::view(&f.app, &project).await.unwrap().moved);
+    f.architect("", &[&report(&["README.md", "docs/老文档.md"])]);
+    import::survey(&mut f.app, &project, "漏看了 src/new.py", &Deny, &Quiet).await.unwrap();
+    assert!(f.messages()[0].contains("漏看了 src/new.py"));
+    let view = import::view(&f.app, &project).await.unwrap();
+    assert!(!view.moved && view.state.outcomes.is_empty() && view.state.answers.is_empty(), "{:?}", view.state);
+    assert_eq!(view.state.step, Step::Confirm);
+}
+
+#[tokio::test]
+async fn survey_problems_are_kept_and_can_be_retried() {
+    let mut f = Fixture::new();
+    let project = f.importing().await;
+    f.architect("", &["没有报告"]);
+    let error = import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("json") && f.messages().len() == 3, "{error}");
+    let state = import::view(&f.app, &project).await.unwrap().state;
+    assert_eq!((state.step, state.error.is_empty()), (Step::Survey, false), "停在这一步，留下原因");
+    assert!(import::confirm(&mut f.app, &project, confirmation("true")).is_err(), "没有结论不能确认");
+
+    // 调查只看不改：改了文件就撤销，不算数
+    f.architect("echo 改了 >> README.md; touch 新文件", &[&report(&["README.md", "docs/老文档.md"])]);
+    let error = import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("README.md") && error.contains("只看不改"), "{error}");
+
+    f.architect("", &[&report(&["README.md", "docs/老文档.md"])]);
+    import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    assert!(import::view(&f.app, &project).await.unwrap().state.error.is_empty());
+}
+
+#[tokio::test]
+async fn stopping_the_baseline_ends_the_command_and_keeps_the_step() {
+    let mut f = Fixture::new();
+    let project = f.importing().await;
+    f.architect("", &[&report(&["README.md", "docs/老文档.md"])]);
+    import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    let mark = f.tmp.path().join("started");
+    let late = f.tmp.path().join("late");
+    import::confirm(&mut f.app, &project, confirmation(&format!("touch '{}'; sleep 3; touch '{}'", mark.display(), late.display()))).unwrap();
+    let stop = async {
+        while !mark.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(crewforge_studio::session::stop(&project.id, "import"));
+    };
+    let (result, ()) = tokio::join!(import::baseline(&mut f.app, &project, &Quiet), stop);
+    assert!(result.unwrap_err().to_string().contains("停止"));
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    assert!(!late.exists(), "命令也停了");
+    let state = import::view(&f.app, &project).await.unwrap().state;
+    assert_eq!((state.step, state.error.is_empty()), (Step::Baseline, false));
+}
+
+#[tokio::test]
+async fn an_importing_project_cannot_do_anything_else_and_can_be_abandoned() {
+    let mut f = Fixture::new();
+    let project = f.importing().await;
+    let error = flow::create_requirement(&project, "退款", "M", "x").await.unwrap_err().to_string();
+    assert!(error.contains("还在导入"), "{error}");
+    f.architect("", &[&report(&["README.md", "docs/老文档.md"])]);
+    assert!(crewforge_studio::arch::send(&mut f.app, &project, "你好", &Deny, &Quiet).await.is_err());
+    assert!(f.messages().is_empty(), "没有启动角色");
+
+    import::survey(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    // 主分支被改写过，不能误当成 import 分支上有别的提交
+    git(&project.path, &["commit", "-q", "--amend", "-m", "改写"]);
+    // 有别的提交时停下，什么都不动
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&project.path, "import");
+    commit(&worktree, &[("自己加的.txt", "x")]);
+    assert!(manage::delete_project(&mut f.app, &project.id).await.unwrap_err().to_string().contains("没有的提交"));
+    assert!(worktree.exists() && f.app.projects().unwrap().len() == 1);
+    git(&worktree, &["reset", "-q", "--hard", "HEAD~1"]);
+
+    manage::delete_project(&mut f.app, &project.id).await.unwrap();
+    assert_eq!(git(&project.path, &["branch", "--list", "import"]), "", "自己建的分支删掉");
+    assert!(!f.app.root().join(format!("imports/{}.json", project.id)).exists());
+    assert_eq!(f.look(&project.path).await.kind, Kind::Importable, "能重新导入");
 }

@@ -316,6 +316,9 @@ fn ensure_case_refs_exist(project: &Project, name: &str, goal: &str) -> Result<(
 
 /// 建需求并提交到项目当前分支（会话的需求分支从这里拉出）。名称和目标里不能引用主分支上还没有的用例。
 pub async fn create_requirement(project: &Project, name: &str, level: &str, goal: &str) -> Result<Summary> {
+    if project.importing {
+        bail!("{}", crate::session::IMPORTING);
+    }
     ensure_case_refs_exist(project, name, goal)?;
     let requirement = Repo::open(&project.path)?.create_requirement(&NewRequirement {
         name: name.into(),

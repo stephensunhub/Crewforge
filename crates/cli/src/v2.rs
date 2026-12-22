@@ -134,6 +134,7 @@ fn find_project(app: &AppData, name: &str) -> Result<Project> {
     let mut found: Vec<Project> = app.projects()?.into_iter().filter(|p| p.name == name || p.id == name).collect();
     match found.len() {
         0 => bail!("项目不存在：{name}"),
+        1 if found[0].importing => bail!("{}", crewforge_studio::session::IMPORTING),
         1 => Ok(found.remove(0)),
         _ => bail!("有多个同名项目，请用项目 id（见 {}）", app.root().join("projects.toml").display()),
     }

@@ -18,9 +18,10 @@ import { TerminalPanel } from "./Terminal";
 import { TidyPage } from "./Tidy";
 import { CompanyManager } from "./Companies";
 import { ExistingProject } from "./Existing";
+import { ImportPage } from "./Import";
 import { FlowGuide } from "./Flow";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
-import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
+import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, ImportDetail, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -28,6 +29,8 @@ const CHAT = "vibe";
 const REVIEW = "review";
 /** 架构会话在后端的键 */
 const ARCH = "arch";
+/** 导入在“正在执行”和待办里用的键 */
+const IMPORT = "import";
 /** 用例页“运行全部测试”在后端的键 */
 const ALL_CASES = "all-cases";
 /** AI 集成测试的会话登记在这个键下（后端 session::AI_TEST），停止用它 */
@@ -147,6 +150,7 @@ export default function Studio() {
   /** 按“项目/需求或对话”存正在生成的文字 */
   const [lives, setLives] = useState<Record<string, Live>>({});
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [importing, setImporting] = useState<ImportDetail | null>(null);
   const [existing, setExisting] = useState<Company | null>(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
@@ -175,6 +179,12 @@ export default function Studio() {
       setLoaded(true);
       if (!next.projects.some((p) => p.id === at.projectId)) {
         setRequirements([]); setDetail(null); setDocs(null); setStandards(null); docsOf.current = "";
+        return;
+      }
+      // 导入中的项目还没有需求、文档这些，只读导入的进度
+      if (next.projects.find((p) => p.id === at.projectId)?.importing) {
+        const found = await api.importView(at.projectId);
+        if (!stale()) { setImporting(found); setEntries(found.entries); }
         return;
       }
       const list = await api.requirements(at.projectId);
@@ -256,7 +266,7 @@ export default function Studio() {
 
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
-    setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
+    setImporting(null); setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
     setListing(null); setStandards(null); setCases(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
@@ -296,7 +306,7 @@ export default function Studio() {
   const openItem = (project: string, item: string) => {
     setInbox(false);
     if (project !== projectId) openProject(project);
-    if (item === CHAT) openChat(); else { openRequirement(item); setRightOpen(true); }
+    if (item === IMPORT) setPage(""); else if (item === CHAT) openChat(); else { openRequirement(item); setRightOpen(true); }
   };
   const newRequirement = () => { setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
@@ -327,8 +337,8 @@ export default function Studio() {
   /** 修复 bug：交给开发（对话模式），切过去看它修 */
   // 交不了（没接测试命令、对话需升级、bug 不是未修复）时停在 bug 页，顶上显示原因
   const fixBug = (bug: string) => { void act(async () => { await api.bugFix(projectId, bug); openChat(); }); };
-  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", stopped: "stop" } as const;
-  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", stopped: "停下了" } as const;
+  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", import: "play", stopped: "stop" } as const;
+  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", import: "导入等你确认", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
@@ -384,7 +394,7 @@ export default function Studio() {
       ))}
     </div>
   );
-  const chatShown = rightOpen && project && !page;
+  const chatShown = rightOpen && project && !project.importing && !page;
   if (terminalOpen) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
   const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
@@ -430,7 +440,7 @@ export default function Studio() {
             ))}
             {overview.attention.map((x) => (
               <div className="inbox-item" key={`${x.project_id}/${x.requirement}`}>
-                <div><span className="badge"><StateIcon name={ATTENTION_ICON[x.kind]} label={attentionLabel[x.kind]} /></span> {x.kind === "chat" ? "" : x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
+                <div><span className="badge"><StateIcon name={ATTENTION_ICON[x.kind]} label={attentionLabel[x.kind]} /></span> {x.kind === "chat" || x.requirement === IMPORT ? "" : x.requirement} {x.name}<span className="hint"> · {nameOf(x.project_id)}</span></div>
                 <div className="btns"><button className="btn primary" onClick={() => openItem(x.project_id, x.requirement)} title="去看看" aria-label="去看看"><StateIcon name="next" /></button></div>
               </div>
             ))}
@@ -469,9 +479,9 @@ export default function Studio() {
             </div>
             <div className="nav-head">
               <span>{tab}</span>
-              {tab === "需求" && project && <button className="icon-btn" title="新需求" aria-label="新需求" onClick={newRequirement}><Icon name="plus" /></button>}
+              {tab === "需求" && project && !project.importing && <button className="icon-btn" title="新需求" aria-label="新需求" onClick={newRequirement}><Icon name="plus" /></button>}
             </div>
-            {tab === "目录" && project && (
+            {tab === "目录" && project && !project.importing && (
               <div className="nav-tools">
                 <select value={workspace} onChange={(e) => { setWorkspace(e.target.value); setListing(null); if (filePicked) show("req"); }} aria-label="工作区">
                   <option value="">项目主目录</option>
@@ -481,7 +491,7 @@ export default function Studio() {
               </div>
             )}
             <div className="nav-list">
-              {!project ? null : tab === "总体设计" ? (() => {
+              {!project ? null : project.importing ? <div className="hint nav-empty">正在导入，完成后这里才有内容</div> : tab === "总体设计" ? (() => {
                 const file = ovrFile;
                 const item = (key: string, label: string) => (
                   <button key={key} className={`nav-item ${!page && ovrPicked === key ? "on" : ""}`} onClick={() => show(OVR + key)}><span className="scope-name">{label}</span></button>
@@ -599,7 +609,15 @@ export default function Studio() {
                 {/* 公司和项目的管理只在“公司和项目”弹窗里 */}
                 {(!company || ownProjects.length === 0) && <button className="btn primary" onClick={() => setCompanyMenu(true)} title="打开“公司和项目”" aria-label="打开公司和项目"><StateIcon name="plus" /> {!company ? "新公司" : "新项目"}</button>}
               </div>
-            ) : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
+            ) : project.importing ? (importing
+              ? <ImportPage key={`${project.id}/${importing.view.state.step}/${importing.view.state.base}`} detail={importing} live={lives[`${project.id}/${IMPORT}`] ?? QUIET}
+                  onConfirm={(c) => act(() => api.importConfirm(project.id, c))}
+                  onSurvey={(comment) => act(() => api.importSurvey(project.id, comment))}
+                  onBaseline={() => act(() => api.importBaseline(project.id))}
+                  onStop={() => act(() => api.stop(project.id, IMPORT))}
+                  onAbandon={() => { if (window.confirm(`放弃导入“${project.name}”？\n\n删掉这次建的工作区、import 分支、调查报告和基线，仓库里的文件不动。`)) void act(async () => { await api.deleteProject(project.id); forget(); setProjectId(""); }); }} />
+              : <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>)
+            : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
             : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
@@ -620,7 +638,7 @@ export default function Studio() {
                 </div>
               )}
           {/* 终端第一次打开后一直挂着，收起或切到其他页时只隐藏 */}
-          {project && (terminalOpen || terminalUsed.current) && (
+          {project && !project.importing && (terminalOpen || terminalUsed.current) && (
             <TerminalPanel
               visible={terminalOpen && !page}
               projectId={project.id}

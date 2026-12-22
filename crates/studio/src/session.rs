@@ -81,10 +81,10 @@ fn ensure_may_start(app: &AppData, settings: &Settings, engine: &str) -> Result<
 /// 正在执行的（项目, 需求或对话）和它的停止信号。
 static STOPS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(String, String), std::sync::Arc<tokio::sync::Notify>>>> = std::sync::LazyLock::new(Default::default);
 
-struct Stoppable(String, String);
+pub(crate) struct Stoppable(String, String);
 
 impl Stoppable {
-    fn register(project_id: &str, thread: &str) -> (Self, std::sync::Arc<tokio::sync::Notify>) {
+    pub(crate) fn register(project_id: &str, thread: &str) -> (Self, std::sync::Arc<tokio::sync::Notify>) {
         let signal = std::sync::Arc::new(tokio::sync::Notify::new());
         STOPS.lock().unwrap().insert((project_id.into(), thread.into()), signal.clone());
         (Self(project_id.into(), thread.into()), signal)
@@ -103,6 +103,9 @@ pub fn stop(project_id: &str, thread: &str) -> bool {
     // notify_one 会留一个许可，信号发出时对方还没开始等也不会丢
     signal.map(|s| s.notify_one()).is_some()
 }
+
+/// 导入中的项目不能做别的事时的说明。
+pub const IMPORTING: &str = "这个项目还在导入，完成后才能提需求、对话或改架构";
 
 pub const STOPPED: &str = "已由你停止";
 
@@ -171,6 +174,9 @@ pub fn ai_test_scratch(data_root: &Path, project_id: &str) -> PathBuf {
 /// 升级框架副本用的工作区和分支：不经过模型，由系统把内置的新版换进去，人看过再合并。
 pub const UPGRADE: &str = "upgrade";
 
+/// 导入已有项目用的工作区和分支：调查、基线都在里面做，合并前不动主目录（见 import.rs）。
+pub const IMPORT: &str = "import";
+
 /// 整理需求用的只读工作区和分支：每次判断前重置到主分支，架构师在里面只看不改（见 tidy.rs）。
 pub const REVIEW: &str = "review";
 
@@ -210,7 +216,10 @@ pub async fn run<A: Approver>(
     let read_only = mode == Mode::ReadOnly;
     let requirement = target.split('-').next().unwrap_or(target);
     // 对话（v1）和架构会话不对应需求文件
-    let chat = is_chat(target) || target == ARCH || target == AI_TEST || target == REVIEW;
+    if project.importing && target != IMPORT {
+        bail!("{IMPORTING}");
+    }
+    let chat = is_chat(target) || target == ARCH || target == AI_TEST || target == REVIEW || target == IMPORT;
     if !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
@@ -557,6 +566,7 @@ pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement:
         UPGRADE => UPGRADE.to_string(),
         AI_TEST => AI_TEST.to_string(),
         REVIEW => REVIEW.to_string(),
+        IMPORT => IMPORT.to_string(),
         chat if is_chat(chat) => format!("vibe/{}", &chat[1..]),
         number => format!("req/{number}"),
     };

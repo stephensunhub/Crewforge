@@ -28,6 +28,17 @@ pub struct Project {
     #[serde(default)]
     pub scope: String,
     pub path: PathBuf,
+    /// 正在导入：还没有接入框架文件，只能走导入流程（见 docs/design-import-project.md）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub importing: bool,
+}
+
+/// 登记项目时填的基础资料。
+#[derive(Debug, Clone, Copy)]
+pub struct Basics<'a> {
+    pub name: &'a str,
+    pub description: &'a str,
+    pub scope: &'a str,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -197,6 +208,7 @@ impl AppData {
             description: description.trim().into(),
             scope: scope.trim().into(),
             path: path.into(),
+            importing: false,
         };
         all.project.push(project.clone());
         self.save("projects.toml", &all)?;
@@ -204,11 +216,11 @@ impl AppData {
         Ok(project)
     }
 
-    /// 登记一个已经在磁盘上的 Crewforge 项目，不写它的仓库。能不能登记由调用方先核对。
-    /// `id`：以前移除过的项目沿用原来的编号，留空则分配新的。`root`：最早一次提交，记进事件，以后认得出是不是同一个仓库。
-    #[allow(clippy::too_many_arguments)]
-    pub fn register_project(&mut self, id: Option<String>, company_id: &str, name: &str, description: &str, scope: &str, path: &Path, root: &str) -> Result<Project> {
-        let name = name.trim();
+    /// 登记一个已经在磁盘上的仓库，不写它的内容。能不能登记由调用方先核对。
+    /// `id`：以前移除过的项目沿用原来的编号，留空则分配新的。`importing`：普通仓库，登记后走导入流程。
+    /// `root`：最早一次提交，记进事件，以后认得出是不是同一个仓库。
+    pub fn register_project(&mut self, id: Option<String>, company_id: &str, basics: Basics<'_>, path: &Path, importing: bool, root: &str) -> Result<Project> {
+        let name = basics.name.trim();
         if name.is_empty() || name.contains('\n') {
             bail!("项目名称不能为空，也不能换行");
         }
@@ -222,14 +234,37 @@ impl AppData {
             id,
             company_id: company_id.into(),
             name: name.into(),
-            description: description.trim().into(),
-            scope: scope.trim().into(),
+            description: basics.description.trim().into(),
+            scope: basics.scope.trim().into(),
             path: path.into(),
+            importing,
         };
         all.project.push(project.clone());
         self.save("projects.toml", &all)?;
-        self.append_event("project_reconnected", Some(&project.id), serde_json::json!({ "path": project.path, "root": root }))?;
+        let kind = if importing { "project_import_started" } else { "project_reconnected" };
+        self.append_event(kind, Some(&project.id), serde_json::json!({ "path": project.path, "root": root }))?;
         Ok(project)
+    }
+
+    /// 导入走到哪一步、报告和基线，存在 `imports/<项目编号>.json`；没有返回 None。
+    pub fn import_state<T: DeserializeOwned>(&self, project_id: &str) -> Result<Option<T>> {
+        let path = self.import_path(project_id);
+        files::read_optional(&path)?.map(|text| serde_json::from_str(&text).with_context(|| format!("{} 格式有误", path.display()))).transpose()
+    }
+
+    pub fn save_import_state<T: Serialize>(&self, project_id: &str, state: &T) -> Result<()> {
+        files::write_atomic(&self.import_path(project_id), &serde_json::to_string_pretty(state)?)
+    }
+
+    pub fn remove_import_state(&self, project_id: &str) -> Result<()> {
+        match std::fs::remove_file(self.import_path(project_id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).context("无法删除导入状态"),
+            _ => Ok(()),
+        }
+    }
+
+    fn import_path(&self, project_id: &str) -> PathBuf {
+        self.root.join("imports").join(format!("{project_id}.json"))
     }
 
     /// 改项目的基础资料：名称、简介、边界、所属公司。只改 Crewforge 的数据，不动项目仓库（项目里的文档由角色维护）。
