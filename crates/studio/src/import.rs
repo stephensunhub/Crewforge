@@ -26,8 +26,10 @@ use std::time::Duration;
 
 /// Crewforge 自己建的分支的第一段。现有流程遇到同名分支会直接拿来用，其中几个会重置到主分支。
 const RESERVED: &[&str] = &["import", "arch", "upgrade", "review", "aitest", "req", "vibe"];
-/// Crewforge 按固定格式读的文档目录。
+/// Crewforge 按固定格式读的文档目录（只读里面带编号的文件）。
 const FIXED_DOCS: &[&str] = &["docs/需求/", "docs/任务/", "docs/设计/", "docs/用例/", "docs/bug/"];
+/// 冲突的文件列出几个
+const SHOWN: usize = 10;
 /// 新建项目时一定会有的文件；缺一个就不能直接登记。
 const REQUIRED: &[&str] = &[
     "AGENTS.md", "docs/接入记录.md", "knowledge-map.json", "quality-gates.json", "agent-playbook/core.md",
@@ -168,13 +170,13 @@ async fn check(app: &AppData, path: &Path) -> Result<Checked> {
     }
     let mut foreign = Vec::new();
     for file in tracked.iter().filter(|f| f.ends_with(".md") && FIXED_DOCS.iter().any(|d| f.starts_with(d))) {
-        if !fits(file, &git(&real, &["show", &format!("HEAD:{file}")]).await?) {
-            foreign.push(*file);
+        if let Some(why) = conflict(file, &git(&real, &["show", &format!("HEAD:{file}")]).await?, &tracked) {
+            foreign.push(format!("{file}：{why}"));
         }
     }
     if !foreign.is_empty() {
-        let more = if foreign.len() > 5 { format!(" 等 {} 个", foreign.len()) } else { String::new() };
-        view.problems.push(format!("这些文档放在 Crewforge 按固定格式读的目录里，但格式不同，先挪到别的目录：{}{more}", foreign[..foreign.len().min(5)].join("、")));
+        let more = if foreign.len() > SHOWN { format!("\n  等共 {} 个", foreign.len()) } else { String::new() };
+        view.problems.push(format!("这些带编号的文档和 Crewforge 自己的编号会混在一起，先改名（比如去掉开头的编号）：\n  {}{more}", foreign[..foreign.len().min(SHOWN)].join("\n  ")));
     }
     if view.problems.is_empty() {
         view.kind = Kind::Importable;
@@ -202,18 +204,23 @@ async fn is_crewforge(root: &Path, tracked: &[&str]) -> Result<bool> {
         && !git(root, &["log", "-1", "--format=%H", "--fixed-strings", &format!("--author={AUTHOR}")]).await?.is_empty())
 }
 
-/// 文件名和内容是不是 Crewforge 的写法。
-fn fits(path: &str, text: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let numbered = |name: &str| name.split_once('-').is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
-    if path.starts_with("docs/用例/") {
-        text.lines().any(|l| l.starts_with("## C-"))
-    } else if path.starts_with("docs/bug/") {
-        name.strip_prefix('B').is_some_and(numbered) && text.lines().any(|l| l.starts_with("用例："))
-    } else if path.starts_with("docs/需求/") {
-        numbered(name) && text.lines().any(|l| l.starts_with("状态："))
-    } else {
-        numbered(name)
+/// 这份已有的文档会不会被当成 Crewforge 的需求、任务、设计、bug 或用例而认错；会的话返回原因。
+/// 只有带编号、直接放在这些目录下的才会被读，其他的是普通文档，和目录重名没关系。
+fn conflict(path: &str, text: &str, tracked: &[&str]) -> Option<&'static str> {
+    let (dir, name) = path.rsplit_once('/')?;
+    let number = |name: &str| name.split_once('-').map(|(n, _)| n.to_string()).filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let same_requirement = |number: &str| tracked.iter().any(|f| f.strip_prefix("docs/需求/").is_some_and(|f| f.starts_with(&format!("{number}-"))));
+    match dir {
+        "docs/需求" => (number(name).is_some() && !text.lines().any(|l| l.starts_with("状态："))).then_some("会被当成需求，但没有“状态：”一行"),
+        "docs/任务" => number(name).filter(|n| !same_requirement(n)).map(|_| "会被当成需求的任务清单，但没有同编号的需求"),
+        "docs/设计" => (number(name).is_some() && !tracked.contains(&format!("docs/需求/{name}").as_str())).then_some("会被当成需求的设计，但没有同名的需求"),
+        "docs/bug" => (name.strip_prefix('B').and_then(number).is_some() && !text.lines().any(|l| l.starts_with("用例："))).then_some("会被当成 bug 记录，但没有“用例：”一行"),
+        "docs/用例" => {
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            let broken = lines.iter().enumerate().any(|(i, l)| l.starts_with("## C-") && !lines.get(i + 1).is_some_and(|next| next.starts_with("类型")));
+            broken.then_some("会被当成用例，但标题下面没有“类型：”一行")
+        }
+        _ => None,
     }
 }
 

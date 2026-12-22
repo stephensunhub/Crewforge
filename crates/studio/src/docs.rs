@@ -58,6 +58,9 @@ const GROUPS: &[(&str, &str)] = &[
 ];
 
 fn group_of(path: &str) -> (usize, &'static str) {
+    // 老项目本来就有的设计文档（不带编号）不是某个需求的设计
+    let ordinary = path.strip_prefix("docs/设计/").is_some_and(|name| !name.starts_with(|c: char| c.is_ascii_digit()));
+    let path = if ordinary { "docs/" } else { path };
     let found = GROUPS.iter().position(|(prefix, _)| path.starts_with(prefix)).unwrap_or(GROUPS.len() - 1);
     (found, GROUPS[found].1)
 }

@@ -134,14 +134,44 @@ async fn branches_crewforge_would_take_over_are_refused() {
     assert_eq!(f.look(&dir).await.kind, Kind::Importable, "只是名字相近的不拦");
 }
 
+/// 老项目本来就有这些目录：不带编号的是普通文档，不拦；带编号的会和 Crewforge 自己的混在一起，格式不对才拦。
 #[tokio::test]
-async fn documents_in_fixed_folders_must_follow_the_format() {
+async fn only_numbered_documents_can_clash_with_crewforge() {
     let f = Fixture::new();
-    let dir = f.plain(&[("docs/需求/001-退款.md", "# 退款\n\n状态：草稿\n"), ("docs/用例/退款.md", "# 退款\n\n## C-退款-001 可退\n")]);
-    assert_eq!(f.look(&dir).await.kind, Kind::Importable);
-    commit(&dir, &[("docs/需求/登录.md", "随便写的\n"), ("docs/bug/闪退.md", "随便写的\n")]);
-    f.blocked(&dir, "docs/需求/登录.md").await;
-    f.blocked(&dir, "docs/bug/闪退.md").await;
+    let dir = f.plain(&[
+        ("docs/需求/001-退款.md", "# 退款\n\n状态：草稿\n"),
+        ("docs/设计/001-退款.md", "# 设计\n"),
+        ("docs/用例/退款.md", "# 退款\n\n## C-退款-001 可退\n类型：单元　验证：自动\n"),
+        ("docs/设计/架构总览.md", "原来的设计\n"),
+        ("docs/设计/README.md", "目录\n"),
+        ("docs/设计/2025/002-旧.md", "子目录里的不会被读\n"),
+        ("docs/需求/登录.md", "随便写的\n"),
+        ("docs/bug/闪退.md", "随便写的\n"),
+        ("docs/用例/说明.md", "随便写的\n"),
+    ]);
+    let found = f.look(&dir).await;
+    assert_eq!(found.kind, Kind::Importable, "{found:?}");
+
+    commit(&dir, &[("docs/需求/002-登录.md", "别的格式\n"), ("docs/设计/003-缓存.md", "x\n"), ("docs/任务/004-旧.md", "x\n"), ("docs/bug/B001-闪退.md", "x\n"), ("docs/用例/登录.md", "## C-登录-001 能登录\n正文\n")]);
+    for (file, why) in [
+        ("docs/需求/002-登录.md", "状态："),
+        ("docs/设计/003-缓存.md", "没有同名的需求"),
+        ("docs/任务/004-旧.md", "没有同编号的需求"),
+        ("docs/bug/B001-闪退.md", "用例："),
+        ("docs/用例/登录.md", "类型："),
+    ] {
+        f.blocked(&dir, file).await;
+        f.blocked(&dir, why).await;
+    }
+    assert!(!f.look(&dir).await.problems.join("").contains("架构总览"));
+}
+
+/// 拿真实的仓库预检，只看不写：CREWFORGE_TRY_REPO=/路径 cargo test -p crewforge-studio --test import real_repository -- --ignored --nocapture
+#[tokio::test]
+#[ignore = "要用 CREWFORGE_TRY_REPO 指定仓库"]
+async fn real_repository_preflight() {
+    let f = Fixture::new();
+    println!("{:#?}", f.look(Path::new(&std::env::var("CREWFORGE_TRY_REPO").unwrap())).await);
 }
 
 /// 文件齐全但没有 Crewforge 的提交：分支是用户自己的，不能当成 Crewforge 项目登记。

@@ -67,6 +67,16 @@ class SpecChecksTest(unittest.TestCase):
         self.write("docs/新.md", "[乙](没有.md)\n")
         self.links_fail_with("docs/新.md:1")
 
+    def test_unnumbered_documents_in_spec_folders_are_ordinary(self):
+        self.write("docs/设计/架构总览.md", "老项目原来的设计\n")
+        self.write("docs/设计/README.md", "目录\n")
+        self.write("docs/bug/排查经验.md", "老项目原来的笔记\n")
+        result = self.run_script("check_links.py")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # 链接照样查
+        self.write("docs/设计/架构总览.md", "[没有](没有.md)\n")
+        self.links_fail_with("docs/设计/架构总览.md:1")
+
     def test_baseline_does_not_cover_other_problems(self):
         self.write("docs/任务/001-退款.md", "- [ ] 退款申请（C-退款-999）\n")
         self.assertEqual(self.run_script("check_links.py", "--write-baseline").returncode, 0)

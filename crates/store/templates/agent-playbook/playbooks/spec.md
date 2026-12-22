@@ -135,7 +135,7 @@ python3 agent-playbook/scripts/check_links.py
 python3 agent-playbook/scripts/check_unit_gate.py
 ```
 
-- `check_links.py`：用例编号重复或缺类型行、引用了不存在的用例、bug 没写用例、任务没有同编号需求、设计文件没有同名需求、相对链接失效、两张地图和总体设计缺固定结构（只查表头和小节是否存在、表里有没有内容，不查内容对不对）。
+- `check_links.py`：用例编号重复或缺类型行、引用了不存在的用例、bug 没写用例、任务没有同编号需求、设计文件没有同名需求（设计和 bug 只查带编号的文件，其他当普通文档）、相对链接失效、两张地图和总体设计缺固定结构（只查表头和小节是否存在、表里有没有内容，不查内容对不对）。
 - 对齐检查**放在合并前**，不放提交 hook（原因见 `playbooks/alignment.md`“设计先行”）。
 - 端到端并入集成：`e2e` 门禁和 `scripts/e2e` 指集成测试。
 - 高风险路径登记在 `quality-gates.json` 的 `protected`。**默认是空的，不登记就没有按路径的提醒**；接入时就要问清并登记。

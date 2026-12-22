@@ -7,13 +7,14 @@
 失败：
   - 用例编号重复定义，或标题下一行不是“类型：集成|单元　验证：自动|人工”
   - 需求、任务、bug、业务地图、技术地图、技术设计里引用了不存在的用例编号
-  - bug 文件头没有写“用例：”
+  - docs/bug/ 里带编号的 bug（B001-名称.md）文件头没有写“用例：”
   - 任务文件没有同编号的需求文件
   - Markdown 里的相对链接指向不存在的文件
   - 业务地图缺“## 功能”一节，或技术地图缺“模块 | 负责 | 不负责 | 允许依赖”表（有这两个文件且有内容时）
-  - docs/设计/ 里的设计文件没有同名的需求文件（一个需求一份设计）
+  - docs/设计/ 里带编号的设计（001-名称.md）没有同名的需求文件（一个需求一份设计）
   - 总体设计（docs/技术设计/总体设计.md，有这个文件且有内容时）缺小节，或技术栈、总体架构里没有固定表头的表、表是空的，
     或技术栈表里没有“集成测试”一行（写明像用户一样操作真实产品的方式）
+docs/设计/、docs/bug/、docs/任务/ 里不带编号的是普通文档（老项目可能本来就有这些目录），只查链接和用例引用。
 代码块和行内代码里的内容不检查。退出码：0 通过；1 有问题；2 用法或配置错误。
 基线：links-baseline.json，按“文件 → 链接目标”记个数，不记行号。只收失效链接，其他问题（格式、编号、对应关系）不能放行。
 """
@@ -162,12 +163,12 @@ def main():
                 for case in CASE_ID.findall(line):
                     if case not in defined:
                         errors.append(f"{path}:{number} 引用的用例不存在：{case}")
-        if path.startswith("docs/bug/") and not has_case:
+        if re.match(r"docs/bug/B\d+-", path) and not has_case:
             errors.append(f"{path} 没有写它对应的用例（文件头的“用例：C-功能-001”）")
         task = re.match(r"docs/任务/(\d+)-", path)
         if task and task.group(1) not in requirements:
             errors.append(f"{path} 没有编号 {task.group(1)} 的需求文件")
-        if path.startswith("docs/设计/") and not os.path.isfile("docs/需求/" + path[len("docs/设计/"):]):
+        if re.match(r"docs/设计/\d+-", path) and not os.path.isfile("docs/需求/" + path[len("docs/设计/"):]):
             errors.append(f"{path} 没有同名的需求文件（一个需求一份设计，和需求同名）")
 
     for path, pattern, wanted in MAPS:
