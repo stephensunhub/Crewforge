@@ -5,7 +5,7 @@ import { Field, Modal, StateIcon } from "../common";
 import { api } from "./api";
 import type { Company, Project } from "./types";
 
-export function CompanyManager({ companies, projects, current, currentProject, onSwitch, onOpenProject, onNewProject, onStandards, onChanged, onClose }: {
+export function CompanyManager({ companies, projects, current, currentProject, onSwitch, onOpenProject, onNewProject, onExisting, onStandards, onChanged, onClose }: {
   companies: Company[];
   projects: Project[];
   /** 当前公司 */
@@ -16,6 +16,8 @@ export function CompanyManager({ companies, projects, current, currentProject, o
   onOpenProject: (companyId: string, projectId: string) => void;
   /** 新建项目要选文件夹，用原来的表单 */
   onNewProject: (company: Company) => void;
+  /** 选一个已有的目录登记进来 */
+  onExisting: (company: Company) => void;
   onStandards: (company: Company) => void;
   /** 资料改了，重新读一遍 */
   onChanged: () => Promise<void> | void;
@@ -56,6 +58,7 @@ export function CompanyManager({ companies, projects, current, currentProject, o
               <div className="manager-section">
                 <b>项目（{own.length}）</b>
                 <button className="link" onClick={() => onNewProject(company)} title="新项目：选文件夹，建一个新仓库"><StateIcon name="plus" /> 新项目</button>
+                <button className="link" onClick={() => onExisting(company)} title="已有项目：选已经在磁盘上的仓库，先检查能不能用"><StateIcon name="folder" /> 已有项目</button>
               </div>
               {own.length === 0 && <div className="hint">这家公司还没有项目。</div>}
               {own.map((p) => (

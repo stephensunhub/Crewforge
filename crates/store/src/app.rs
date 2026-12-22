@@ -204,6 +204,34 @@ impl AppData {
         Ok(project)
     }
 
+    /// 登记一个已经在磁盘上的 Crewforge 项目，不写它的仓库。能不能登记由调用方先核对。
+    /// `id`：以前移除过的项目沿用原来的编号，留空则分配新的。`root`：最早一次提交，记进事件，以后认得出是不是同一个仓库。
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_project(&mut self, id: Option<String>, company_id: &str, name: &str, description: &str, scope: &str, path: &Path, root: &str) -> Result<Project> {
+        let name = name.trim();
+        if name.is_empty() || name.contains('\n') {
+            bail!("项目名称不能为空，也不能换行");
+        }
+        self.company(company_id)?;
+        let id = id.unwrap_or_else(new_id);
+        let mut all = self.load::<Projects>("projects.toml")?;
+        if all.project.iter().any(|p| p.path == path || p.id == id) {
+            bail!("这个项目已经登记过：{}", path.display());
+        }
+        let project = Project {
+            id,
+            company_id: company_id.into(),
+            name: name.into(),
+            description: description.trim().into(),
+            scope: scope.trim().into(),
+            path: path.into(),
+        };
+        all.project.push(project.clone());
+        self.save("projects.toml", &all)?;
+        self.append_event("project_reconnected", Some(&project.id), serde_json::json!({ "path": project.path, "root": root }))?;
+        Ok(project)
+    }
+
     /// 改项目的基础资料：名称、简介、边界、所属公司。只改 Crewforge 的数据，不动项目仓库（项目里的文档由角色维护）。
     pub fn update_project(&mut self, id: &str, name: &str, description: &str, scope: &str, company_id: &str) -> Result<Project> {
         let name = name.trim();
@@ -230,7 +258,7 @@ impl AppData {
         let project = all.project.iter().find(|p| p.id == id).cloned().with_context(|| format!("项目不存在：{id}"))?;
         all.project.retain(|p| p.id != id);
         self.save("projects.toml", &all)?;
-        self.append_event("project_deleted", Some(id), serde_json::json!({ "name": project.name, "path": project.path }))?;
+        self.append_event("project_deleted", Some(id), serde_json::json!({ "name": project.name, "path": project.path, "description": project.description, "scope": project.scope }))?;
         Ok(project)
     }
 

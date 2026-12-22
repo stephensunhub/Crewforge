@@ -84,6 +84,8 @@ pub fn run() {
             studio::studio_standards,
             studio::studio_set_standards,
             studio::studio_create_project,
+            studio::studio_preflight_project,
+            studio::studio_reconnect_project,
             studio::studio_requirements,
             studio::studio_requirement,
             studio::studio_create_requirement,

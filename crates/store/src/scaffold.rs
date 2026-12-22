@@ -1,5 +1,5 @@
 //! 新项目的目录模板：入口文件、agent-playbook 副本、检查脚本，然后 `git init` 并提交。
-//! 只处理新项目；目录非空时拒绝（接管已有项目是另一套流程）。
+//! 只处理新项目；目录非空时拒绝（已有的目录走 studio 的 `import.rs`）。
 
 use crate::files;
 use anyhow::{Context, Result, bail};

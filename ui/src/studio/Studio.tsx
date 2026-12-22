@@ -17,6 +17,7 @@ import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { TidyPage } from "./Tidy";
 import { CompanyManager } from "./Companies";
+import { ExistingProject } from "./Existing";
 import { FlowGuide } from "./Flow";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
 import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
@@ -146,6 +147,7 @@ export default function Studio() {
   /** 按“项目/需求或对话”存正在生成的文字 */
   const [lives, setLives] = useState<Record<string, Live>>({});
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [existing, setExisting] = useState<Company | null>(null);
   const [error, setError] = useState("");
   const [page, setPage] = useState<Page>("");
   const [inbox, setInbox] = useState(false);
@@ -723,10 +725,12 @@ export default function Studio() {
           onSwitch={(id) => openCompany(id)}
           onOpenProject={(cid, pid) => { setCompanyMenu(false); setCompanyId(cid); remember("studio.company", cid); openProject(pid); }}
           onNewProject={(c) => { setCompanyMenu(false); setDialog({ kind: "project", company: c }); }}
+          onExisting={(c) => { setCompanyMenu(false); setExisting(c); }}
           onStandards={(c) => { setCompanyMenu(false); setDialog({ kind: "standards", company: c }); }}
           onChanged={reload}
           onClose={() => setCompanyMenu(false)} />
       )}
+      {existing && <ExistingProject company={existing} onClose={() => setExisting(null)} onProject={(id) => { setExisting(null); setCompanyId(existing.id); remember("studio.company", existing.id); openProject(id); }} />}
       {dialog && (
         <Dialogs
           key={`${dialog.kind}/${dialog.company.id}`}
@@ -855,7 +859,7 @@ function Dialogs({ dialog, onClose, onProject, onDone }: {
               <button type="button" className="btn" onClick={async () => { const dir = await open({ directory: true }); if (typeof dir === "string") setParent(dir); }} title="选择" aria-label="选择"><StateIcon name="folder" /></button>
             </div>
           </Field>
-          <Field label="项目文件夹名" hint="新建一个空文件夹；已有代码的项目暂时不支持导入。"><input value={folder} onChange={(e) => setFolder(e.target.value)} /></Field>
+          <Field label="项目文件夹名" hint="新建一个空文件夹；已经有仓库的，在“公司和项目”里点“已有项目”。"><input value={folder} onChange={(e) => setFolder(e.target.value)} /></Field>
         </>}
         {error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
         <div className="form-btns">

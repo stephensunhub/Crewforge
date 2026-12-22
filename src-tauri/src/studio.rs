@@ -12,7 +12,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::{ARCH, REVIEW};
-use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, sessions, standards, tidy, transcript, upgrade, vibe};
+use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, sessions, standards, tidy, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -424,6 +424,18 @@ pub async fn studio_set_standards(company_id: String, content: String) -> Result
 #[tauri::command]
 pub async fn studio_create_project(company_id: String, name: String, description: String, scope: Option<String>, path: String) -> Result<Project> {
     data()?.create_project_with_scope(&company_id, &name, &description, scope.as_deref().unwrap_or(""), &PathBuf::from(path)).map_err(text)
+}
+
+/// 看一个已有的目录能不能进 Crewforge（只看不写）。
+#[tauri::command]
+pub async fn studio_preflight_project(path: String) -> Result<import::Preflight> {
+    import::preflight(&data()?, &PathBuf::from(path)).await.map_err(text)
+}
+
+/// 把已经是 Crewforge 项目的目录登记回来，不写它的仓库。
+#[tauri::command]
+pub async fn studio_reconnect_project(company_id: String, name: String, description: String, scope: String, path: String) -> Result<Project> {
+    import::reconnect(&mut data()?, &company_id, &name, &description, &scope, &PathBuf::from(path)).await.map_err(text)
 }
 
 /// 改公司的名称和简介（Crewforge 的基础资料）。

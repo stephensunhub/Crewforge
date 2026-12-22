@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView } from "./types";
+import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -9,6 +9,10 @@ export const api = {
   setStandards: (companyId: string, content: string) => invoke<void>("studio_set_standards", { companyId, content }),
   createProject: (companyId: string, name: string, description: string, scope: string, path: string) =>
     invoke<Project>("studio_create_project", { companyId, name, description, scope, path }),
+  /** 已有的目录：先预检（只看不写），已经是 Crewforge 项目的直接登记 */
+  preflightProject: (path: string) => invoke<Preflight>("studio_preflight_project", { path }),
+  reconnectProject: (companyId: string, name: string, description: string, scope: string, path: string) =>
+    invoke<Project>("studio_reconnect_project", { companyId, name, description, scope, path }),
   /** 公司和项目的基础资料（存在 Crewforge 里，不动项目仓库） */
   updateCompany: (id: string, name: string, description: string) => invoke<Company>("studio_update_company", { id, name, description }),
   deleteCompany: (id: string) => invoke<void>("studio_delete_company", { id }),
