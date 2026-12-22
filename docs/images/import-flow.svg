@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 930 400" width="930" height="400" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<rect width="930" height="400" fill="#ffffff"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker></defs>
+<rect x="18" y="60" width="150" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="93" y="86" text-anchor="middle" font-size="15" fill="#222">1 预检</text>
+<text x="93" y="106" text-anchor="middle" font-size="12" fill="#555">不写任何文件</text>
+<rect x="204" y="60" width="150" height="60" rx="8" fill="#e4f4e8" stroke="#2f7d46" stroke-width="1.5"/>
+<text x="279" y="86" text-anchor="middle" font-size="15" fill="#222">2 只读调查</text>
+<text x="279" y="106" text-anchor="middle" font-size="12" fill="#555">代码、文档、配置</text>
+<rect x="390" y="60" width="150" height="60" rx="8" fill="#fdf0dc" stroke="#b5722a" stroke-width="1.5"/>
+<text x="465" y="86" text-anchor="middle" font-size="15" fill="#222">3 确认结论</text>
+<text x="465" y="106" text-anchor="middle" font-size="12" fill="#555">含要运行的命令</text>
+<rect x="576" y="60" width="150" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="651" y="86" text-anchor="middle" font-size="15" fill="#222">4 跑基线</text>
+<text x="651" y="106" text-anchor="middle" font-size="12" fill="#555">记下本来就失败的</text>
+<rect x="762" y="60" width="150" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="837" y="86" text-anchor="middle" font-size="15" fill="#222">直接登记</text>
+<text x="837" y="106" text-anchor="middle" font-size="12" fill="#555">不用导入</text>
+<rect x="18" y="210" width="150" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="93" y="236" text-anchor="middle" font-size="15" fill="#222">5 放框架文件</text>
+<text x="93" y="256" text-anchor="middle" font-size="12" fill="#555">不覆盖已有的</text>
+<rect x="204" y="210" width="150" height="60" rx="8" fill="#e4f4e8" stroke="#2f7d46" stroke-width="1.5"/>
+<text x="279" y="236" text-anchor="middle" font-size="15" fill="#222">6 起草文档</text>
+<text x="279" y="256" text-anchor="middle" font-size="12" fill="#555">范围、设计、地图</text>
+<rect x="390" y="210" width="150" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="465" y="236" text-anchor="middle" font-size="15" fill="#222">7 检查</text>
+<text x="465" y="256" text-anchor="middle" font-size="12" fill="#555">格式、覆盖、重跑基线</text>
+<rect x="576" y="210" width="150" height="60" rx="8" fill="#fdf0dc" stroke="#b5722a" stroke-width="1.5"/>
+<text x="651" y="236" text-anchor="middle" font-size="15" fill="#222">8 看差异</text>
+<text x="651" y="256" text-anchor="middle" font-size="12" fill="#555">同意才合并</text>
+<rect x="762" y="210" width="150" height="60" rx="8" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="837" y="236" text-anchor="middle" font-size="15" fill="#222">9 合并</text>
+<text x="837" y="256" text-anchor="middle" font-size="12" fill="#555">变为普通项目</text>
+<path d="M168,90 L202,90" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M354,90 L388,90" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M540,90 L574,90" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M168,240 L202,240" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M354,240 L388,240" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M540,240 L574,240" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M726,240 L760,240" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M651,120 L651,165 L93,165 L93,208" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)"/>
+<path d="M93,60 L93,32 L837,32 L837,58" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="465" y="24" text-anchor="middle" font-size="12" fill="#555">已经是 Crewforge 项目</text>
+<path d="M465,270 L465,296 L299,296 L299,272" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="382" y="313" text-anchor="middle" font-size="12" fill="#555">没通过</text>
+<path d="M651,270 L651,330 L259,330 L259,272" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#a)" stroke-dasharray="5 4"/>
+<text x="455" y="347" text-anchor="middle" font-size="12" fill="#555">你有意见</text>
+<rect x="270" y="368" width="18" height="14" rx="3" fill="#e8eefc" stroke="#3b5bb5" stroke-width="1.5"/>
+<text x="296" y="380" font-size="12" fill="#555">系统</text>
+<rect x="400" y="368" width="18" height="14" rx="3" fill="#e4f4e8" stroke="#2f7d46" stroke-width="1.5"/>
+<text x="426" y="380" font-size="12" fill="#555">架构师</text>
+<rect x="545" y="368" width="18" height="14" rx="3" fill="#fdf0dc" stroke="#b5722a" stroke-width="1.5"/>
+<text x="571" y="380" font-size="12" fill="#555">你</text>
+</svg>
