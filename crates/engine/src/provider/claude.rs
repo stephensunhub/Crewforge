@@ -43,11 +43,13 @@ pub struct ClaudeSpec {
     /// 打开 Claude in Chrome（`--chrome`）：用用户开着的 Chrome 和它的插件操作浏览器，在自己的标签页里干活、不抢焦点。
     /// 集成测试用（docs/决策记录/集成测试用Chrome插件操作浏览器.md）；带 `--strict-mcp-config` 时照样可用
     pub chrome: bool,
+    /// 续接的会话之前已经记过的累计费用和按模型用量
+    pub counted: SessionTotal,
 }
 
 impl ClaudeSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into(), chrome: false }
+        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into(), chrome: false, counted: SessionTotal::default() }
     }
 
     pub fn args(&self) -> Vec<String> {
@@ -167,6 +169,8 @@ pub struct TurnResult {
     pub cache_creation_tokens: Option<u64>,
     /// 按模型拆分的用量（CLI 的 modelUsage）；没有则为空
     pub models: Vec<ModelUse>,
+    /// 会话到目前为止的累计值（只有 Claude 给），下次续接时要减掉它
+    pub session_total: Option<SessionTotal>,
     /// 首个内容帧的耗时（毫秒）
     pub ttft_ms: Option<u64>,
     /// 执行引擎（claude / copilot / codex / antigravity）、实际使用的模型；Copilot 按“高级请求”和 AIU 计量，没有 token 与美元费用
@@ -177,6 +181,16 @@ pub struct TurnResult {
 }
 
 impl TurnResult {
+    /// CLI 给的费用和按模型用量是会话累计值，减去之前记过的，只留本次的。
+    fn keep_this_turn(&mut self, counted: &SessionTotal) {
+        if let Some(total) = &self.session_total {
+            let own = [self.input_tokens, self.output_tokens, self.cache_read_tokens, self.cache_creation_tokens].map(|n| n.unwrap_or(0));
+            let turn = total.since(counted, own);
+            self.cost_usd = Some(turn.cost_usd);
+            self.models = turn.models;
+        }
+    }
+
     /// 出错时给人看的原因：登录失效直接说怎么办；其余用 CLI 给的结果文字（第一行），没有文字才用 subtype。
     /// CLI 登录失效时 subtype 仍是 success，只看 subtype 会显示成“以错误结束（success）”。
     pub fn error_reason(&self) -> String {
@@ -220,6 +234,60 @@ pub struct ModelUse {
     pub cost_usd: Option<f64>,
 }
 
+impl ModelUse {
+    fn tokens(&self) -> [u64; 4] {
+        [self.input, self.output, self.cache_read, self.cache_creation]
+    }
+}
+
+/// 一个会话到某次执行为止的累计费用和按模型用量。
+/// Claude CLI 的 `total_cost_usd` 和 `modelUsage` 续接时接着上次累加，`usage` 则只是本次的。
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct SessionTotal {
+    pub cost_usd: f64,
+    pub models: Vec<ModelUse>,
+}
+
+impl SessionTotal {
+    /// 什么都没报（如登录失效）：不能当作会话累计值归零。
+    pub fn is_empty(&self) -> bool {
+        self.cost_usd == 0.0 && self.models.is_empty()
+    }
+
+    /// 比 `before` 多出来的部分。`own` 是 CLI 单独报的本次 token（输入、输出、缓存读、缓存写）。
+    /// 累计值变小，或多出来的还不够本次自己用的，说明 CLI 从零重新累计了，全部算本次的。
+    pub fn since(&self, before: &SessionTotal, own: [u64; 4]) -> SessionTotal {
+        self.minus(before, own).unwrap_or_else(|| self.clone())
+    }
+
+    fn minus(&self, before: &SessionTotal, own: [u64; 4]) -> Option<SessionTotal> {
+        // 留一点浮点误差
+        if self.cost_usd < before.cost_usd - 1e-9 || before.models.iter().any(|b| !self.models.iter().any(|m| m.model == b.model)) {
+            return None;
+        }
+        let mut sum = [0u64; 4];
+        let mut models = Vec::new();
+        for now in &self.models {
+            let old = before.models.iter().find(|b| b.model == now.model).cloned().unwrap_or_default();
+            let mut more = [0u64; 4];
+            for (i, (n, o)) in now.tokens().into_iter().zip(old.tokens()).enumerate() {
+                more[i] = n.checked_sub(o)?;
+                sum[i] += more[i];
+            }
+            // 这次没用到的模型不列
+            if more != [0; 4] {
+                let [input, output, cache_read, cache_creation] = more;
+                let cost_usd = now.cost_usd.map(|c| (c - old.cost_usd.unwrap_or(0.0)).max(0.0));
+                models.push(ModelUse { model: now.model.clone(), input, output, cache_read, cache_creation, cost_usd });
+            }
+        }
+        if !self.models.is_empty() && sum.iter().zip(own).any(|(s, o)| *s < o) {
+            return None;
+        }
+        Some(SessionTotal { cost_usd: (self.cost_usd - before.cost_usd).max(0.0), models })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
     Init { session_id: String },
@@ -246,6 +314,7 @@ pub enum AgentEvent {
 }
 
 /// 解析 CLI 输出的一行。无法识别的消息返回空，保证对协议新增字段向前兼容。
+/// 解析一行输出。结果里的费用和按模型用量还是会话累计值，由 `ClaudeProcess` 换成本次的。
 pub fn parse_line(line: &str) -> Vec<AgentEvent> {
     let Ok(v) = serde_json::from_str::<Value>(line) else { return vec![] };
     match v["type"].as_str() {
@@ -326,6 +395,16 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
         }
         Some("result") => {
             let u = &v["usage"];
+            let models: Vec<ModelUse> = v["modelUsage"].as_object().map(|m| {
+                m.iter().map(|(name, x)| ModelUse {
+                    model: name.clone(),
+                    input: x["inputTokens"].as_u64().unwrap_or(0),
+                    output: x["outputTokens"].as_u64().unwrap_or(0),
+                    cache_read: x["cacheReadInputTokens"].as_u64().unwrap_or(0),
+                    cache_creation: x["cacheCreationInputTokens"].as_u64().unwrap_or(0),
+                    cost_usd: x["costUSD"].as_f64(),
+                }).collect()
+            }).unwrap_or_default();
             vec![AgentEvent::Result(TurnResult {
                 is_error: v["is_error"].as_bool().unwrap_or(false),
                 subtype: v["subtype"].as_str().unwrap_or_default().into(),
@@ -335,16 +414,8 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                 output_tokens: u["output_tokens"].as_u64(),
                 cache_read_tokens: u["cache_read_input_tokens"].as_u64(),
                 cache_creation_tokens: u["cache_creation_input_tokens"].as_u64(),
-                models: v["modelUsage"].as_object().map(|m| {
-                    m.iter().map(|(name, x)| ModelUse {
-                        model: name.clone(),
-                        input: x["inputTokens"].as_u64().unwrap_or(0),
-                        output: x["outputTokens"].as_u64().unwrap_or(0),
-                        cache_read: x["cacheReadInputTokens"].as_u64().unwrap_or(0),
-                        cache_creation: x["cacheCreationInputTokens"].as_u64().unwrap_or(0),
-                        cost_usd: x["costUSD"].as_f64(),
-                    }).collect()
-                }).unwrap_or_default(),
+                session_total: v["total_cost_usd"].as_f64().map(|cost_usd| SessionTotal { cost_usd, models: models.clone() }),
+                models,
                 ttft_ms: v["ttft_ms"].as_u64(),
                 provider: Some("claude".into()),
                 ..Default::default()
@@ -362,6 +433,7 @@ pub struct ClaudeProcess {
     stdout: BufReader<ChildStdout>,
     pending: VecDeque<AgentEvent>,
     stderr: super::StderrTail,
+    counted: SessionTotal,
 }
 
 impl ClaudeProcess {
@@ -383,7 +455,7 @@ impl ClaudeProcess {
         let stderr = super::StderrTail::collect(child.stderr.take().context("无法获取 stderr")?);
 
         let registered = child.id().and_then(crate::proc_registry::register);
-        let mut p = Self { child, _registered: registered, stdin: Some(stdin), stdout, pending: VecDeque::new(), stderr };
+        let mut p = Self { child, _registered: registered, stdin: Some(stdin), stdout, pending: VecDeque::new(), stderr, counted: spec.counted.clone() };
         p.write_json(&json!({"type": "user", "message": {"role": "user", "content": prompt}}))
             .await?;
         Ok(p)
@@ -406,7 +478,13 @@ impl ClaudeProcess {
             if self.stdout.read_line(&mut line).await? == 0 {
                 return Ok(None);
             }
-            self.pending.extend(parse_line(line.trim()));
+            let mut events = parse_line(line.trim());
+            for event in &mut events {
+                if let AgentEvent::Result(result) = event {
+                    result.keep_this_turn(&self.counted);
+                }
+            }
+            self.pending.extend(events);
         }
     }
 
@@ -453,6 +531,37 @@ pub async fn detect(program: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn total(cost_usd: f64, models: &[(&str, [u64; 4], f64)]) -> SessionTotal {
+        let models = models
+            .iter()
+            .map(|(model, [input, output, cache_read, cache_creation], cost)| ModelUse {
+                model: model.to_string(), input: *input, output: *output, cache_read: *cache_read, cache_creation: *cache_creation, cost_usd: Some(*cost),
+            })
+            .collect();
+        SessionTotal { cost_usd, models }
+    }
+
+    #[test]
+    fn a_resumed_session_counts_only_what_this_turn_added() {
+        let before = total(1.25, &[("haiku", [100, 5, 0, 0], 0.25), ("sonnet", [10, 20, 300, 40], 1.0)]);
+        let now = total(1.75, &[("haiku", [100, 5, 0, 0], 0.25), ("sonnet", [12, 27, 400, 45], 1.5)]);
+        assert_eq!(now.since(&before, [2, 7, 100, 5]), total(0.5, &[("sonnet", [2, 7, 100, 5], 0.5)]), "这次没用到的模型不列");
+        assert_eq!(now.since(&SessionTotal::default(), [12, 27, 400, 45]), now, "新会话全是本次的");
+        assert_eq!(before.since(&before, [0; 4]), total(0.0, &[]), "什么都没花");
+    }
+
+    #[test]
+    fn a_restarted_total_counts_in_full() {
+        let before = total(1.0, &[("sonnet", [10, 20, 300, 40], 1.0)]);
+        let smaller = total(0.2, &[("sonnet", [2, 7, 100, 5], 0.2)]);
+        assert_eq!(smaller.since(&before, [2, 7, 100, 5]), smaller);
+        // 从零重新累计，但这次花得比之前累计的还多：差值不够本次自己用的
+        let bigger = total(1.5, &[("sonnet", [15, 30, 400, 60], 1.5)]);
+        assert_eq!(bigger.since(&before, [15, 30, 400, 60]), bigger);
+        let other_model = total(1.5, &[("opus", [15, 30, 400, 60], 1.5)]);
+        assert_eq!(other_model.since(&before, [15, 30, 400, 60]), other_model);
+    }
 
     #[test]
     fn model_is_passed_only_when_set() {

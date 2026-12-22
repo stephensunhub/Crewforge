@@ -76,6 +76,19 @@ async fn lists_every_session_with_its_requirement_and_puts_active_ones_first() {
     assert!(!running.iter().find(|s| s.id == "s-chat").unwrap().active, "对话没在跑");
 }
 
+/// 旧记录里续接的费用是会话累计值，会话页按每轮自己的显示和合计。
+#[tokio::test]
+async fn resumed_runs_show_their_own_cost() {
+    let (_tmp, mut app, project) = project();
+    for cost in [0.5, 0.75] {
+        event(&mut app, &project, "run_started", "s", "architect", "001", json!({}));
+        event(&mut app, &project, "run_finished", "s", "architect", "001", json!({"cost_usd": cost, "is_error": false}));
+    }
+    let session = &sessions::list(&app, &project, &[]).unwrap()[0];
+    assert_eq!(session.runs.iter().map(|r| r.cost_usd).collect::<Vec<_>>(), [0.5, 0.25]);
+    assert_eq!(session.cost_usd, 0.75);
+}
+
 #[tokio::test]
 async fn a_project_without_sessions_has_an_empty_list() {
     let (_tmp, app, project) = project();

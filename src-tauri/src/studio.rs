@@ -12,7 +12,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::{ARCH, IMPORT, IMPORTING, REVIEW};
-use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, sessions, standards, tidy, transcript, upgrade, vibe};
+use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, sessions, spent, standards, tidy, transcript, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -480,7 +480,7 @@ pub struct ImportDetail {
 pub async fn studio_import(studio: State<'_, Studio>, project_id: String) -> Result<ImportDetail> {
     let app = data()?;
     let view = import::view(&app, &any_project(&app, &project_id)?).await.map_err(text)?;
-    let entries = transcript::read(app.root(), &project_id, IMPORT, 400).map_err(text)?;
+    let entries = spent::transcript(&app, &project_id, IMPORT, 400).map_err(text)?;
     let running = studio.0.lock().unwrap().running.contains(&(project_id, IMPORT.to_string()));
     Ok(ImportDetail { view, running, entries })
 }
@@ -1387,7 +1387,7 @@ pub async fn studio_transcript(project_id: String, thread: String) -> Result<Vec
     if !valid {
         return Err(format!("编号不对：{thread}"));
     }
-    transcript::read(app.root(), &project(&app, &project_id)?.id, &thread, 400).map_err(text)
+    spent::transcript(&app, &project(&app, &project_id)?.id, &thread, 400).map_err(text)
 }
 
 #[tauri::command]

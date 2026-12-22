@@ -72,7 +72,9 @@ pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<
     let summaries: HashMap<String, flow::Summary> = flow::list(app.root(), project)?.into_iter().map(|s| (s.id.clone(), s)).collect();
     let mut by_id: HashMap<String, Session> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
-    for e in app.events()?.events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())) {
+    let mut events = app.events()?.events;
+    crate::spent::per_run(&mut events);
+    for e in events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())) {
         if !matches!(e.kind.as_str(), "session_ready" | "run_started" | "run_finished" | "run_failed") {
             continue;
         }

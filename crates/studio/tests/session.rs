@@ -297,3 +297,47 @@ async fn codex_sessions_resume_with_its_own_id_and_count_only_new_usage() {
     let recorded: Vec<u64> = f.app.events().unwrap().events.iter().filter(|e| e.kind == "run_finished").filter_map(|e| e.data["output_tokens"].as_u64()).collect();
     assert_eq!(recorded, [7, 7, 7]);
 }
+
+/// Claude 续接时 CLI 报的费用和按模型用量是会话累计值：只记本次的，旧记录（没有累计值字段）也接得上。
+#[tokio::test]
+async fn claude_cost_is_recorded_per_run_when_a_session_is_resumed() {
+    let mut f = fixture();
+    let deny = Deny::default();
+    // 累计：每跑一次多 0.5 美元、7 个输出 token
+    let d = f.tmp.path().display().to_string();
+    let script = format!(
+        "#!/bin/sh\nread -r line\necho x >> '{d}/turns'\nn=$(($(wc -l < '{d}/turns')))\n\
+         echo '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\n\
+         cost=$((n/2)).$((n%2*5))\n\
+         echo \"{{\\\"type\\\":\\\"result\\\",\\\"subtype\\\":\\\"success\\\",\\\"is_error\\\":false,\\\"result\\\":\\\"完成\\\",\\\"total_cost_usd\\\":$cost,\\\"usage\\\":{{\\\"output_tokens\\\":7}},\\\"modelUsage\\\":{{\\\"sonnet\\\":{{\\\"outputTokens\\\":$((n*7)),\\\"costUSD\\\":$cost}}}}}}\"\n"
+    );
+    let path = f.tmp.path().join("fake");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), path.display())).collect();
+    std::fs::write(f.app.root().join("roles.toml"), toml).unwrap();
+
+    f.run("001", Role::Architect, "一", &deny).await.unwrap();
+    // 把第一条改成旧版写的样子
+    let events = f.app.root().join("events.jsonl");
+    let old: String = std::fs::read_to_string(&events)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut e: serde_json::Value = serde_json::from_str(l).unwrap();
+            e["data"].as_object_mut().unwrap().remove("session_total");
+            format!("{e}\n")
+        })
+        .collect();
+    std::fs::write(&events, old).unwrap();
+
+    for instruction in ["二", "三"] {
+        let out = f.run("001", Role::Architect, instruction, &deny).await.unwrap();
+        assert!(out.resumed);
+        assert_eq!((out.result.cost_usd, out.result.models[0].output, out.result.models[0].cost_usd), (Some(0.5), 7, Some(0.5)));
+    }
+    let runs: Vec<_> = f.app.events().unwrap().events.into_iter().filter(|e| e.kind == "run_finished").map(|e| e.data).collect();
+    assert_eq!(runs.iter().map(|d| d["cost_usd"].as_f64().unwrap()).collect::<Vec<_>>(), [0.5, 0.5, 0.5]);
+    assert_eq!(runs[2]["session_total"]["cost_usd"], 1.5);
+    assert_eq!(runs[2]["session_total"]["models"][0]["output"], 21);
+}

@@ -328,6 +328,9 @@ pub fn calls_of(records: Vec<CallRec>, f: &UsageFilter, page: usize, page_size: 
 
 /// 新版流程的调用记录：来自应用数据目录的 events.jsonl。员工一栏是角色，任务一栏是需求。最新的在前。
 pub fn records_from_files(events: &[crewforge_store::app::Event], projects: &[crewforge_store::app::Project], since: Option<i64>, until: Option<i64>) -> Vec<CallRec> {
+    // 换算要看会话之前的执行，所以在按时间筛选之前做
+    let mut events = events.to_vec();
+    crate::spent::per_run(&mut events);
     let mut out: Vec<CallRec> = events
         .iter()
         .enumerate()
@@ -439,6 +442,23 @@ mod tests {
         assert!(stats("bogus").is_err());
         let haiku = calls_of(records(None, None), &UsageFilter { model: Some("haiku".into()), ..f }, 0, 50);
         assert_eq!(haiku.total, 1);
+    }
+
+    /// 旧记录里续接的费用是会话累计值；会话的第一次执行在时间范围之外时也要减掉。
+    #[test]
+    fn resumed_sessions_are_not_counted_twice() {
+        let run = |at: i64, cost: f64, output: u64, total: u64| {
+            event("run_finished", at, json!({"role": "developer", "engine": "claude", "session_id": "s", "cost_usd": cost, "output_tokens": output,
+                "models": [{"model": "sonnet", "input": 0, "output": total, "cache_read": 0, "cache_creation": 0, "cost_usd": cost}]}))
+        };
+        let events = [run(NOW - 3 * DAY, 1.0, 10, 10), run(NOW - 1000, 1.5, 5, 15)];
+        let cost = |since| {
+            let records = records_from_files(&events, &[], since, None);
+            let model = stats_of(records.clone(), &UsageFilter::default(), "model").unwrap()[0].totals.clone();
+            (records.iter().filter_map(|r| r.cost_usd).sum::<f64>(), model.cost_usd, model.output_tokens)
+        };
+        assert_eq!(cost(None), (1.5, 1.5, 15));
+        assert_eq!(cost(Some(NOW - DAY)), (0.5, 0.5, 5));
     }
 
     #[test]
