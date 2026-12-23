@@ -89,6 +89,7 @@ pub fn run() {
             studio::studio_reconnect_project,
             studio::studio_import_start,
             studio::studio_import,
+            studio::studio_import_history,
             studio::studio_import_survey,
             studio::studio_import_confirm,
             studio::studio_import_baseline,

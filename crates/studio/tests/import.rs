@@ -448,6 +448,7 @@ async fn stopping_the_baseline_ends_the_command_and_keeps_the_step() {
 async fn an_importing_project_cannot_do_anything_else_and_can_be_abandoned() {
     let mut f = Fixture::new();
     let project = f.importing().await;
+    assert!(import::history(&f.app, &project).unwrap().is_none(), "还没导入完");
     let error = flow::create_requirement(&project, "退款", "M", "x").await.unwrap_err().to_string();
     assert!(error.contains("还在导入"), "{error}");
     f.architect("", &[&report(&["README.md", "docs/老文档.md"])]);
@@ -611,6 +612,9 @@ async fn import_drafts_checks_waits_for_review_and_becomes_an_ordinary_project()
     import::accept(&mut f.app, &project, &Quiet).await.unwrap();
     let project = f.app.projects().unwrap().remove(0);
     assert!(!project.importing);
+    assert!(!crewforge_studio::arch::view(&f.app, &project).await.unwrap().needs_scaffold, "工程本来就有，不用搭骨架");
+    let history = import::history(&f.app, &project).unwrap().expect("合并后能回看");
+    assert!(history.state.reviews.len() == 2 && history.state.summary.contains("推断") && !history.moved);
     let read = |p: &str| std::fs::read_to_string(project.path.join(p)).unwrap();
     assert!(read("AGENTS.md").contains("不要改 src/pay") && read("scripts/check").contains("原有的检查") && read("src/main.py") == "print(1)\n");
     let record = read("docs/接入记录.md");

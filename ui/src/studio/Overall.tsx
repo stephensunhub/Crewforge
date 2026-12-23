@@ -5,7 +5,7 @@ import type { DocFile, Summary } from "./types";
 export const OVERALL_PATH = "docs/技术设计/总体设计.md";
 
 /** section 为空表示全文。 */
-export function OverallPage({ file, section, scaffold, onScaffold, draft, onAccept }: { file: DocFile | undefined; section: string; /** 已经建过的骨架需求 */ scaffold: Summary | undefined; onScaffold: () => void; /** 这是架构师写的、等你批准的草稿，还没写进项目 */ draft: boolean; onAccept: () => void }) {
+export function OverallPage({ file, section, scaffold, needsScaffold, onScaffold, draft, onAccept }: { file: DocFile | undefined; section: string; /** 已经建过的骨架需求 */ scaffold: Summary | undefined; /** 工程本来就有的项目不用搭 */ needsScaffold: boolean; onScaffold: () => void; /** 这是架构师写的、等你批准的草稿，还没写进项目 */ draft: boolean; onAccept: () => void }) {
   if (!file) {
     return (
       <div className="placeholder">
@@ -38,7 +38,7 @@ export function OverallPage({ file, section, scaffold, onScaffold, draft, onAcce
           <div className="studio-actions"><button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /> 写进项目</button></div>
         </div>
       )}
-      {!draft && !scaffold && (
+      {!draft && !scaffold && needsScaffold && (
         <div className="next-bar">
           <div><b>下一步：搭项目骨架</b><div className="hint">按总体设计建一个需求：由架构师写设计、拆任务并亲自搭工程、配置、脚本和测试门禁（不经开发和测试）；每步点继续，做完后看过改动才合并。</div></div>
           <div className="studio-actions"><button className="btn primary" onClick={onScaffold} title="按总体设计创建骨架需求" aria-label="按总体设计创建骨架需求"><StateIcon name="layers" /> 创建骨架需求</button></div>

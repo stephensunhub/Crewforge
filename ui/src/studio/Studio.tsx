@@ -18,10 +18,10 @@ import { TerminalPanel } from "./Terminal";
 import { TidyPage } from "./Tidy";
 import { CompanyManager } from "./Companies";
 import { ExistingProject } from "./Existing";
-import { ImportPage } from "./Import";
+import { IMPORT_RECORD, ImportPage, ImportRecord } from "./Import";
 import { FlowGuide } from "./Flow";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
-import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, ImportDetail, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
+import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, ImportDetail, ImportView, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -115,6 +115,8 @@ export default function Studio() {
   const [bugs, setBugs] = useState<BugItem[] | null>(null);
   /** 用例页正在跑单元还是集成测试（点的时候记下，用来只让那个按钮转圈、显示用时） */
   const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer; since: number } | null>(null);
+  /** 导入进来的项目：当时的报告和核对记录 */
+  const [importHistory, setImportHistory] = useState<ImportView | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
   const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
   const [content, setContent] = useState<FileContent | null>(null);
@@ -199,6 +201,7 @@ export default function Studio() {
       const files = at.tab === "目录" ? await api.files(at.projectId, at.workspace).catch(() => null) : null;
       const file = at.shown.startsWith(FILE) ? await api.file(at.projectId, at.workspace, at.shown.slice(FILE.length)).catch((e) => ({ text: "", note: String(e) })) : null;
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
+      const history = rules ? await api.importHistory(at.projectId) : null;
       const upgrading = rules ? await api.upgrade(at.projectId) : null;
       const caseView = at.tab === "用例" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
       const bugList = at.tab === "用例" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
@@ -208,7 +211,7 @@ export default function Studio() {
       const sessions = thread ? await api.resumable(at.projectId, thread) : [];
       if (stale()) return;
       setEntries(log); setResumable(sessions);
-      if (rules) setStandards(rules);
+      if (rules) { setStandards(rules); setImportHistory(history); }
       if (upgrading) setUpgrade(upgrading);
       if (agents) setAgentSessions(agents);
       if (caseView) setCases(caseView);
@@ -267,7 +270,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setImporting(null); setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setCases(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -584,6 +587,7 @@ export default function Studio() {
                   </details>
                 ))}
                 <button className={`nav-item ${!page && stdPicked === "" ? "on" : ""}`} onClick={() => show(STD)}><span className="scope-name">门禁状态</span></button>
+                {importHistory && <button className={`nav-item ${!page && stdPicked === IMPORT_RECORD ? "on" : ""}`} onClick={() => show(STD + IMPORT_RECORD)} title="导入时的调查报告、基线、开发和测试的核对意见"><span className="scope-name">导入记录</span></button>}
                 <button className={`nav-item ${!page && stdPicked === CHECK ? "on" : ""}`} onClick={() => show(STD + CHECK)}>
                   <span className="scope-name">结构自检</span>
                   <span className={`nav-state ${standards.structure.ran && standards.structure.ok && !standards.structure.outdated ? "done" : "attention"}`}>{!standards.structure.ran ? <StateIcon name="circle" label="未运行" /> : standards.structure.ok ? (standards.structure.outdated ? <StateIcon name="alert" label="内置框架版本更新，副本旧了" /> : <StateIcon name="check-circle" label="通过" />) : <><StateIcon name="alert" label={`${standards.structure.problems.length} 项问题`} />{standards.structure.problems.length}</>}</span>
@@ -619,14 +623,15 @@ export default function Studio() {
                   onStop={() => act(() => api.stop(project.id, IMPORT))}
                   onAbandon={() => { if (window.confirm(`放弃导入“${project.name}”？\n\n删掉这次建的工作区、import 分支（包括起草好还没合并的文档）、调查报告和基线，仓库里的文件不动。`)) void act(async () => { await api.deleteProject(project.id); forget(); setProjectId(""); }); }} />
               : <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>)
-            : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
-            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
+            : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
+            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
             : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
             : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
             : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)}
               onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
+            : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} projectId={project.id} onGatesApplied={openChat} onGoScaffold={() => { setTab("总体设计"); setPage(""); setRightOpen(true); }} onError={fail} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (

@@ -235,3 +235,15 @@ async fn every_turn_says_plainly_whether_any_file_was_changed() {
     assert!(last.text.contains("没有改动任何文件"), "{last:?}");
     assert!(view.files.is_empty());
 }
+
+/// 骨架是给从零开始的项目的：单元门禁接入了就说明工程已经有了，不再提示。
+#[tokio::test]
+async fn scaffold_is_only_suggested_until_the_unit_gate_is_wired() {
+    let f = fixture();
+    assert!(f.view().await.needs_scaffold);
+    let path = f.project.path.join("quality-gates.json");
+    let mut gates: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    gates["gates"]["unit"] = serde_json::json!({"status": "已接入", "command": "true"});
+    std::fs::write(&path, gates.to_string()).unwrap();
+    assert!(!f.view().await.needs_scaffold);
+}

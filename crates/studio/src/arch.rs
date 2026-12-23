@@ -39,6 +39,8 @@ pub struct View {
     pub has_session: bool,
     /// 等你批准的改动里有总体设计时，它的内容：主分支上还没有的时候，“总体设计”标签显示这份草稿
     pub draft: Option<crate::docs::DocFile>,
+    /// 要不要搭项目骨架：单元门禁已经接入，或项目是导入进来的（工程本来就有）就不用
+    pub needs_scaffold: bool,
 }
 
 fn say(app: &mut AppData, project: &Project, from: &str, text: &str) -> Result<()> {
@@ -91,7 +93,13 @@ pub async fn view(app: &AppData, project: &Project) -> Result<View> {
     } else {
         None
     };
-    Ok(View { messages, files, diff, error: flow::stopped_because(app, project, ARCH)?.unwrap_or_default(), has_session: has_session(app, project)?, draft })
+    Ok(View { messages, files, diff, error: flow::stopped_because(app, project, ARCH)?.unwrap_or_default(), has_session: has_session(app, project)?, draft, needs_scaffold: needs_scaffold(app, project)? })
+}
+
+fn needs_scaffold(app: &AppData, project: &Project) -> Result<bool> {
+    // 门禁配置读不出来时照旧提示，具体的错误在规范页看
+    let wired = implement::gate(&project.path).is_ok_and(|g| g.is_some());
+    Ok(!wired && !crate::import::imported(app, project)?)
 }
 
 /// 架构师改过的文档里不合格的格式；没写的不算问题。

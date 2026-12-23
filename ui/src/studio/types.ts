@@ -143,7 +143,7 @@ export interface CallRec {
   duration_ms: number | null; ttft_ms: number | null; is_error: boolean; subtype: string;
 }
 export interface UsagePageData { total: number; rows: CallRec[] }
-export interface ArchView { messages: { from: string; text: string }[]; files: string[]; diff: string; error: string; has_session: boolean; draft: DocFile | null }
+export interface ArchView { messages: { from: string; text: string }[]; files: string[]; diff: string; error: string; has_session: boolean; draft: DocFile | null; /** 要不要搭项目骨架：工程本来就有的（导入的、单元门禁已接入的）不用 */ needs_scaffold: boolean }
 export interface ArchDetail { view: ArchView; running: boolean; activity: string[] }
 export interface UpgradeView { version: string; builtin: string; outdated: boolean; files: string[]; diff: string; problems: string[]; notes: string[] }
 export interface SessionRun { at: number; purpose: string; instruction: string; resumed: boolean; finished: boolean; failed: boolean; error: string; changed: string[]; cost_usd: number; duration_ms: number }

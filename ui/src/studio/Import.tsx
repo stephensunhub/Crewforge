@@ -16,6 +16,11 @@ const VERDICT: Record<NonNullable<ImportView["verdict"]>, string> = {
   unusable: "测试没跑起来，或认不出是哪些测试失败。可以改命令再跑；就这样接入的话，单元测试门禁会标为待定，实施需求前要先把测试跑通。",
 };
 const DEFAULT_MINUTES = 15;
+/** 规范标签里“导入记录”这一项的键 */
+export const IMPORT_RECORD = "~import";
+
+/** 还没有一致、或没核对成的意见 */
+const unresolved = (r: ImportReview) => r.error !== "" || (!r.ok && !r.settled);
 
 export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAdopt, onAccept, onStop, onAbandon }: {
   detail: ImportDetail;
@@ -41,6 +46,12 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
   const at = STEPS.findIndex(([key]) => key === (state.step === "done" ? "draft" : state.step));
   const adopting = state.step === "draft" || state.step === "review";
   const missing = [...new Set(state.outcomes.flatMap((o) => o.missing))];
+  /** 有没解决的意见时再确认一次：合并不会自动处理它们 */
+  const accept = () => {
+    const open = state.reviews.filter(unresolved);
+    const list = open.map((r) => `· ${r.role}：${r.error ? "没核对成" : "仍有分歧"}`).join("\n");
+    if (open.length === 0 || window.confirm(`还有没解决的核对意见，确定这样合并？\n\n${list}\n\n合并不会处理它们。想先改，就取消后写意见点“按意见修改”。合并后可以在“规范”标签的“导入记录”里回看。`)) onAccept();
+  };
   const confirming = !running && (state.step === "confirm" || editing);
 
   return (
@@ -83,7 +94,7 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
             <textarea value={comment} onChange={(e) => setComment(e.target.value)} />
           </label>
           <div className="btns">
-            {state.step === "review" && <button className="btn primary" onClick={onAccept}><StateIcon name="merge" /> 同意，合进主分支</button>}
+            {state.step === "review" && <button className="btn primary" onClick={accept}><StateIcon name="merge" /> 同意，合进主分支</button>}
             <button className={`btn ${state.step === "draft" ? "primary" : ""}`} disabled={state.step === "review" && !comment.trim()} onClick={() => onAdopt(comment)}><StateIcon name="pencil" /> {state.step === "review" || comment.trim() ? "按意见修改" : "重新检查"}</button>
             {state.step === "review" && state.reviews.some((r) => r.error) && <button className="btn" onClick={() => onAdopt("")} title="只让没核对成的角色再核对一次"><StateIcon name="refresh" /> 重新核对</button>}
           </div>
@@ -109,6 +120,23 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
         {entries.length > 0 && (state.step === "survey" || (state.step === "draft" && running)
           ? <div className="import-log"><Transcript entries={entries} live={live} running={running} /></div>
           : <details className="chat-fold"><summary>执行过程</summary><div className="import-log"><Transcript entries={entries} live={live} running={false} /></div></details>)}
+      </div>
+    </>
+  );
+}
+
+/** 导入完成后回看。只读。 */
+export function ImportRecord({ view }: { view: ImportView }) {
+  const { state } = view;
+  return (
+    <>
+      <div className="center-head"><div className="center-title"><b>导入记录</b><span className="hint">导入时的情况，之后的改动不会反映在这里</span></div></div>
+      <div className="center-body import-page">
+        <Reviews view={view} done />
+        {state.summary && <details className="chat-fold"><summary>架构师起草时的说明</summary><div className="import-report"><Md text={state.summary} compact /></div></details>}
+        <details className="chat-fold"><summary>接入前的基线</summary><div className="import-log"><Outcomes outcomes={state.outcomes} touched={state.touched} /></div></details>
+        <Confirmed view={view} />
+        <Report report={state.report} checklist={view.checklist} open={false} />
       </div>
     </>
   );
@@ -234,22 +262,22 @@ function SameModel({ view }: { view: ImportView }) {
 }
 
 /** 开发和测试的独立核对。没有一致的排在前面、默认展开，留给你定。 */
-function Reviews({ view }: { view: ImportView }) {
+function Reviews({ view, done }: { view: ImportView; /** 已经合并，只回看 */ done?: boolean }) {
   const { reviews, response, revised, step } = view.state;
   if (reviews.length === 0) return null;
-  const open = (r: ImportReview) => r.error !== "" || (!r.ok && !r.settled);
-  const status = (r: ImportReview) => r.error ? "没核对成" : r.ok ? "没有意见" : r.settled ? "提过意见，改后确认解决" : r.recheck ? "仍有分歧，要你定" : "有意见，等架构师处理";
+  const open = unresolved;
+  const status = (r: ImportReview) => r.error ? "没核对成" : r.ok ? "没有意见" : r.settled ? "提过意见，改后确认解决" : r.recheck ? "仍有分歧" : "有意见，等架构师处理";
   return (
     <div className="import-reviews">
       <b>开发和测试的独立核对</b>
       <div className="hint">他们先在没有草稿的版本上自己看代码得出结论，再对照文档；互相看不到意见，也没看过架构师的报告和理由。</div>
-      {view.same_model.length > 0 && <SameModel view={view} />}
+      {!done && view.same_model.length > 0 && <SameModel view={view} />}
       {revised && step === "review" && <div className="note warn">核对之后又按你的意见改过，改动的部分没有再核对。</div>}
       {[...reviews].sort((a, b) => Number(open(b)) - Number(open(a))).map((r) => (
         <details key={r.role} className="chat-fold" open={open(r)}>
           <summary><StateIcon name={open(r) ? "alert" : "check-circle"} label={status(r)} /> {r.role}：{status(r)}{r.by && <span className="hint"> {r.by}</span>}</summary>
           <div className="import-report">
-            {r.error ? <p style={{ whiteSpace: "pre-wrap" }}>{r.error}{"\n"}可以点“重新核对”再试，也可以就这样由你自己看。</p> : <>
+            {r.error ? <p style={{ whiteSpace: "pre-wrap" }}>{r.error}{!done && "\n可以点“重新核对”再试，也可以就这样由你自己看。"}</p> : <>
               {r.recheck && <div><b>改完后再看一次</b><Md text={r.recheck} compact /></div>}
               <div><b>{r.ok ? "核对结果" : "提出的意见"}</b><Md text={r.text} compact /></div>
               <details><summary>看草稿之前自己得出的结论</summary><Md text={r.own} compact /></details>

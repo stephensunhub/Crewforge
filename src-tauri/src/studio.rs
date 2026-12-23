@@ -492,6 +492,13 @@ pub async fn studio_import(studio: State<'_, Studio>, project_id: String) -> Res
     Ok(ImportDetail { view, running, entries })
 }
 
+/// 导入完成后回看当时的报告、基线和核对记录；不是导入进来的返回空。
+#[tauri::command]
+pub async fn studio_import_history(project_id: String) -> Result<Option<import::View>> {
+    let app = data()?;
+    import::history(&app, &project(&app, &project_id)?).map_err(text)
+}
+
 /// 重新调查；`comment` 是看过上一份报告后的意见。
 #[tauri::command]
 pub async fn studio_import_survey(handle: AppHandle, studio: State<'_, Studio>, project_id: String, comment: String) -> Result<()> {

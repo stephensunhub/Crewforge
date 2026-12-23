@@ -380,6 +380,28 @@ pub async fn view(app: &AppData, project: &Project) -> Result<View> {
     })
 }
 
+/// 是不是导入进来的项目（含正在导入的）。
+pub(crate) fn imported(app: &AppData, project: &Project) -> Result<bool> {
+    Ok(app.import_state::<State>(&project.id)?.is_some())
+}
+
+/// 导入完成之后回看当时的报告、基线和核对记录；不是导入进来的，或还没导入完，返回 None。
+pub fn history(app: &AppData, project: &Project) -> Result<Option<View>> {
+    if project.importing {
+        return Ok(None);
+    }
+    let Some(state) = app.import_state::<State>(&project.id)? else { return Ok(None) };
+    Ok(Some(View {
+        verdict: Some(baseline::verdict(&state.outcomes)),
+        // 合并之后主分支当然会往前走，改动也已经在里面了
+        moved: false,
+        checklist: report::checklist().into_iter().map(|(no, name, _)| (no, name)).collect(),
+        changes: Changes::default(),
+        same_model: crosscheck::shared(&models_used(app, &state)?),
+        state,
+    }))
+}
+
 /// 只读调查。`comment`：看过报告后的意见，空的就是第一次。之前确认过的内容和基线作废。
 pub async fn survey<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let mut now = state(app, project)?;
