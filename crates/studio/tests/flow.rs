@@ -755,7 +755,14 @@ async fn running_the_tests_records_each_case_result_by_its_number() {
 async fn the_cases_view_lists_every_case_by_business_function_and_runs_all_tests_on_main() {
     use crewforge_studio::cases;
     let mut f = fixture();
-    assert!(cases::view(&f.app, &f.project).unwrap().groups.is_empty(), "还没有用例");
+    let empty = cases::view(&f.app, &f.project).unwrap();
+    assert!(empty.groups.is_empty() && empty.unit_command.is_empty(), "没有用例，单元测试也还没接入");
+    let path = f.project.path.join("quality-gates.json");
+    let before = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, r#"{"gates":{"unit":{"status":"已接入","command":"scripts/unit"}}}"#).unwrap();
+    let wired = cases::view(&f.app, &f.project).unwrap();
+    assert!(wired.groups.is_empty() && wired.unit_command == "scripts/unit", "没有用例，但说得出单元测试已经接入");
+    std::fs::write(&path, before).unwrap();
     assert!(cases::run(&mut f.app, &f.project, &cases::Scope::All, &Roles::default()).await.is_err(), "没有用例不能运行");
     let last = cases::view(&f.app, &f.project).unwrap().unit_last.unwrap();
     assert!(!last.ok && last.summary.contains("主分支上还没有要跑单元测试的用例"), "没跑成的原因显示在页面上：{last:?}");

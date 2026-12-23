@@ -124,7 +124,13 @@ export function CasesPage({ cases, group, running, onRun, onStop }: { cases: Cas
           const l = last[layer];
           return l && <div key={layer} className={`note ${l.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>{LAYER_NAME[layer]}测试（{when(l.at)}）：{l.summary}{l.cost_usd != null ? `，约 $${l.cost_usd.toFixed(2)}` : ""}</div>;
         })}
-        {!cases.error && all.length === 0 && <div className="hint">主分支上还没有用例。需求走完设计、写好用例并批准后，用例会合进主分支，这里就能看到。</div>}
+        {!cases.error && all.length === 0 && <div className="note">
+          <b>还没有业务用例。</b>这里只列 docs/用例/ 下带编号的业务规则，不列测试代码。
+          {cases.unit_command
+            ? <>项目自己的单元测试已经接入，每个需求合并前都会运行 <code>{cases.unit_command}</code>；它们没有用例编号，所以不在这里显示，也不能从这一页单独运行。</>
+            : <>单元测试也还没接入，可以在“规范”标签的“门禁状态”里看。</>}
+          <br />做需求时测试角色会写用例，合并后出现在这里。项目里已有的用例文档可以提一个需求，按 Crewforge 的格式迁到 docs/用例/。
+        </div>}
         {shown.map((g) => <Group key={g.name} group={g} titled={!group || !!requirement} running={running} onRun={(layer, id) => onRun(layer, { case: id })} />)}
         <div className="hint">
           单元测试由程序跑单元门禁的命令；集成测试由 AI 像用户一样操作真实的产品，和用例不一致就提 bug（在“bug”里点修复交给开发）。每条用例的图标看它的结论：单元用例看单元测试，集成用例看 AI。
