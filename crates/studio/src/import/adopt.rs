@@ -4,7 +4,7 @@ use crewforge_engine::workspace::git_as_system;
 use super::baseline::{self, Outcome, Status, Verdict};
 use super::{State, reset};
 use crate::session::git;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use crewforge_engine::command;
 use crewforge_store::app::Project;
 use crewforge_store::{maps, scaffold};
@@ -348,6 +348,7 @@ pub async fn verify(wt: &Path, state: &State) -> Result<Vec<String>> {
     for c in &commands {
         let out = command::run(wt, c, whole).await?;
         if out.code != Some(0) {
+            ready(&out.text)?;
             let why = if out.timed_out { "超时".to_string() } else { tail(&out.text) };
             found.push(format!("{c} 没通过：\n{why}"));
             break;
@@ -355,11 +356,21 @@ pub async fn verify(wt: &Path, state: &State) -> Result<Vec<String>> {
     }
     if found.is_empty() {
         let after = baseline::run(wt, &state.commands, each, &|_| Ok(())).await?;
+        after.iter().filter(|o| o.status != Status::Passed).try_for_each(|o| ready(&o.output))?;
         found = worse(&state.outcomes, &after);
     }
     let head = git(wt, &["rev-parse", "HEAD"]).await?;
     reset(wt, &head).await?;
     Ok(found)
+}
+
+/// 失败是因为这台电脑上的服务没启动时停下告诉人：改文件没有用，退给架构师只会白跑。
+fn ready(output: &str) -> Result<()> {
+    let missing = baseline::not_running(output);
+    if !missing.is_empty() {
+        bail!("这台电脑的环境没准备好，缺{}。不是起草的问题：准备好后点“重新检查”，已写好的都还在", missing.join("、"));
+    }
+    Ok(())
 }
 
 /// 接入后比接入前多出来的失败。

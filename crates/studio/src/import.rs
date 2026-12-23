@@ -613,19 +613,37 @@ async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str,
             app.save_import_state(&project.id, &now)?;
             observer.changed();
         }
-        // 每次都带完整的要求：上次可能还没收到就中断了，或者换了引擎、会话接不上
-        let mut instruction = adopt::instruction(&now, project, &today()?);
-        if again {
-            instruction += "\n\n之前已经起草过一部分，在现有内容上接着改，写好的不用重写。";
+        // 没有新意见、上次写的都提交了：先直接重新检查。环境修好了就能过，不用再调用模型
+        let mut left = Vec::new();
+        let mut passed = false;
+        if again && comment.is_empty() && git(&worktree, &["status", "--porcelain"]).await?.is_empty() {
+            left = examine(project, &worktree, &now, observer).await?;
+            passed = left.is_empty();
         }
-        if !comment.is_empty() {
-            instruction += &format!("\n\n提出人看过后的意见，优先处理：\n{comment}");
+        if !passed {
+            // 每次都带完整的要求：上次可能还没收到就中断了，或者换了引擎、会话接不上
+            let mut instruction = adopt::instruction(&now, project, &today()?);
+            if again {
+                instruction += "\n\n之前已经起草过一部分，在现有内容上接着改，写好的不用重写。";
+            }
+            if !left.is_empty() {
+                instruction += &format!("\n\n系统检查现在没通过的地方：\n- {}", left.join("\n- "));
+            }
+            if !comment.is_empty() {
+                instruction += &format!("\n\n提出人看过后的意见，优先处理：\n{comment}");
+            }
+            let mut said = Said::default();
+            let result = rounds(app, project, &worktree, &now, instruction, &mut said, approver, observer).await;
+            // 没通过也留下说明：之后重新检查通过时，人还看得到写了什么
+            if !said.texts.is_empty() {
+                now.summary = said.text();
+                now.drafted_by = said.by;
+                app.save_import_state(&project.id, &now)?;
+            }
+            result?;
         }
-        let (text, by) = rounds(app, project, &worktree, &now, instruction, approver, observer).await?;
         now.revised = now.drafted && now.reviews.iter().any(|r| r.error.is_empty());
         now.drafted = true;
-        now.drafted_by = by;
-        now.summary = text;
         app.save_import_state(&project.id, &now)?;
         observer.changed();
     }
@@ -633,10 +651,22 @@ async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str,
     Ok(state(app, project)?.summary)
 }
 
-/// 架构师改，系统检查，不通过就退回再改。返回各轮的回复和实际用的模型。
-async fn rounds<A: Approver>(app: &mut AppData, project: &Project, worktree: &Path, now: &State, mut instruction: String, approver: &A, observer: &dyn Observer) -> Result<(String, String)> {
-    // 每一轮的回复都留着：最完整的说明通常在第一轮，后面几轮只讲改了什么
-    let mut replies: Vec<String> = Vec::new();
+/// 架构师各轮的回复和实际用的模型。都留着：最完整的说明通常在第一轮，后面几轮只讲改了什么。
+#[derive(Default)]
+struct Said {
+    texts: Vec<String>,
+    by: String,
+}
+
+impl Said {
+    fn text(&self) -> String {
+        self.texts.join("\n\n---\n\n检查没通过，退回后又改了一次：\n\n")
+    }
+}
+
+/// 架构师改，系统检查，不通过就退回再改。
+#[allow(clippy::too_many_arguments)]
+async fn rounds<A: Approver>(app: &mut AppData, project: &Project, worktree: &Path, now: &State, mut instruction: String, said: &mut Said, approver: &A, observer: &dyn Observer) -> Result<()> {
     for attempt in 1.. {
         let request = Request { project, target: IMPORT, role: Role::Architect, instruction: &instruction, mode: Mode::Import, purpose: "import_draft" };
         let found = match session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await {
@@ -647,7 +677,12 @@ async fn rounds<A: Approver>(app: &mut AppData, project: &Project, worktree: &Pa
                 if out.result.is_error {
                     bail!("架构师的会话以错误结束：{}", out.result.error_reason());
                 }
-                replies.push(out.result.text.trim().to_string());
+                said.texts.push(out.result.text.trim().to_string());
+                said.by = model_of(app, Role::Architect, &out)?;
+                // 看过没通过的原因后一个文件都没改：再退多少次也一样，多半不是文档的问题，给人看它怎么说
+                if attempt > 1 && out.changed.is_empty() {
+                    bail!("架构师看过没通过的原因后没有改文件，先停下。它的说明：\n{}\n\n没通过的原因：\n{instruction}", out.result.text.trim());
+                }
                 let found = if out.forbidden.is_empty() {
                     examine(project, worktree, now, observer).await?
                 } else {
@@ -655,8 +690,7 @@ async fn rounds<A: Approver>(app: &mut AppData, project: &Project, worktree: &Pa
                     vec![format!("改了不能改的文件，已撤销：{}。其余改动还在，没有提交", out.forbidden.join("、"))]
                 };
                 if found.is_empty() {
-                    let by = model_of(app, Role::Architect, &out)?;
-                    return Ok((replies.join("\n\n---\n\n检查没通过，退回后又改了一次：\n\n"), by));
+                    return Ok(());
                 }
                 found
             }
@@ -714,8 +748,9 @@ async fn cross_check<A: Approver>(app: &mut AppData, project: &Project, worktree
     let open: Vec<&Review> = now.reviews.iter().filter(|r| r.error.is_empty() && !r.ok && !r.answered).collect();
     if !open.is_empty() {
         let instruction = crosscheck::hand_over(&open);
-        let (response, _) = rounds(app, project, worktree, &now, instruction, approver, observer).await?;
-        now.response = response;
+        let mut said = Said::default();
+        rounds(app, project, worktree, &now, instruction, &mut said, approver, observer).await?;
+        now.response = said.text();
         now.reviews.iter_mut().filter(|r| r.error.is_empty() && !r.ok).for_each(|r| r.answered = true);
         app.save_import_state(&project.id, &now)?;
         observer.changed();

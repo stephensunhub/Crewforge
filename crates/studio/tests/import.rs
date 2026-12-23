@@ -768,3 +768,34 @@ async fn a_draft_refused_by_the_repositorys_own_hook_is_sent_back() {
     assert!(messages.len() == 2 && messages[1].contains("入口文件太长"), "{messages:?}");
     assert_eq!(f.step(&project).step, Step::Review);
 }
+
+/// 环境没准备好（Docker 没开）：第一次就停下说明，不退给架构师白跑；准备好后直接重新检查，不再调用模型。
+#[tokio::test]
+async fn a_service_that_is_not_running_stops_at_once_and_rechecks_without_the_model() {
+    let mut f = Fixture::new();
+    let project = f.measured().await;
+    let ready = f.tmp.path().join("docker-ready");
+    f.drafter(&format!("{DRAFT}\nsed -i.bak 's#^python3 -B#[ -f \"{}\" ] || {{ echo \"Cannot connect to the Docker daemon at unix:///x. Is the docker daemon running?\"; exit 1; }}\\npython3 -B#' scripts/unit; rm scripts/unit.bak; perl -pi -e 's/\\\\n/\\n/' scripts/unit; chmod +x scripts/unit", ready.display()), "true");
+    let error = import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("缺正在运行的 Docker") && error.contains("重新检查"), "{error}");
+    assert_eq!(f.messages().len(), 1, "不退给架构师");
+    let state = f.step(&project);
+    assert!(state.step == Step::Draft && state.summary.contains("写好了"), "说明留着：{state:?}");
+
+    std::fs::write(&ready, "").unwrap();
+    import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.messages().len(), 1, "重新检查通过，没有再调用架构师");
+    let state = f.step(&project);
+    assert!(state.step == Step::Review && state.summary.contains("写好了") && state.reviews.len() == 2, "{state:?}");
+}
+
+/// 认不出的环境问题：架构师看过原因后没改文件，就停下给人看它的说明，不反复退回。
+#[tokio::test]
+async fn an_architect_that_has_nothing_to_change_is_not_asked_again() {
+    let mut f = Fixture::new();
+    let project = f.measured().await;
+    f.drafter(&format!("{DRAFT}\nprintf '#!/bin/sh\\nset -eu\\necho 连不上数据库\\nexit 1\\n' > scripts/unit; chmod +x scripts/unit"), "true");
+    let error = import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert_eq!(f.messages().len(), 2, "{error}");
+    assert!(error.contains("没有改文件") && error.contains("写好了") && error.contains("连不上数据库"), "{error}");
+}

@@ -35,7 +35,7 @@ pub struct Outcome {
     pub flaky: Vec<String>,
     /// 失败的都认得出是哪些测试；通过时也为真
     pub parsed: bool,
-    /// 输出里看得出没装的工具：先装好再跑，不该当成项目的旧缺陷
+    /// 输出里看得出这台电脑缺什么（没装的工具、没启动的 Docker）：先准备好再跑，不该当成项目的旧缺陷
     #[serde(default)]
     pub missing: Vec<String>,
     pub output: String,
@@ -104,6 +104,7 @@ async fn one(dir: &Path, c: &Command, timeout: Duration) -> Result<Outcome> {
         }
         if !ok {
             outcome.missing = missing_tools(&out.text);
+            outcome.missing.extend(not_running(&out.text));
         }
         // 留最后一次失败的输出；都通过时留最后一次的
         if !ok || runs.iter().all(|(ok, _)| *ok) {
@@ -153,6 +154,25 @@ fn missing_tools(output: &str) -> Vec<String> {
         };
         if let Some(name) = name.map(|n| n.trim().trim_matches('"').rsplit('/').next().unwrap_or("")).filter(|n| !n.is_empty() && !n.contains(' ')) {
             found.insert(name.to_string());
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// 输出里报没启动的服务。和缺工具不同，这一定不是脚本或文档写错，改文件没有用。
+pub fn not_running(output: &str) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for line in output.lines() {
+        if line.contains("Cannot connect to the Docker daemon") {
+            found.insert("正在运行的 Docker".to_string());
+        } else if let Some((_, name)) = line.split_once("No such container: ") {
+            found.insert(format!("Docker 容器 {}", name.trim()));
+        } else if let Some((_, rest)) = line.split_once("Error response from daemon: ")
+            && let Some((name, _)) = rest.split_once(" is not running")
+        {
+            // 有的版本写 “container 编号”，有的写 “Container 编号”
+            let id = name.split_whitespace().last().unwrap_or(name);
+            found.insert(format!("正在运行的 Docker 容器 {}", id.chars().take(12).collect::<String>()));
         }
     }
     found.into_iter().collect()
@@ -255,6 +275,14 @@ mod tests {
     fn missing_tools_are_told_apart_from_failures() {
         let output = "Error: spawn /Users/x/flutter/bin/dart ENOENT\nexec: \"protoc\": executable file not found in $PATH\nsh: line 1: mvn: command not found\nzsh: command not found: pnpm\nsh: 1: 普通报错\n";
         assert_eq!(missing_tools(output), ["dart", "mvn", "pnpm", "protoc"]);
+    }
+
+    #[test]
+    fn services_that_are_not_running_are_named() {
+        assert_eq!(not_running("$ vitest run\nCannot connect to the Docker daemon at unix:///x/docker.sock. Is the docker daemon running?\n"), ["正在运行的 Docker"]);
+        assert_eq!(not_running("Error response from daemon: No such container: mysql\n"), ["Docker 容器 mysql"]);
+        assert_eq!(not_running("Error response from daemon: Container c123456789abcdef is not running\n"), ["正在运行的 Docker 容器 c123456789ab"]);
+        assert!(not_running("AssertionError: 1 != 2\nConnection refused\n").is_empty(), "可能是代码的问题，不能一口咬定");
     }
 
     async fn result(kind: &str, command: &str) -> (tempfile::TempDir, Vec<Outcome>) {

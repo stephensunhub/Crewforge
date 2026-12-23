@@ -79,12 +79,12 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
         </>}
         {adopting && !running && !editing && <>
           <label className="import-corrections">
-            <span>{state.step === "review" ? "要改的地方写在这里" : "可以补充意见，再接着起草"}</span>
+            <span>{state.step === "review" ? "要改的地方写在这里" : "有要改的地方写在这里；没有就直接重新检查"}</span>
             <textarea value={comment} onChange={(e) => setComment(e.target.value)} />
           </label>
           <div className="btns">
             {state.step === "review" && <button className="btn primary" onClick={onAccept}><StateIcon name="merge" /> 同意，合进主分支</button>}
-            <button className={`btn ${state.step === "draft" ? "primary" : ""}`} disabled={state.step === "review" && !comment.trim()} onClick={() => onAdopt(comment)}><StateIcon name="pencil" /> {state.step === "review" ? "按意见修改" : "接着起草"}</button>
+            <button className={`btn ${state.step === "draft" ? "primary" : ""}`} disabled={state.step === "review" && !comment.trim()} onClick={() => onAdopt(comment)}><StateIcon name="pencil" /> {state.step === "review" || comment.trim() ? "按意见修改" : "重新检查"}</button>
             {state.step === "review" && state.reviews.some((r) => r.error) && <button className="btn" onClick={() => onAdopt("")} title="只让没核对成的角色再核对一次"><StateIcon name="refresh" /> 重新核对</button>}
           </div>
         </>}
@@ -93,7 +93,7 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
         {(state.step === "baseline" || state.step === "done") && <Outcomes outcomes={state.outcomes} touched={state.touched} />}
         {state.step === "done" && view.verdict && <>
           <div className={`note ${view.verdict === "ready" ? "ok" : "warn"}`}>{VERDICT[view.verdict]}</div>
-          {missing.length > 0 && <div className="note warn">有的失败是因为这台电脑没装 {missing.join("、")}，不是项目的问题。建议先装好，再点“改命令或结论再跑”；直接接入的话，这些测试会被排除。</div>}
+          {missing.length > 0 && <div className="note warn">有的失败是因为这台电脑缺 {missing.join("、")}，不是项目的问题。建议先准备好，再点“改命令或结论再跑”；直接接入的话，这些测试会被排除。</div>}
           {view.same_model.length > 0 && <SameModel view={view} />}
           {!editing && !running && <div className="btns">
             <button className="btn primary" onClick={() => onAdopt("")} title="系统放入框架文件，架构师起草文档并接好检查，开发和测试独立核对（消耗模型额度）；都在 import 分支上，你同意后才合并"><StateIcon name="forward" /> 起草接入文档</button>
@@ -288,7 +288,7 @@ function Outcomes({ outcomes, touched }: { outcomes: ImportOutcome[]; touched: s
           </summary>
           <div className="import-report">
             <Lines title={`每次都失败（${o.failing.length}）`} items={o.failing} />
-            {o.missing.length > 0 && <p>这台电脑没装：{o.missing.join("、")}</p>}
+            {o.missing.length > 0 && <p>这台电脑缺：{o.missing.join("、")}</p>}
             <Lines title={`时好时坏（${o.flaky.length}）`} items={o.flaky} />
             {o.output && <pre>{o.output}</pre>}
           </div>
