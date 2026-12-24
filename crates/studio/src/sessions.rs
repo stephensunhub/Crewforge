@@ -3,10 +3,14 @@
 
 use crate::flow;
 use crate::role::Role;
-use anyhow::Result;
-use crewforge_store::app::{AppData, Project};
+use crate::transcript::Entry;
+use anyhow::{Context, Result};
+use crewforge_store::app::{AppData, Event, Project};
 use serde::Serialize;
 use std::collections::HashMap;
+
+/// 会话页最多显示最近多少条
+const KEEP: usize = 1000;
 
 /// 一次执行（会话里的一轮）。
 #[derive(Debug, Clone, Serialize)]
@@ -67,6 +71,52 @@ fn kind_of(target: &str) -> &'static str {
     }
 }
 
+/// Codex 和 Antigravity 自己分配会话编号：开始时记的是我们生成的编号，会话建好后才换成它给的，结束也记它给的。
+/// 把开始的那条也换过去，否则会多出一个永远没结束的会话。同一对象的同一角色不会同时跑两次。
+fn unify_ids(events: &mut [Event]) {
+    let mut started: HashMap<(String, String, String), usize> = HashMap::new();
+    for i in 0..events.len() {
+        let e = &events[i];
+        let text = |key: &str| e.data[key].as_str().unwrap_or_default().to_string();
+        let key = (e.project_id.clone().unwrap_or_default(), text("target"), text("role"));
+        match e.kind.as_str() {
+            "run_started" => {
+                started.insert(key, i);
+            }
+            "session_ready" => {
+                if let Some(at) = started.remove(&key) {
+                    let id = e.data["session_id"].clone();
+                    events[at].data["session_id"] = id;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 这个会话说过的话：从它所在对象的执行记录里，挑出它自己各轮的部分。
+pub fn transcript(app: &AppData, project: &Project, id: &str) -> Result<Vec<Entry>> {
+    /// 执行记录紧跟在“开始执行”事件后面写，差几毫秒；放宽一些
+    const NEAR: i64 = 10_000;
+    let session = list(app, project, &[])?.into_iter().find(|s| s.id == id).with_context(|| format!("没有这个会话：{id}"))?;
+    let thread = session.target.split('-').next().unwrap_or_default();
+    let mut mine = false;
+    let mut found = Vec::new();
+    for entry in crate::spent::transcript(app, &project.id, thread, usize::MAX)? {
+        match entry.kind.as_str() {
+            "run_start" => mine = entry.role == session.role && session.runs.iter().any(|r| (0..NEAR).contains(&(entry.at - r.at))),
+            // 系统检查不属于哪个会话
+            "check_start" | "check_end" => mine = false,
+            _ => {}
+        }
+        if mine {
+            found.push(entry);
+        }
+    }
+    let start = found.len().saturating_sub(KEEP);
+    Ok(found.split_off(start))
+}
+
 /// `running`：现在正在执行的对象（需求编号、对话的 "vibe"、架构会话的 "arch"）。
 pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<Session>> {
     let summaries: HashMap<String, flow::Summary> = flow::list(app.root(), project)?.into_iter().map(|s| (s.id.clone(), s)).collect();
@@ -74,6 +124,7 @@ pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<
     let mut order: Vec<String> = Vec::new();
     let mut events = app.events()?.events;
     crate::spent::per_run(&mut events);
+    unify_ids(&mut events);
     for e in events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())) {
         if !matches!(e.kind.as_str(), "session_ready" | "run_started" | "run_finished" | "run_failed") {
             continue;

@@ -1,7 +1,8 @@
 // 会话页：项目里所有 agent 会话（需求、任务、对话、架构会话里的每一个），活跃的在最上面，能跳到关联的需求。
 import { StateIcon } from "../common";
-import { PurposeIcon } from "./Transcript";
-import type { AgentSession } from "./types";
+import { useLayoutEffect, useRef } from "react";
+import { PurposeIcon, Transcript } from "./Transcript";
+import type { AgentSession, Entry, Live } from "./types";
 
 const ago = (at: number) => {
   const s = Math.max(0, Math.round((Date.now() - at) / 1000));
@@ -47,8 +48,14 @@ export function SessionList({ sessions, picked, onPick }: { sessions: AgentSessi
   );
 }
 
-/** 中间：选中的会话详情和每一轮执行。 */
-export function SessionPage({ session, onJump }: { session: AgentSession | undefined; onJump: (s: AgentSession) => void }) {
+/** 中间：选中的会话说过的话；会话号、每一轮执行这些收在上面，点开看。entries 是 null 表示还在读。 */
+export function SessionPage({ session, entries, live, onJump }: { session: AgentSession | undefined; entries: Entry[] | null; live: Live; onJump: (s: AgentSession) => void }) {
+  // 打开时停在最新的一句；正在执行时，人没往上翻就跟着往下走
+  const body = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  useLayoutEffect(() => {
+    if (follow.current && body.current) body.current.scrollTop = body.current.scrollHeight;
+  }, [entries?.length, live.text.length, live.thinking.length]);
   if (!session) return <div className="placeholder"><h2>选一个会话</h2><div className="hint">左边是项目里所有 agent 会话，活跃的在最上面。</div></div>;
   const jump = session.kind === "架构" ? "去总体设计" : session.kind === "对话" ? "去 Vibe 对话" : session.kind === "准备" ? "" : `去需求 ${session.requirement}`;
   const runs = [...session.runs].reverse();
@@ -58,7 +65,9 @@ export function SessionPage({ session, onJump }: { session: AgentSession | undef
         <div className="center-title"><b>{session.role_name} · {sessionTitle(session)}</b><span className="hint">{session.active ? "正在执行" : `最近活动 ${ago(session.last_at)}`}</span></div>
         {jump && <div className="studio-actions"><button className="btn primary" onClick={() => onJump(session)} title={jump} aria-label={jump}><StateIcon name="next" /> {jump}</button></div>}
       </div>
-      <div className="center-body">
+      <div className="center-body" ref={body} onScroll={(e) => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
+        <details className="chat-fold">
+        <summary>会话信息和每一轮（{session.runs.length} 轮）</summary>
         <table className="md-table">
           <tbody>
             <tr><td title="会话号"><StateIcon name="tag" label="会话号" /></td><td><code>{session.id}</code></td></tr>
@@ -67,7 +76,7 @@ export function SessionPage({ session, onJump }: { session: AgentSession | undef
             {session.requirement && <tr><td title="关联的需求"><StateIcon name="spec" label="关联的需求" /></td><td>{session.requirement} {session.requirement_name}（{session.requirement_status || "状态未知"}）</td></tr>}
             <tr><td title="执行了"><StateIcon name="refresh" label="执行了" /></td><td>{session.runs.length} 轮{money(session.cost_usd) && ` · 费用约 ${money(session.cost_usd)}`}</td></tr>
             <tr><td title="改过的文件"><StateIcon name="pencil" label="改过的文件" /></td><td>{session.changed.length === 0 ? "没有改过文件" : session.changed.join("、")}</td></tr>
-            <tr><td title="在终端里接着说"><StateIcon name="terminal" label="在终端里接着说" /></td><td><code>claude --resume {session.id}</code>（要先进到这个会话的工作区；需求里的“接管”按钮会自动做）</td></tr>
+            {session.engine === "claude" && <tr><td title="在终端里接着说"><StateIcon name="terminal" label="在终端里接着说" /></td><td><code>claude --resume {session.id}</code>（要先进到这个会话的工作区；需求里的“接管”按钮会自动做）</td></tr>}
           </tbody>
         </table>
         <h3 className="ses-h">每一轮</h3>
@@ -82,6 +91,10 @@ export function SessionPage({ session, onJump }: { session: AgentSession | undef
             </li>
           ))}
         </ol>
+        </details>
+        {entries === null ? <div className="hint"><StateIcon name="spinner" label="加载中" spin /></div>
+          : entries.length === 0 && !session.active ? <div className="hint">这个会话没有留下对话内容。</div>
+          : <Transcript entries={entries} live={live} running={session.active} />}
       </div>
     </>
   );

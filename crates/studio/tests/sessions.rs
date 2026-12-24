@@ -94,3 +94,35 @@ async fn a_project_without_sessions_has_an_empty_list() {
     let (_tmp, app, project) = project();
     assert!(sessions::list(&app, &project, &[]).unwrap().is_empty());
 }
+
+/// Codex 自己分配会话编号：开始和结束记的编号不同，不能多出一个永远“正在执行”的会话；每个会话只取自己说过的话。
+#[tokio::test]
+async fn engines_that_assign_their_own_id_show_one_session_with_its_own_words() {
+    let (_tmp, mut app, project) = project();
+    let p = &project;
+    let say = |app: &AppData, kind: &str, role: &str, text: &str| crewforge_studio::transcript::append(app.root(), &p.id, "001", kind, role, json!({"text": text, "what": text})).unwrap();
+    event(&mut app, p, "run_started", "我们生成的", "tester", "001", json!({"engine": "codex", "purpose": "cases"}));
+    say(&app, "run_start", "tester", "写用例");
+    event(&mut app, p, "session_ready", "它给的", "tester", "001", json!({"engine": "codex"}));
+    say(&app, "text", "tester", "用例写好了");
+    say(&app, "run_end", "tester", "");
+    event(&mut app, p, "run_finished", "它给的", "tester", "001", json!({"engine": "codex", "changed": [], "is_error": false}));
+    event(&mut app, p, "run_started", "开发的", "developer", "001-1", json!({}));
+    event(&mut app, p, "session_ready", "开发的", "developer", "001-1", json!({}));
+    say(&app, "run_start", "developer", "实现");
+    say(&app, "text", "developer", "做完了");
+    say(&app, "run_end", "developer", "");
+    event(&mut app, p, "run_finished", "开发的", "developer", "001-1", json!({"changed": [], "is_error": false}));
+    say(&app, "check_start", "", "测试");
+
+    let list = sessions::list(&app, &project, &["001".into()]).unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    let tester = list.iter().find(|s| s.id == "它给的").unwrap();
+    assert!(!tester.active && tester.runs.len() == 1 && tester.runs[0].finished);
+
+    let words = |id: &str| sessions::transcript(&app, &project, id).unwrap().iter().filter(|e| e.kind == "text").map(|e| e.data["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(words("它给的"), ["用例写好了"]);
+    assert_eq!(words("开发的"), ["做完了"]);
+    assert!(sessions::transcript(&app, &project, "开发的").unwrap().iter().all(|e| !e.kind.starts_with("check")));
+    assert!(sessions::transcript(&app, &project, "没有的").is_err());
+}

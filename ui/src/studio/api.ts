@@ -134,6 +134,8 @@ export const api = {
   usageOverview: (filter: UsageFilter) => invoke<UsageOverview>("usage_overview", { filter, tzOffsetMinutes: -new Date().getTimezoneOffset() }),
   usageStats: (filter: UsageFilter, dim: string) => invoke<CostGroup[]>("usage_stats", { filter, dim }),
   usageCalls: (filter: UsageFilter, page: number, pageSize: number) => invoke<UsagePageData>("usage_calls", { filter, page, pageSize }),
+  /** 一个会话自己的对话内容 */
+  sessionTranscript: (projectId: string, session: string) => invoke<Entry[]>("studio_session_transcript", { projectId, session }),
   transcript: (projectId: string, thread: string) => invoke<Entry[]>("studio_transcript", { projectId, thread }),
   stop: (projectId: string, thread: string) => invoke<boolean>("studio_stop", { projectId, thread }),
   onDelta: (handler: (delta: Delta) => void) => listen<Delta>("studio://delta", (e) => handler(e.payload)),

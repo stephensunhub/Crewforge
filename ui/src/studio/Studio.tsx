@@ -119,6 +119,8 @@ export default function Studio() {
   const [importHistory, setImportHistory] = useState<ImportView | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
   const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
+  /** 会话页选中的会话说过的话；换了会话、新的还没读到时 id 对不上，不显示旧的 */
+  const [sesLog, setSesLog] = useState<{ id: string; entries: Entry[] }>({ id: "", entries: [] });
   const [content, setContent] = useState<FileContent | null>(null);
   /** 从搜索结果打开文件时要定位的行；0 是不定位 */
   const [line, setLine] = useState(0);
@@ -206,6 +208,8 @@ export default function Studio() {
       const caseView = at.tab === "用例" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
       const bugList = at.tab === "用例" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
       const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
+      const sesId = agents ? (at.shown.startsWith(SES) ? at.shown.slice(SES.length) : agents[0]?.id ?? "") : "";
+      const sesEntries = agents?.some((s) => s.id === sesId) ? await api.sessionTranscript(at.projectId, sesId) : [];
       const thread = at.tab === "总体设计" ? ARCH : at.mode === "vibe" ? talk?.view.id ?? "" : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
       const sessions = thread ? await api.resumable(at.projectId, thread) : [];
@@ -213,7 +217,7 @@ export default function Studio() {
       setEntries(log); setResumable(sessions);
       if (rules) { setStandards(rules); setImportHistory(history); }
       if (upgrading) setUpgrade(upgrading);
-      if (agents) setAgentSessions(agents);
+      if (agents) { setAgentSessions(agents); setSesLog({ id: sesId, entries: sesEntries }); }
       if (caseView) setCases(caseView);
       if (bugList) setBugs(bugList);
       setRequirements(list);
@@ -248,7 +252,7 @@ export default function Studio() {
   }, []);
 
   // 记录里多了成条的内容，对应的“正在生成”就清掉
-  useEffect(() => { setLives({}); }, [entries.length]);
+  useEffect(() => { setLives({}); }, [entries.length, sesLog.entries.length]);
 
   useEffect(() => {
     const toggle = (e: KeyboardEvent) => { if (e.ctrlKey && e.key === "`") { e.preventDefault(); setTerminalOpen((v) => !v); } };
@@ -270,7 +274,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setImporting(null); setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -366,6 +370,7 @@ export default function Studio() {
   const ovrDraft = !ovrReal ? archDetail?.view.draft ?? undefined : undefined;
   const ovrFile = ovrReal ?? ovrDraft;
   /** 从会话页跳到它关联的地方：需求、Vibe 对话或总体设计（架构会话） */
+  const session = agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id));
   const jumpToSession = (s: AgentSession) => {
     if (s.kind === "架构") { setTab("总体设计"); setRightOpen(true); setPage(""); return; }
     setTab("需求");
@@ -630,7 +635,8 @@ export default function Studio() {
               : <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>)
             : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
-            : tab === "会话" ? <SessionPage key={`${project.id}/${sesPicked ?? ""}`} session={agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id))} onJump={jumpToSession} />
+            : tab === "会话" ? <SessionPage key={`${project.id}/${session?.id ?? ""}`} session={session} entries={sesLog.id === session?.id ? sesLog.entries : null}
+                live={(session?.active && lives[`${project.id}/${session.kind === "对话" ? CHAT : session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession} />
             : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
             : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />

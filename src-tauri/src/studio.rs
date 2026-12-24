@@ -1394,6 +1394,13 @@ pub async fn studio_sessions(studio: State<'_, Studio>, project_id: String) -> R
     sessions::list(&app, &project(&app, &project_id)?, &running).map_err(text)
 }
 
+/// 一个会话自己的对话内容。
+#[tauri::command]
+pub async fn studio_session_transcript(project_id: String, session: String) -> Result<Vec<transcript::Entry>> {
+    let app = data()?;
+    sessions::transcript(&app, &project(&app, &project_id)?, &session).map_err(text)
+}
+
 /// 项目里框架副本的升级：看状态、准备（换新版到升级分支）、合并、放弃。不经过模型，很快。
 #[tauri::command]
 pub async fn studio_upgrade(project_id: String) -> Result<upgrade::View> {
