@@ -335,13 +335,13 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, chat: &str, mes
         if let Some(reason) = high_risk(project, &changed).await? {
             return set_state(app, project, chat, ESCALATE, &reason, json!({"risk": true}));
         }
-        match implement::check_green(&work).await {
-            Ok(()) => break,
-            Err(e) if attempt == ATTEMPTS => {
-                return set_state(app, project, chat, ESCALATE, &format!("检查连续 {ATTEMPTS} 次没通过：{e:#}"), json!({}));
+        match implement::check_green(&work, observer).await? {
+            None => break,
+            Some(problem) if attempt == ATTEMPTS => {
+                return set_state(app, project, chat, ESCALATE, &format!("检查连续 {ATTEMPTS} 次没通过：{problem}"), json!({}));
             }
-            Err(e) => {
-                instruction = format!("系统检查没通过，请改：\n{e:#}");
+            Some(problem) => {
+                instruction = format!("系统检查没通过，请改：\n{problem}");
                 say(app, project, chat, "系统", &instruction)?;
             }
         }
@@ -378,7 +378,9 @@ pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observe
         if let Some(reason) = high_risk(project, &unmerged(&work).await?).await? {
             return set_state(app, project, &chat, ESCALATE, &reason, json!({"risk": true}));
         }
-        implement::check_green(&work).await?;
+        if let Some(problem) = implement::check_green(&work, observer).await? {
+            bail!("{problem}");
+        }
         merge(app, project, &work, &chat).await
     }
     .await;

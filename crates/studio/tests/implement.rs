@@ -1051,3 +1051,107 @@ async fn leftover_changes_and_a_half_done_merge_can_be_discarded() {
     assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "已提交的不动");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "", "主目录不动");
 }
+
+/// 每跑一次单元测试就在仓库外记一行。
+fn count_unit_runs(f: &Fixture) -> std::path::PathBuf {
+    let log = f.tmp.path().join("unit-runs");
+    write(&f.project.path, "tests/test_count.py", &format!("import unittest\n\n\nclass Count(unittest.TestCase):\n    def test_count(self):\n        open({:?}, 'a').write('x\\n')\n", log.display().to_string()));
+    log
+}
+
+fn commit_all(f: &Fixture) {
+    git(&f.project.path, &["add", "-A"]);
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "夹具"]);
+}
+
+/// scripts/verify 已经包含单元测试时只跑一遍；看不出包含时照旧单独跑，没过一样拦住。
+#[tokio::test]
+async fn unit_tests_run_once_when_verify_already_covers_them() {
+    let mut f = fixture("M", true).await;
+    let log = count_unit_runs(&f);
+    commit_all(&f);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    let _ = std::fs::remove_file(&log);
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1, "整套单元测试只跑一遍");
+
+    // verify 不经过入口：单元测试仍然要跑，而且失败会拦住
+    let mut f = fixture("M", true).await;
+    let log = count_unit_runs(&f);
+    write(&f.project.path, "scripts/verify", "#!/bin/sh\nset -eu\n# scripts/check 被注释掉了\necho ok\n");
+    commit_all(&f);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    let dir = worktree(&f);
+    write(&dir, "src/a.py", "def f():\n    return 9\n");
+    git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-a", "--no-verify", "-m", "改坏"]);
+    let _ = std::fs::remove_file(&log);
+    f.fake("true", "true", "没改");
+    let err = format!("{:#}", f.run().await.unwrap_err());
+    assert!(err.contains("单元测试没通过"), "{err}");
+    assert!(log.is_file());
+}
+
+/// 命令成功但一个测试都没跑到：合在 verify 里跑时也要拦住。
+#[tokio::test]
+async fn zero_tests_are_still_refused_when_verify_covers_the_unit_gate() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    let dir = worktree(&f);
+    for file in ["quality-gates.json", "scripts/check"] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        write(&dir, file, &text.replace(COMMAND, "echo 什么都没测"));
+    }
+    git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-a", "--no-verify", "-m", "空跑"]);
+    f.fake("true", "true", "没改");
+    let err = format!("{:#}", f.run().await.unwrap_err());
+    assert!(err.contains("没识别到任何已执行的测试"), "{err}");
+}
+
+/// 系统检查跑着时点停止：整组进程马上结束，停在原来那一步，不当成“没通过”退给开发；之后能继续。
+#[tokio::test]
+async fn a_running_check_can_be_stopped_and_continued() {
+    let mut f = fixture("M", true).await;
+    let (pid, slow) = (f.tmp.path().join("pid"), f.tmp.path().join("slow"));
+    write(&f.project.path, "tests/test_slow.py", &format!(
+        "import os, subprocess, unittest\n\n\nclass Slow(unittest.TestCase):\n    def test_slow(self):\n        if os.path.exists({:?}):\n            p = subprocess.Popen(['sleep', '300'])\n            open({:?}, 'w').write(str(p.pid))\n            p.wait()\n",
+        slow.display().to_string(), pid.display().to_string()
+    ));
+    commit_all(&f);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    let runs = f.runs("developer");
+    std::fs::write(&slow, "").unwrap();
+    let project = f.project.id.clone();
+    let stopper = async {
+        while std::fs::read_to_string(&pid).unwrap_or_default().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(crewforge_studio::session::stop(&project, "001"), "检查时停得掉");
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(120), async { tokio::join!(f.run(), stopper) }).await.expect("停止后马上返回");
+    assert!(format!("{:#}", result.unwrap_err()).contains("已由你停止"));
+    let child = std::fs::read_to_string(&pid).unwrap();
+    // 被杀掉的孤儿进程由系统回收，留一点时间
+    let gone = || !Command::new("ps").args(["-p", child.trim()]).output().unwrap().status.success();
+    for _ in 0..100 {
+        if gone() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(gone(), "测试起的子进程也结束了");
+    assert_eq!(f.view().summary.status, "测试", "停在原来那一步");
+    assert_eq!(f.runs("developer"), runs, "没有退给开发");
+    assert!(!crewforge_studio::session::stop(&project, "001"), "没有在跑的，停止要说明");
+    let log = crewforge_studio::transcript::read(f.app.root(), &project, "001", 1000).unwrap();
+    let last = log.iter().rev().find(|e| e.kind.starts_with("check_")).unwrap();
+    assert_eq!((last.kind.as_str(), last.data["error"].as_str()), ("check_end", Some("已由你停止")));
+
+    std::fs::remove_file(&slow).unwrap();
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+}

@@ -328,6 +328,8 @@ export default function Studio() {
     try { await run(); await reload(); } catch (e) { fail(e); }
   };
 
+  // 角色和系统检查都能停；两步之间（提交、合并）停不了，说一声，不让按钮看起来没反应
+  const stop = (thread: string) => act(async () => { if (project && !await api.stop(project.id, thread)) throw "正在切换步骤（或刚结束），稍等再点停止"; });
   const project = overview.projects.find((p) => p.id === projectId);
   const company = overview.companies.find((c) => c.id === (project?.company_id ?? companyId)) ?? overview.companies[0];
   const ownProjects = overview.projects.filter((p) => p.company_id === company?.id);
@@ -689,7 +691,7 @@ export default function Studio() {
                 prefill={archPrefill}
                 entries={entries}
                 live={lives[`${project.id}/${ARCH}`] ?? QUIET}
-                onStop={() => act(() => api.stop(project.id, ARCH))}
+                onStop={() => stop(ARCH)}
                 onSend={(message) => act(() => api.archSend(project.id, message))}
                 onAccept={() => act(() => api.archAccept(project.id))}
                 onDiscard={() => act(() => api.archDiscard(project.id))}
@@ -702,7 +704,7 @@ export default function Studio() {
                 detail={chat}
                 entries={entries}
                 live={lives[`${project.id}/${CHAT}`] ?? QUIET}
-                onStop={() => act(() => api.stop(project.id, chat.view.id))}
+                onStop={() => stop(chat.view.id)}
                 onSend={(message) => act(() => api.chatSend(project.id, message))}
                 onPick={(engine, model) => act(() => api.chatPick(project.id, engine, model))}
                 onAccept={() => act(() => api.chatAccept(project.id))}
@@ -720,7 +722,7 @@ export default function Studio() {
                   subject={onRequirement ? itemName(detail.view, shown) : ""}
                   entries={entries}
                   live={lives[`${project.id}/${detail.view.summary.id}`] ?? QUIET}
-                  onStop={() => act(() => api.stop(project.id, detail.view.summary.id))}
+                  onStop={() => stop(detail.view.summary.id)}
                   onAdvance={() => act(() => api.advance(project.id, detail.view.summary.id))}
                   onRevise={(role, comment) => act(() => api.revise(project.id, detail.view.summary.id, role, comment))}
                   onImplement={() => act(() => api.implement(project.id, detail.view.summary.id))}

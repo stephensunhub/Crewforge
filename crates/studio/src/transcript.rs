@@ -14,7 +14,7 @@ const LIMIT: usize = 8000;
 pub struct Entry {
     /// 毫秒
     pub at: i64,
-    /// run_start | text | thinking | tool | result | approval | note | run_end
+    /// run_start | text | thinking | tool | result | approval | note | run_end | check_start | check_end（系统检查）
     pub kind: String,
     /// 角色键；系统消息为空
     pub role: String,

@@ -1098,6 +1098,11 @@ impl std::fmt::Display for NotRun {
 
 impl std::error::Error for NotRun {}
 
+/// 标明这个错误和角色交的东西无关（系统检查被停下等）。
+pub(crate) fn not_run(e: anyhow::Error) -> anyhow::Error {
+    NotRun(e).into()
+}
+
 /// 做当前这一步，然后停下等人点“继续”。失败的原因记进事件。
 pub async fn advance<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let result = drive(app, project, id, approver, observer).await;
@@ -1421,7 +1426,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 }
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
                 let cases = crate::implement::unit_cases(&work, id)?;
-                match crate::implement::check_red(&work, &cases, reopened).await? {
+                match crate::implement::check_red(&work, &cases, reopened, observer).await? {
                     None => {
                         reason.clear();
                         break;

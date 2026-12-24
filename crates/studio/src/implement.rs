@@ -26,6 +26,7 @@ pub(crate) struct Work<'a> {
     pub(crate) worktree: PathBuf,
     pub(crate) branch: String,
     pub(crate) base: String,
+    data_root: PathBuf,
 }
 
 impl<'a> Work<'a> {
@@ -35,7 +36,7 @@ impl<'a> Work<'a> {
         }
         let (worktree, branch) = prepare_worktree(app.root(), &project.path, id).await?;
         let base = git(&project.path, &["branch", "--show-current"]).await?;
-        Ok(Work { project, id, worktree, branch, base })
+        Ok(Work { project, id, worktree, branch, base, data_root: app.root().to_path_buf() })
     }
 
     fn repo(&self) -> Result<Repo> {
@@ -103,10 +104,10 @@ async fn finalize<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A,
         Synced::UpToDate => {}
         // 两边各自通过的测试合在一起不一定通过：先跑一遍，不过就回到“测试”交给开发
         Synced::Merged => {
-            if let Err(e) = check_green(work).await {
+            if let Some(problem) = check_green(work, observer).await? {
                 app.append_event("tests_ready", Some(&work.project.id), json!({"requirement": work.id, "commit": git(&work.worktree, &["rev-parse", "HEAD"]).await?, "by": "merge"}))?;
                 flow::set_status(&work.worktree, work.id, TEST).await?;
-                bail!("并进主分支（{}）的新提交后，测试没通过，回到“测试”步骤，点继续让开发改：\n{e:#}", work.base);
+                bail!("并进主分支（{}）的新提交后，测试没通过，回到“测试”步骤，点继续让开发改：\n{problem}", work.base);
             }
         }
         Synced::Conflict(files) => return resolve_conflicts(app, work, &before, &files, approver, observer).await,
@@ -389,7 +390,9 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
             setup_tests(app, &work, Role::Architect, Mode::Scaffold, approver, observer).await?;
             return Ok(());
         }
-        check_green(&work).await.map_err(|e| e.context("骨架做完后检查没通过"))?;
+        if let Some(problem) = check_green(&work, observer).await? {
+            bail!("骨架做完后检查没通过：{problem}");
+        }
         flow::set_status(&work.worktree, id, MERGE_REVIEW).await?;
     } else {
         flow::set_status(&work.worktree, id, TEST).await?;
@@ -404,13 +407,13 @@ async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A
     let test_commit = tests_commit(app, work.project, work.id).unwrap_or_default();
     let mut reason = String::new();
     for attempt in 0..=ATTEMPTS {
-        match check_green(work).await {
-            Ok(()) => {
+        match check_green(work, observer).await? {
+            None => {
                 flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
                 observer.changed();
                 return Ok(());
             }
-            Err(e) => reason = format!("{e:#}"),
+            Some(problem) => reason = problem,
         }
         if attempt == ATTEMPTS {
             break;
@@ -496,9 +499,9 @@ async fn update_maps<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: 
         ensure_ok(&out, Role::Architect)?;
         let problems = crewforge_store::maps::problems(&work.worktree);
         reason = if problems.is_empty() {
-            match check_green(work).await {
-                Ok(()) => return Ok(()),
-                Err(e) => format!("{e:#}"),
+            match check_green(work, observer).await? {
+                None => return Ok(()),
+                Some(problem) => problem,
             }
         } else {
             problems.join("\n")
@@ -602,6 +605,8 @@ async fn unresolved(work: &Work<'_>, theirs: &str, files: &[String]) -> Result<O
 
 pub(crate) struct Gate {
     command: String,
+    /// 登记的入口脚本（通常是 scripts/check）
+    entry: String,
     /// 能和测试分开的构建命令；没有构建步骤的语言留空
     build: String,
 }
@@ -619,6 +624,7 @@ pub(crate) fn gate(worktree: &Path) -> Result<Option<Gate>> {
     match unit["status"].as_str() {
         Some("已接入") => Ok(Some(Gate {
             command: unit["command"].as_str().unwrap_or_default().into(),
+            entry: unit["entry"].as_str().unwrap_or_default().into(),
             build: unit["build_command"].as_str().unwrap_or_default().into(),
         })),
         Some("不适用") => bail!("单元测试门禁标为“不适用”，没法按先测试后实现来做任务"),
@@ -659,11 +665,13 @@ async fn setup_tests<A: Approver>(app: &mut AppData, work: &Work<'_>, role: Role
     }
     // 用例阶段写好的红灯测试还在分支上：验证框架时先把它们挪开，验完放回
     let parked = park_red_tests(app, work).await?;
-    let checked = check_green(work).await;
+    let checked = check_green(work, observer).await;
     for (from, to) in &parked {
         std::fs::rename(to, from)?;
     }
-    checked.map_err(|e| e.context("测试框架搭好后检查没通过"))?;
+    if let Some(problem) = checked? {
+        bail!("测试框架搭好后检查没通过：{problem}");
+    }
     note_waivers(app, work, &out).await?;
     flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
     if tests_commit(app, work.project, work.id).is_some() {
@@ -752,7 +760,7 @@ async fn write_tests<A: Approver>(
     for _ in 0..ATTEMPTS {
         let out = execute(app, work, target, Role::Tester, &instruction, Mode::Stubs, "test", approver, observer).await?;
         ensure_ok(&out, Role::Tester)?;
-        match check_red(work, cases, rework).await? {
+        match check_red(work, cases, rework, observer).await? {
             None => return git(&work.worktree, &["rev-parse", "HEAD"]).await,
             Some(problem) => {
                 instruction = format!("系统检查没通过，请改：{problem}");
@@ -764,7 +772,7 @@ async fn write_tests<A: Approver>(
 }
 
 /// 测试合格返回 None，否则返回原因。may_pass：已经有一版实现，不再要求它失败。项目还没有测试命令时没法验证，只查用例编号。
-pub(crate) async fn check_red(work: &Work<'_>, cases: &[String], may_pass: bool) -> Result<Option<String>> {
+pub(crate) async fn check_red(work: &Work<'_>, cases: &[String], may_pass: bool, observer: &dyn Observer) -> Result<Option<String>> {
     let missing = missing_cases(work, cases).await?;
     if !missing.is_empty() {
         return Ok(Some(format!("这些用例在测试代码里找不到编号：{}", missing.join("、"))));
@@ -774,12 +782,12 @@ pub(crate) async fn check_red(work: &Work<'_>, cases: &[String], may_pass: bool)
     }
     let Some(gate) = gate(&work.worktree)? else { return Ok(None) };
     if !gate.build.is_empty() {
-        let (ok, output) = shell(&work.worktree, &gate.build).await?;
+        let (ok, output) = check(work, "编译", &gate.build, observer).await?;
         if !ok {
-            return Ok(Some(format!("编译没通过，这不算测试失败。输出末尾：\n{output}")));
+            return Ok(Some(format!("编译没通过，这不算测试失败。输出末尾：\n{}", tail(&output))));
         }
     }
-    let (ok, _) = shell(&work.worktree, &gate.command).await?;
+    let (ok, _) = check(work, "单元测试（写完用例应当失败）", &gate.command, observer).await?;
     Ok((ok && !may_pass).then(|| "测试现在就通过了，说明没有测到要实现的东西".to_string()))
 }
 
@@ -895,33 +903,74 @@ async fn blocked_by_others(work: &Work<'_>) -> Result<()> {
     }
 }
 
-/// 单元测试实际执行且通过，项目自己的 verify 也通过。
-pub(crate) async fn check_green(work: &Work<'_>) -> Result<()> {
-    let gates = work.worktree.join("agent-playbook/scripts/check_gates.py");
-    let (ok, output) = shell(&work.worktree, &format!("python3 '{}' --run unit", gates.display())).await?;
+/// 单元测试实际执行且通过，项目自己的 verify 也通过。通过是 None，没通过是原因；被停下等没跑成的情况是 Err，不能当成没通过退给角色。
+///
+/// `scripts/verify` 通常已经包含单元测试（经过门禁登记的入口），这时只跑它，不再单独跑一遍；
+/// 看不出包含、或输出里数不到测试时，照旧单独跑，由 check_gates.py 拒绝零测试通过。
+pub(crate) async fn check_green(work: &Work<'_>, observer: &dyn Observer) -> Result<Option<String>> {
+    let gates = format!("python3 '{}'", work.worktree.join("agent-playbook/scripts/check_gates.py").display());
+    let covered = verify_covers_unit(&work.worktree)?;
+    let (what, first) = if covered { ("质量门禁配置", format!("{gates} --require unit")) } else { ("单元测试", format!("{gates} --run unit")) };
+    let (ok, output) = check(work, what, &first, observer).await?;
     if !ok {
-        bail!("单元测试没通过：\n{output}");
+        return Ok(Some(format!("{what}没通过：\n{}", tail(&output))));
     }
-    let (ok, output) = shell(&work.worktree, &format!("scripts/verify '{}'", work.base)).await?;
+    let (ok, output) = check(work, "测试和项目检查", &format!("scripts/verify '{}'", work.base), observer).await?;
     if !ok {
-        bail!("scripts/verify 没通过：\n{output}");
+        return Ok(Some(format!("scripts/verify 没通过：\n{}", tail(&output))));
     }
-    Ok(())
+    if covered && !counts_tests(&work.worktree, &output).await? {
+        let (ok, output) = check(work, "单元测试", &format!("{gates} --run unit"), observer).await?;
+        if !ok {
+            return Ok(Some(format!("单元测试没通过：\n{}", tail(&output))));
+        }
+    }
+    Ok(None)
 }
 
-/// 返回 (是否成功, 输出末尾)。
-async fn shell(dir: &Path, command: &str) -> Result<(bool, String)> {
-    let out = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(command)
-        .current_dir(dir)
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .output()
-        .await
-        .with_context(|| format!("无法运行 {command}"))?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-    let lines: Vec<&str> = text.lines().collect();
-    Ok((out.status.success(), lines[lines.len().saturating_sub(30)..].join("\n")))
+/// `scripts/verify` 会不会跑到单元门禁的命令：verify 调用登记的入口，入口里有这条命令（和 check_gates.py 的接线检查一样按文字认）。
+fn verify_covers_unit(worktree: &Path) -> Result<bool> {
+    const VERIFY: &str = "scripts/verify";
+    let Some(gate) = gate(worktree)? else { return Ok(false) };
+    let has = |file: &str, part: &str| {
+        let text = std::fs::read_to_string(worktree.join(file)).unwrap_or_default();
+        !part.is_empty() && text.lines().filter(|l| !l.trim_start().starts_with('#')).any(|l| l.contains(part))
+    };
+    Ok(!gate.entry.is_empty() && has(&gate.entry, &gate.command) && (gate.entry == VERIFY || has(VERIFY, &gate.entry)))
+}
+
+/// 输出里数得到至少一个执行过的测试。count_pattern 是 Python 正则（可能用到 Rust 不支持的写法），所以交给 python 数。
+async fn counts_tests(worktree: &Path, output: &str) -> Result<bool> {
+    const CODE: &str = "import json,re,sys; p=json.load(open('quality-gates.json'))['gates']['unit'].get('count_pattern',''); t=open(sys.argv[1],encoding='utf-8').read(); sys.exit(0 if p and sum(int(n) for n in re.findall(p,t) if n.isdigit()) else 1)";
+    let file = std::env::temp_dir().join(format!("crewforge-{}.txt", uuid::Uuid::new_v4()));
+    std::fs::write(&file, output)?;
+    let counted = tokio::process::Command::new("python3").args(["-B", "-c", CODE]).arg(&file).current_dir(worktree).stderr(std::process::Stdio::null()).status().await;
+    let _ = std::fs::remove_file(&file);
+    Ok(counted.context("无法运行 python3")?.success())
+}
+
+/// 检查没有合理的时间上限（真实项目要十几分钟），这里只防止永远挂着；嫌久可以点停止。
+const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+
+/// 跑一条系统检查，返回 (是否成功, 完整输出)。能点停止：整组进程一起结束。开始和结束记进执行记录，界面据此显示在跑什么、跑了多久。
+async fn check(work: &Work<'_>, what: &str, command: &str, observer: &dyn Observer) -> Result<(bool, String)> {
+    let (_stoppable, signal) = session::Stoppable::register(&work.project.id, work.id);
+    let log = |kind: &str, data: Value| crate::transcript::append(&work.data_root, &work.project.id, work.id, kind, "", data);
+    let started = std::time::Instant::now();
+    log("check_start", json!({"what": what, "command": command}))?;
+    observer.changed();
+    let result = tokio::select! {
+        biased;
+        _ = signal.notified() => Err(anyhow::anyhow!(session::STOPPED)),
+        out = crewforge_engine::command::run(&work.worktree, command, CHECK_LIMIT) => out,
+    };
+    let result = result.and_then(|out| if out.timed_out { bail!("{what}跑了 {} 小时还没结束，已终止", CHECK_LIMIT.as_secs() / 3600) } else { Ok((out.code == Some(0), out.text)) });
+    log("check_end", json!({
+        "what": what, "ok": result.as_ref().is_ok_and(|r| r.0), "error": result.as_ref().err().map(|e| e.to_string()), "duration_ms": started.elapsed().as_millis() as u64,
+    }))?;
+    observer.changed();
+    // 没跑成和角色交的东西无关
+    result.map_err(flow::not_run)
 }
 
 /// 对齐检查认的豁免：名称是 knowledge-map.json 里登记过的，原因不少于 6 个字（和 check_knowledge.py 一致）。

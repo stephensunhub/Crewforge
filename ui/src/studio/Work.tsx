@@ -6,7 +6,7 @@ import { ModelPicker } from "./ModelPicker";
 import { api } from "./api";
 import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
-import { Transcript } from "./Transcript";
+import { Transcript, duration } from "./Transcript";
 import { HumanText } from "./HumanText";
 import { DecisionCard, type Choice } from "./Question";
 import type { ArchDetail, Bulk, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
@@ -171,10 +171,20 @@ function Stream({ children, version }: { children: ReactNode; version: string })
   );
 }
 
-function Running({ onStop }: { onStop: () => void }) {
+/** 正在执行：跑系统检查时写明在跑什么、跑了多久（大项目要十几分钟，只有一个转圈看不出是不是卡住了）。 */
+function Running({ entries, onStop }: { entries: Entry[]; onStop: () => void }) {
+  const last = entries.filter((e) => e.kind === "check_start" || e.kind === "check_end" || e.kind === "run_start").pop();
+  const checking = last?.kind === "check_start" ? last : null;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!checking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [checking?.at]);
   return (
     <div className="running">
-      <span className="status run"><StateIcon name="spinner" label="执行中" spin /></span>
+      <span className="status run"><StateIcon name="spinner" label="执行中" spin />{checking && <span title={String(checking.data.command ?? "")}> 正在跑{String(checking.data.what ?? "检查")} · {duration(now - checking.at)}</span>}</span>
       <button className="btn danger" onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /></button>
     </div>
   );
@@ -572,7 +582,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
             <button className="btn danger" onClick={() => { if (window.confirm(`${view.merging ? "中止这次合并，并" : ""}丢弃需求工作区里没提交的改动？\n\n${view.leftover.slice(0, 20).join("\n")}${view.leftover.length > 20 ? `\n……共 ${view.leftover.length} 个` : ""}${view.caches.map((b) => `\n${b.dir}（${b.count} 个文件）`).join("")}\n\n这些改动找不回来；已经提交的内容和主目录都不动。`)) onDiscardLeftover(); }} title="丢弃没提交的改动" aria-label="丢弃没提交的改动"><StateIcon name="trash" /> {view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}</button>
           </div>
         )}
-        {running ? <Running onStop={onStop} /> : status === "待确认前置" && view.proposals.length > 0
+        {running ? <Running entries={entries} onStop={onStop} /> : status === "待确认前置" && view.proposals.length > 0
           ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmPrereq} onDecline={onDeclinePrereq} min={1} confirmLabel="先补这些前置" confirmIcon="layers" declineLabel="不补前置，按现有的写" />
           : status === "待确认拆分" && view.proposals.length > 0
           ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmSplit} onDecline={onDeclineSplit} />
@@ -651,7 +661,7 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
         {entries.length === 0
           ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}>{m.from === "人" ? <HumanText text={m.text} /> : <Md text={m.text} compact />}</Bubble>)
           : <Transcript entries={entries} live={live} running={running} />}
-        {running && <Running onStop={onStop} />}
+        {running && <Running entries={entries} onStop={onStop} />}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
@@ -717,7 +727,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
         {entries.length === 0
           ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}>{m.from === "人" ? <HumanText text={m.text} /> : <Md text={m.text} compact />}</Bubble>)
           : <Transcript entries={entries} live={live} running={running} />}
-        {running && <Running onStop={onStop} />}
+        {running && <Running entries={entries} onStop={onStop} />}
         {!running && view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && <Caches found={view.caches} after="再说一句“继续”就接着做" onClear={onClearCaches} />}
