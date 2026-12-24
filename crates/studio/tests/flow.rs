@@ -1298,3 +1298,41 @@ async fn a_running_ai_test_can_be_stopped() {
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "aitest");
     assert_eq!(git(&worktree, &["status", "--porcelain"]), "", "测试用的工作区还原");
 }
+
+/// 角色把依赖缓存留在工作区里（真实项目里遇到过 4.6 万个文件）：说清来自哪、一个都不提交；只清掉它，写好的用例留着，点继续就往下走。
+#[tokio::test]
+async fn bulk_caches_are_explained_and_cleared_while_the_work_is_kept() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    let store = "mkdir -p .pnpm-store/v3; i=0; while [ $i -lt 300 ]; do : > .pnpm-store/v3/$i; i=$((i+1)); done";
+    f.fake(ARCHITECT, "true", &format!("{TESTER}; {store}"), SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert!(flow::clear_caches(&mut f.app, &f.project, "001", &[".pnpm-store".into()]).await.is_err(), "没有缓存时没有可清的");
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    let head = git(&worktree, &["rev-parse", "HEAD"]);
+
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
+    let view = f.view();
+    assert_eq!(view.summary.status, "用例");
+    assert!(view.error.contains("`.pnpm-store` 多出 300 个文件") && !view.error.contains(".pnpm-store/"), "只说目录和数量：{}", view.error);
+    assert_eq!(view.caches.iter().map(|b| (b.dir.as_str(), b.count, b.known)).collect::<Vec<_>>(), [(".pnpm-store", 300, true)]);
+    assert!(!view.leftover.is_empty() && view.leftover.iter().all(|l| !l.contains(".pnpm-store")), "缓存不逐个列：{:?}", view.leftover);
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), head, "没有提交");
+
+    assert!(flow::clear_caches(&mut f.app, &f.project, "001", &["docs".into()]).await.is_err(), "不是缓存的不能清");
+    flow::clear_caches(&mut f.app, &f.project, "001", &[".pnpm-store".into()]).await.unwrap();
+    let view = f.view();
+    assert!(view.caches.is_empty() && view.error.is_empty(), "{}", view.error);
+    assert!(!worktree.join(".pnpm-store").exists());
+    assert!(worktree.join("docs/用例/退款.md").is_file() && worktree.join("tests/test_refund.py").is_file(), "写好的内容还在");
+
+    // 继续：告诉角色清掉了什么；它什么都不用重写，留下的内容照常提交
+    std::fs::remove_file(f.tmp.path().join("messages")).unwrap();
+    f.fake(ARCHITECT, "true", "true", SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert!(f.messages().contains("成批的缓存文件（.pnpm-store）"), "{}", f.messages());
+    assert_eq!(f.view().summary.status, "拆任务");
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
+    assert!(!git(&worktree, &["ls-files"]).contains(".pnpm-store"));
+}

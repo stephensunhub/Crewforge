@@ -952,6 +952,11 @@ pub(crate) async fn note_waivers(app: &mut AppData, work: &Work<'_>, out: &Outco
 /// 任务文件里只写压成一行的前 300 字（清单要好读），完整原因记 `task_blocked` 事件，界面从那里读。
 async fn block(app: &mut AppData, work: &Work<'_>, task: &str, reason: &str) -> Result<String> {
     if !git(&work.worktree, &["status", "--porcelain"]).await?.is_empty() {
+        // 缓存文件不能跟着存进去；清掉后再点继续
+        let found = crewforge_engine::workspace::bulk(&work.worktree)?;
+        if !found.is_empty() {
+            bail!("{}\n任务 {task} 原本要停下的原因：{reason}", crewforge_engine::workspace::describe_bulk(&found));
+        }
         git(&work.worktree, &["add", "-A"]).await?;
         git_as_system(&work.worktree, &["commit", "-q", "-m", &format!("任务 {task}：阻塞时的改动")]).await?;
     }

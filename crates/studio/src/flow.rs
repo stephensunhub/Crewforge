@@ -11,7 +11,7 @@ use crate::role::Role;
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
 use crewforge_engine::provider::claude::AgentEvent;
-use crewforge_engine::workspace::WorkspaceManager;
+use crewforge_engine::workspace::{Bulk, WorkspaceManager};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::{NewRequirement, Repo, Requirement, Task, TaskState, Verify};
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,27 @@ pub async fn discard_leftover(app: &mut AppData, project: &Project, id: &str) ->
     // 停下的原因多半就是这些改动挡住了：清掉，点继续重新走
     app.append_event(STOP_RESOLVED, Some(&project.id), json!({"requirement": id}))?;
     Ok(dirty)
+}
+
+/// 需求或对话自己的工作区；还没有时是 None，绝不返回主目录。
+fn own_worktree(app: &AppData, project: &Project, id: &str) -> Option<PathBuf> {
+    let dir = if session::is_chat(id) { WorkspaceManager::new(app.root()).worktree_path(&project.path, id) } else { current_dir(app.root(), project, id) };
+    (dir != project.path && dir.join(".git").exists()).then_some(dir)
+}
+
+/// 工作区里成批的缓存文件。读不出来时当作没有：只是给人看的提示。
+pub(crate) fn caches_of(app: &AppData, project: &Project, id: &str) -> Vec<Bulk> {
+    own_worktree(app, project, id).and_then(|dir| crewforge_engine::workspace::bulk(&dir).ok()).unwrap_or_default()
+}
+
+/// 只清掉需求或对话工作区里成批的缓存目录（人在界面上看过的那几个），写好的内容留着。
+/// 状态不变，之后点继续接着走。调用方要先确认没有在执行。
+pub async fn clear_caches(app: &mut AppData, project: &Project, id: &str, dirs: &[String]) -> Result<Vec<Bulk>> {
+    let worktree = own_worktree(app, project, id).with_context(|| format!("{id} 还没有自己的工作区，没有要清的文件"))?;
+    let cleared = crewforge_engine::workspace::clear_bulk(&worktree, dirs).await?;
+    app.append_event(CACHES_CLEARED, Some(&project.id), json!({"requirement": id, "dirs": cleared}))?;
+    app.append_event(STOP_RESOLVED, Some(&project.id), json!({"requirement": id}))?;
+    Ok(cleared)
 }
 
 /// 需求的设计：与需求文件同名。
@@ -257,6 +278,8 @@ pub struct View {
     pub waivers: Vec<String>,
     /// 需求工作区里没提交的改动（`git status --porcelain` 的行）：执行中断或被停下时留下的。没有工作区或干净时是空
     pub leftover: Vec<String>,
+    /// 其中成批的缓存文件，按目录汇总（它们不再逐个列在 `leftover` 里）
+    pub caches: Vec<Bulk>,
     /// 工作区停在合并到一半（解决冲突时被中断）
     pub merging: bool,
 }
@@ -420,7 +443,13 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         _ => Vec::new(),
     };
     let waiting_on = unmet(&project.path, &requirement)?;
-    let (leftover, merging) = if dir == project.path { (Vec::new(), false) } else { leftover_of(&dir) };
+    let (mut leftover, merging) = if dir == project.path { (Vec::new(), false) } else { leftover_of(&dir) };
+    let caches = if leftover.is_empty() { Vec::new() } else { caches_of(app, project, id) };
+    // 行首是两位状态和一个空格；路径里有空格时 git 会加引号
+    leftover.retain(|line| {
+        let path = line.get(3..).unwrap_or_default().trim_start_matches('"');
+        !caches.iter().any(|b| path.strip_prefix(b.dir.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    });
     let arch_task = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(ARCH_PREFIX)));
     let merge_resolved = {
         let events = app.events()?.events;
@@ -461,6 +490,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         assessment,
         merge_resolved,
         leftover,
+        caches,
         merging,
         decisions: {
             let file = requirement.path.file_name().map(|f| dir.join("docs/任务").join(f));
@@ -1018,6 +1048,9 @@ pub async fn decline_split(app: &mut AppData, project: &Project, id: &str) -> Re
     set_status(&worktree, id, DESIGN).await
 }
 
+/// 人清掉了工作区里成批的缓存文件，见 [`clear_caches`]。
+const CACHES_CLEARED: &str = "caches_cleared";
+
 /// 一步走成了（停下过之后才记），见 [`record`]。
 const FLOW_OK: &str = "flow_ok";
 
@@ -1043,9 +1076,15 @@ fn rework_reason(app: &AppData, project: &Project, id: &str) -> Result<Option<St
         .rev()
         .filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
         .filter(|e| e.data["not_run"] != true)
-        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_finished"))
-        .filter(|e| e.kind == "flow_failed")
-        .and_then(|e| e.data["error"].as_str().map(str::to_string)))
+        .find(|e| matches!(e.kind.as_str(), "flow_failed" | "run_finished" | CACHES_CLEARED))
+        .and_then(|e| match e.kind.as_str() {
+            "flow_failed" => e.data["error"].as_str().map(str::to_string),
+            CACHES_CLEARED => {
+                let dirs: Vec<&str> = e.data["dirs"].as_array().into_iter().flatten().filter_map(|d| d["dir"].as_str()).collect();
+                Some(format!("你在工作区里留下了成批的缓存文件（{}），所以没有提交。它们已经清掉，你写好的内容都还在：确认内容完整就行，不用重写；再装依赖时把缓存放到工作区外面", dirs.join("、")))
+            }
+            _ => None,
+        }))
 }
 
 /// 执行没跑起来或中途断了（暂停、额度到线、CLI 报错）。和角色交的东西无关，不用告诉角色。

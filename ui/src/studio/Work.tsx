@@ -9,13 +9,28 @@ import { MindMap, ViewToggle } from "./Docs";
 import { Transcript } from "./Transcript";
 import { HumanText } from "./HumanText";
 import { DecisionCard, type Choice } from "./Question";
-import type { ArchDetail, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
+import type { ArchDetail, Bulk, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
 /** 每一步停下等你点“继续”：点继续就等于认可了上一步。 */
 export const STEPS = ["设计", "用例", "拆任务", "核对", "待实施", "实施中", "测试", "完成"];
 export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 用例: "写用例+测试", 复核: "拆任务", 拆任务: "拆任务", 核对: "三方核对", 核对有问题: "核对有问题", 待实施: "任务就绪", 实施中: "实现", 测试: "测试", 待审: "待合并", 完成: "完成", 待批准: "拆任务", 待确认拆分: "确认拆分", 待确认前置: "确认前置", 等前置: "等前置", 待确认架构: "确认架构", 已拆分: "已拆分", 已撤掉: "已撤掉" };
 /** 不会再往下走的状态 */
 export const finished = (status: string) => status === "完成" || status === "已拆分" || status === "已撤掉";
+
+/** 工作区里成批的缓存文件：说清多了什么、来自哪，只清掉它们，写好的内容留着。 */
+function Caches({ found, after, onClear }: { found: Bulk[]; after: string; onClear: (dirs: string[]) => void }) {
+  if (found.length === 0) return null;
+  const line = (b: Bulk) => `${b.dir}：${b.count.toLocaleString()} 个文件，${b.known ? "像是依赖缓存或构建产物" : "认不出是什么，请先确认里面没有要留的"}`;
+  const ask = `删掉工作区里的这些目录？\n\n${found.map(line).join("\n")}\n\n整个目录都会删掉，找不回来。其他写好的内容、已提交的内容和主目录都不动。`;
+  return (
+    <div className="note warn">
+      工作区里多出了成批的文件，不该提交：
+      <ul>{found.map((b) => <li key={b.dir}>{line(b)}</li>)}</ul>
+      清掉后写好的内容都还在，{after}。以后还会生成的话，把目录加进项目的 .gitignore。
+      <div><button className="btn primary" onClick={() => { if (window.confirm(ask)) onClear(found.map((b) => b.dir)); }} title="只删上面这些目录，其他内容不动"><StateIcon name="trash" /> 只清掉这些</button></div>
+    </div>
+  );
+}
 
 type Tab = "需求" | "核对意见" | "改动";
 const TABS: Tab[] = ["需求", "核对意见", "改动"];
@@ -358,7 +373,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onDiscardLeftover, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -385,6 +400,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   /** 改设计：退回设计重走（去掉批准、任务清单作废，已有实现保留） */
   onReopenDesign: () => void;
   onDiscardLeftover: () => void;
+  onClearCaches: (dirs: string[]) => void;
   /** 重做架构师对“需要改架构”的评估 */
   onReassess: () => void;
   /** 按架构师的建议撤掉这个需求 */
@@ -547,12 +563,13 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         <Transcript entries={entries} live={live} running={running} />
         {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
+        {!running && <Caches found={view.caches} after="点继续接着走" onClear={onClearCaches} />}
         {!running && (view.leftover.length > 0 || view.merging) && (
           <div className="note warn">
             {view.merging ? "工作区停在合并到一半（解决冲突时被中断）。" : "工作区里有上一次执行留下、没提交的改动（执行被中断或停下）。"}
             点继续时同一个角色会接着处理；换了一步、被挡住时可以丢弃，从最近一次提交接着走。
             {view.leftover.length > 0 && <details className="chat-fold"><summary>{view.leftover.length} 个文件</summary><pre>{view.leftover.join("\n")}</pre></details>}
-            <button className="btn danger" onClick={() => { if (window.confirm(`${view.merging ? "中止这次合并，并" : ""}丢弃需求工作区里没提交的改动？\n\n${view.leftover.slice(0, 20).join("\n")}${view.leftover.length > 20 ? `\n……共 ${view.leftover.length} 个` : ""}\n\n这些改动找不回来；已经提交的内容和主目录都不动。`)) onDiscardLeftover(); }} title="丢弃没提交的改动" aria-label="丢弃没提交的改动"><StateIcon name="trash" /> {view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}</button>
+            <button className="btn danger" onClick={() => { if (window.confirm(`${view.merging ? "中止这次合并，并" : ""}丢弃需求工作区里没提交的改动？\n\n${view.leftover.slice(0, 20).join("\n")}${view.leftover.length > 20 ? `\n……共 ${view.leftover.length} 个` : ""}${view.caches.map((b) => `\n${b.dir}（${b.count} 个文件）`).join("")}\n\n这些改动找不回来；已经提交的内容和主目录都不动。`)) onDiscardLeftover(); }} title="丢弃没提交的改动" aria-label="丢弃没提交的改动"><StateIcon name="trash" /> {view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}</button>
           </div>
         )}
         {running ? <Running onStop={onStop} /> : status === "待确认前置" && view.proposals.length > 0
@@ -659,7 +676,7 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
   );
 }
 
-export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAccept, onClose, onConvert }: {
+export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAccept, onClose, onConvert, onClearCaches }: {
   detail: ChatDetail;
   entries: Entry[];
   live: Live;
@@ -670,6 +687,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
   onAccept: () => void;
   onClose: () => void;
   onConvert: (name: string) => void;
+  onClearCaches: (dirs: string[]) => void;
 }) {
   const { view, running } = detail;
   const draft = useDraft();
@@ -702,6 +720,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
         {running && <Running onStop={onStop} />}
         {!running && view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
+        {!running && <Caches found={view.caches} after="再说一句“继续”就接着做" onClear={onClearCaches} />}
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
       {!running && view.status === "待审" && (

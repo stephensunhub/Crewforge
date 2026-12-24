@@ -60,6 +60,8 @@ export const api = {
   withdraw: (projectId: string, requirement: string) => invoke<string[]>("studio_withdraw", { projectId, requirement }),
   /** 丢弃需求工作区里没提交的改动、中止合并到一半的状态 */
   discardLeftover: (projectId: string, requirement: string) => invoke<string[]>("studio_discard_leftover", { projectId, requirement }),
+  /** 只清掉工作区里成批的缓存目录，写好的内容留着；对话传它的编号（v1） */
+  clearCaches: (projectId: string, requirement: string, dirs: string[]) => invoke<void>("studio_clear_caches", { projectId, requirement, dirs }),
   revise: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_revise", { projectId, requirement, role, comment }),
   implement: (projectId: string, requirement: string) => invoke<void>("studio_implement", { projectId, requirement }),

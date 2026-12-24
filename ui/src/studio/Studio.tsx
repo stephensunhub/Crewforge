@@ -707,6 +707,7 @@ export default function Studio() {
                 onPick={(engine, model) => act(() => api.chatPick(project.id, engine, model))}
                 onAccept={() => act(() => api.chatAccept(project.id))}
                 onClose={() => act(() => api.chatClose(project.id))}
+                onClearCaches={(dirs) => act(() => api.clearCaches(project.id, chat.view.id, dirs))}
                 onConvert={(name) => act(async () => { const made = await api.chatConvert(project.id, name); openRequirement(made.id); })}
               />
             ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>)
@@ -737,6 +738,7 @@ export default function Studio() {
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
                   onDiscardLeftover={() => act(() => api.discardLeftover(project.id, detail.view.summary.id))}
+                  onClearCaches={(dirs) => act(() => api.clearCaches(project.id, detail.view.summary.id, dirs))}
                   onWithdraw={() => act(() => api.withdraw(project.id, detail.view.summary.id))}
                   onKeep={() => act(() => api.tidyKeep(project.id, detail.view.summary.id))}
                   onFixCaseRefs={(ids) => act(() => api.fixCaseRefs(project.id, detail.view.summary.id, ids))}

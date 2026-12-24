@@ -9,6 +9,7 @@ use crate::implement::{self, Work};
 use crate::role::{self, Role, RoleConfig};
 use crate::session::{self, Approver, Mode, Request, git};
 use anyhow::{Context, Result, bail};
+use crewforge_engine::workspace::Bulk;
 use crewforge_store::app::{AppData, Event, Project};
 use crewforge_store::repo::Repo;
 use serde::Serialize;
@@ -54,6 +55,8 @@ pub struct View {
     pub using: Pick,
     /// 这个对话上一次执行用的引擎；还没执行过是空。和 `using` 不同就是换了厂商，会话接不上
     pub last_engine: String,
+    /// 工作区里成批的缓存文件，按目录汇总
+    pub caches: Vec<Bulk>,
 }
 
 /// 对话用的引擎和模型。按项目记住，只影响对话，不改“模型”页给角色的配置。
@@ -140,6 +143,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
         using: Pick { engine: using.engine, model: using.model },
         pick,
         last_engine,
+        caches: if id.is_empty() { Vec::new() } else { flow::caches_of(app, project, &id) },
         status: if id.is_empty() { String::new() } else { status_of(&events, &id) },
         reason: state.and_then(|s| s["reason"].as_str()).unwrap_or_default().into(),
         error: if id.is_empty() { String::new() } else { flow::stopped_because(app, project, &id)?.unwrap_or_default() },

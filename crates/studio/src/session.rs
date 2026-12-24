@@ -341,6 +341,16 @@ pub async fn run_as<A: Approver>(
         "error": if result.is_error { Some(result.error_reason()) } else { None },
     }))?;
 
+    // 成批的缓存文件先单独说清楚：不然会混进“改了不该改的文件”的长列表，或者真的被提交
+    if !read_only && !result.is_error {
+        let found = crewforge_engine::workspace::bulk(&worktree)?;
+        if !found.is_empty() {
+            let error = format!("没有提交，写好的内容都留着：{}", crewforge_engine::workspace::describe_bulk(&found));
+            app.append_event("run_failed", Some(&project.id), merge(&record, json!({"error": error})))?;
+            return Err(CommitRefused(error).into());
+        }
+    }
+
     let changed = changed_files(&worktree, &base).await?;
     let mut access = Vec::with_capacity(changed.len());
     for path in &changed {
@@ -586,7 +596,7 @@ pub fn resumable(app: &AppData, project: &Project, thread: &str) -> Result<Vec<R
 }
 
 /// 对话编号：v 加数字。
-fn is_chat(target: &str) -> bool {
+pub(crate) fn is_chat(target: &str) -> bool {
     target.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 

@@ -425,3 +425,23 @@ async fn switching_engines_carries_what_the_new_session_has_not_seen() {
     let all = std::fs::read_to_string(t.join("claude-messages")).unwrap();
     assert!(!all.lines().last().unwrap().contains("【提出人】"));
 }
+
+/// 对话里留下成批的缓存文件：停下说清楚，清掉后改动还在，再说一句就接着合并。
+#[tokio::test]
+async fn bulk_caches_left_by_a_chat_can_be_cleared_on_their_own() {
+    let mut f = fixture(true);
+    f.fake(&format!("{CHANGE}; mkdir -p node_modules/a; i=0; while [ $i -lt 300 ]; do : > node_modules/a/$i; i=$((i+1)); done"), "改好了");
+    assert!(f.send("f 返回 1").await.is_err());
+    let view = f.view();
+    assert!(view.error.contains("`node_modules` 多出 300 个文件"), "{}", view.error);
+    assert_eq!(view.caches.len(), 1);
+    assert!(!f.main_has("src/a.py"));
+
+    let dirs = [view.caches[0].dir.clone()];
+    flow::clear_caches(&mut f.app, &f.project, &view.id, &dirs).await.unwrap();
+    let after = f.view();
+    assert!(after.caches.is_empty() && after.error.is_empty(), "{}", after.error);
+    f.fake("true", "接着做完了");
+    f.send("继续").await.unwrap();
+    assert!(f.main_has("src/a.py") && !f.project.path.join("node_modules").exists());
+}

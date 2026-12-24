@@ -68,6 +68,8 @@ export interface View {
   waivers: string[];
   /** 需求工作区里没提交的改动（git status 的行）：执行中断或被停下时留下的 */
   leftover: string[];
+  /** 其中成批的缓存文件，按目录汇总，不再逐个列在 leftover 里 */
+  caches: Bulk[];
   /** 工作区停在合并到一半 */
   merging: boolean;
 }
@@ -78,6 +80,8 @@ export interface Detail {
   /** 架构师正在整理需求 */
   tidying: boolean;
 }
+/** 一个目录里成批多出来的文件；known：目录名是认得的缓存或构建产物 */
+export interface Bulk { dir: string; count: number; known: boolean }
 export interface ChatView {
   id: string;
   status: string;
@@ -93,6 +97,8 @@ export interface ChatView {
   pick: { engine: string; model: string };
   using: { engine: string; model: string };
   last_engine: string;
+  /** 工作区里成批的缓存文件 */
+  caches: Bulk[];
 }
 export interface ChatDetail { view: ChatView; running: boolean; activity: string[] }
 export interface MapNode { label: string; detail: string; note: string; children: MapNode[] }

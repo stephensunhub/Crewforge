@@ -722,6 +722,26 @@ pub async fn studio_discard_leftover(handle: AppHandle, studio: State<'_, Studio
     result
 }
 
+/// 只清掉需求或对话工作区里成批的缓存目录，写好的内容留着。正在执行或终端接管时不能清。
+#[tauri::command]
+pub async fn studio_clear_caches(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, dirs: Vec<String>) -> Result<()> {
+    // 对话在界面上用自己的编号（v1），执行登记用的是固定的一个
+    let slot = if requirement.starts_with('v') { CHAT.to_string() } else { requirement.clone() };
+    for key in [(project_id.clone(), slot), (project_id.clone(), requirement.clone())] {
+        if studio.0.lock().unwrap().running.contains(&key) {
+            return Err("正在执行，先停下再清".into());
+        }
+        if held(&handle, &key) {
+            return Err(HELD.into());
+        }
+    }
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    let result = flow::clear_caches(&mut app, &target, &requirement, &dirs).await.map(|_| ()).map_err(text);
+    let _ = handle.emit("studio://changed", ());
+    result
+}
+
 /// 自动让架构师整理一次需求（拆分、补前置建出新需求后；文档检查被别的需求文件挡住时）：建错的需求在需求页标出来，由人确认撤不撤。
 /// 已经在整理（或终端接管）时不再开一次；整理失败只记在整理页，不影响流程。
 fn tidy_after_new(handle: AppHandle, studio: Studio, project_id: String) {

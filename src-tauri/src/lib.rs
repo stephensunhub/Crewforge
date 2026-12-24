@@ -113,6 +113,7 @@ pub fn run() {
             studio::studio_decline_prereq,
             studio::studio_withdraw,
             studio::studio_discard_leftover,
+            studio::studio_clear_caches,
             studio::studio_tidy,
             studio::studio_tidy_view,
             studio::studio_tidy_apply,
