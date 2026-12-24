@@ -5,7 +5,7 @@
 // 三级运行：一条用例、一个需求、全部。
 import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
-import type { AiVerdict, BugItem, CaseGroup, Cases, LastRun, LayerResult, ProjectCase } from "./types";
+import type { AiVerdict, BugItem, CaseGroup, Cases, LastRun, LayerResult, LegacyCases, ProjectCase } from "./types";
 
 /** unit：单元测试（程序跑）；ai：集成测试（AI 跑） */
 export type Layer = "unit" | "ai";
@@ -76,14 +76,14 @@ function AiCell({ v }: { v: AiVerdict }) {
 }
 
 /** 两个按钮：跑单元测试（程序）、跑集成测试（AI）。 */
-function RunButtons({ running, last, onRun, what }: { running: Running; last: Record<Layer, LastRun | null>; onRun: (layer: Layer) => void; what: string }) {
+function RunButtons({ running, last, empty, onRun, what }: { /** 没有用例，没有东西可跑 */ empty: boolean; running: Running; last: Record<Layer, LastRun | null>; onRun: (layer: Layer) => void; what: string }) {
   return <>
     {(["unit", "ai"] as Layer[]).map((layer) => {
       const l = last[layer];
       return (
-        <button key={layer} className={`btn ${layer === "unit" ? "primary" : ""}`} disabled={!!running} onClick={() => onRun(layer)}
-          title={`${LAYER_HINT[layer]}。记下${what}的结果${l ? `。上次（${when(l.at)}）：${l.summary}` : ""}`}>
-          <LayerStatus layer={layer} running={running} last={l ?? undefined} /> {what}：跑{LAYER_NAME[layer]}测试
+        <button key={layer} className={`btn ${layer === "unit" ? "primary" : ""}`} disabled={!!running || empty} onClick={() => onRun(layer)}
+          title={empty ? "这里还没有用例，没有可以跑的" : `${LAYER_HINT[layer]}。记下${what}的结果${l ? `。上次（${when(l.at)}）：${l.summary}` : ""}`}>
+          <LayerStatus layer={layer} running={running} last={empty ? undefined : l ?? undefined} /> {what}：跑{LAYER_NAME[layer]}测试
         </button>
       );
     })}
@@ -91,7 +91,7 @@ function RunButtons({ running, last, onRun, what }: { running: Running; last: Re
 }
 
 /** group：空是全部；业务功能名；或 BY_REQUIREMENT + 需求编号。 */
-export function CasesPage({ cases, group, running, onRun, onStop }: { cases: Cases; group: string; running: Running; onRun: (layer: Layer, scope?: Scope) => void; onStop: () => void }) {
+export function CasesPage({ cases, group, running, onRun, onStop, onMigrate, onOpenRequirement }: { cases: Cases; group: string; running: Running; /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void; onRun: (layer: Layer, scope?: Scope) => void; onStop: () => void }) {
   const requirement = group.startsWith(BY_REQUIREMENT) ? group.slice(BY_REQUIREMENT.length) : "";
   const named = cases.requirements.find((r) => r.id === requirement);
   // 按需求看时，各业务功能里只留属于这个需求的用例
@@ -113,14 +113,14 @@ export function CasesPage({ cases, group, running, onRun, onStop }: { cases: Cas
           </span>
         </div>
         <div className="studio-actions">
-          <RunButtons running={running} last={last} onRun={(layer) => onRun(layer, requirement ? { requirement } : undefined)} what={requirement ? "这个需求" : "全部"} />
+          <RunButtons empty={all.length === 0} running={running} last={last} onRun={(layer) => onRun(layer, requirement ? { requirement } : undefined)} what={requirement ? "这个需求" : "全部"} />
         </div>
       </div>
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
         {running?.layer === "ai" && <div className="note">AI 正在跑集成测试，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止 AI 测试：这次不记结果，测试用的工作区还原" aria-label="停止 AI 测试"><StateIcon name="stop" /> 停止</button></div>}
         {running?.layer === "unit" && <div className="note">正在跑单元测试，已用 <Elapsed since={running.since} />。跑完这里会显示结果。</div>}
-        {!running && (["unit", "ai"] as Layer[]).map((layer) => {
+        {!running && all.length > 0 && (["unit", "ai"] as Layer[]).map((layer) => {
           const l = last[layer];
           return l && <div key={layer} className={`note ${l.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>{LAYER_NAME[layer]}测试（{when(l.at)}）：{l.summary}{l.cost_usd != null ? `，约 $${l.cost_usd.toFixed(2)}` : ""}</div>;
         })}
@@ -129,8 +129,9 @@ export function CasesPage({ cases, group, running, onRun, onStop }: { cases: Cas
           {cases.unit_command
             ? <>项目自己的单元测试已经接入，每个需求合并前都会运行 <code>{cases.unit_command}</code>；它们没有用例编号，所以不在这里显示，也不能从这一页单独运行。</>
             : <>单元测试也还没接入，可以在“规范”标签的“门禁状态”里看。</>}
-          <br />做需求时测试角色会写用例，合并后出现在这里。项目里已有的用例文档可以提一个需求，按 Crewforge 的格式迁到 docs/用例/。
+          <br />做需求时测试角色会写用例，合并后出现在这里。{cases.legacy.length > 0 && "项目里已有的用例文档可以从下面迁过来。"}
         </div>}
+        {!group && cases.legacy.length > 0 && <Legacy docs={cases.legacy} onMigrate={onMigrate} onOpen={onOpenRequirement} />}
         {shown.map((g) => <Group key={g.name} group={g} titled={!group || !!requirement} running={running} onRun={(layer, id) => onRun(layer, { case: id })} />)}
         <div className="hint">
           单元测试由程序跑单元门禁的命令；集成测试由 AI 像用户一样操作真实的产品，和用例不一致就提 bug（在“bug”里点修复交给开发）。每条用例的图标看它的结论：单元用例看单元测试，集成用例看 AI。
@@ -138,6 +139,43 @@ export function CasesPage({ cases, group, running, onRun, onStop }: { cases: Cas
         </div>
       </div>
     </>
+  );
+}
+
+/** 预填给迁移需求的内容。 */
+export function migration(d: LegacyCases) {
+  // 原编号正好是 C-功能-001 这种写法时不写出来：需求里不能引用主分支上还没有的用例
+  const range = [d.first, d.last].some((id) => id.startsWith("C-")) ? "" : d.count > 1 ? `（${d.first} 到 ${d.last}）` : `（${d.first}）`;
+  return {
+    name: `迁移用例：${d.name}`,
+    goal: `把 ${d.path} 里的 ${d.count} 条用例${range}迁到 docs/用例/${d.name}.md，按 Crewforge 的用例格式写。\n`
+      + "- 原编号写在每条用例的正文里；前置、步骤、预期、清理，和文件开头的公共前置、规则说明都保留。\n"
+      + "- 要像用户一样操作产品来验证的写“集成”，用测试代码验证的写“单元”。\n"
+      + "- 只迁移，不改规则；和代码不一致的列出来由我定。\n"
+      + "- 迁完后旧文件只留一句说明和指向新位置的链接。不改业务代码和测试代码。",
+  };
+}
+
+/** 导入的项目里还没迁过来的用例文档。按文件名和编号找的，只是建议。 */
+function Legacy({ docs, onMigrate, onOpen }: { docs: LegacyCases[]; onMigrate: (d: LegacyCases) => void; onOpen: (id: string) => void }) {
+  return (
+    <section className="case-group">
+      <h3>还没迁过来的用例文档 <span className="hint">{docs.length} 份，共 {docs.reduce((n, d) => n + d.count, 0)} 条</span></h3>
+      <div className="hint">建议一次迁一份，方便逐份核对。点“迁移”只会填好一个新需求，你看过再提交。这里按文件名和编号找，可能有漏的，漏掉的可以自己提需求。</div>
+      <table className="md-table case-table">
+        <thead><tr><th>文档</th><th>条数</th><th>原编号</th><th></th></tr></thead>
+        <tbody>{docs.map((d) => (
+          <tr key={d.path}>
+            <td><b>{d.name}</b><div className="hint">{d.path}</div></td>
+            <td>{d.count}</td>
+            <td>{d.count > 1 ? `${d.first} 到 ${d.last}` : d.first}</td>
+            <td style={{ whiteSpace: "nowrap" }}>{d.requirement
+              ? <button className="link" onClick={() => onOpen(d.requirement)}><StateIcon name="forward" /> 需求 {d.requirement} 正在迁</button>
+              : <button className="btn" onClick={() => onMigrate(d)} title="填好一个迁移需求，你看过再提交"><StateIcon name="forward" /> 迁移</button>}</td>
+          </tr>
+        ))}</tbody>
+      </table>
+    </section>
   );
 }
 

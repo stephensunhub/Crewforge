@@ -12,7 +12,7 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
-import { BY_REQUIREMENT, BugsPage, CasesPage, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
+import { BY_REQUIREMENT, BugsPage, CasesPage, migration, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { TidyPage } from "./Tidy";
@@ -311,7 +311,10 @@ export default function Studio() {
     if (project !== projectId) openProject(project);
     if (item === IMPORT) setPage(""); else if (item === CHAT) openChat(); else { openRequirement(item); setRightOpen(true); }
   };
-  const newRequirement = () => { setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
+  /** 新需求里预填的内容（从用例页点“迁移”来的）；key 变了输入框才会换成新内容 */
+  const [prefill, setPrefill] = useState<{ key: number; name: string; goal: string }>({ key: 0, name: "", goal: "" });
+  const draftRequirement = (name: string, goal: string) => { setPrefill((old) => ({ key: old.key + 1, name, goal })); setTab("需求"); setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
+  const newRequirement = () => { if (prefill.goal) setPrefill((old) => ({ key: old.key + 1, name: "", goal: "" })); setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
     setPage("");
     if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(SES) || shown.startsWith(CAS))) setShown("req");
@@ -629,7 +632,7 @@ export default function Studio() {
             : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
             : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
-            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onRun={(layer, scope) => runCasesLayer(layer, scope)}
+            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onRun={(layer, scope) => runCasesLayer(layer, scope)}
               onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
             : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} projectId={project.id} onGatesApplied={openChat} onGoScaffold={() => { setTab("总体设计"); setPage(""); setRightOpen(true); }} onError={fail} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
@@ -707,7 +710,7 @@ export default function Studio() {
               />
             ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>)
               : composing || (!detail && requirements.length === 0) ? (
-                <NewRequirement key={project.id} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); openRequirement(made.id); })} />
+                <NewRequirement key={`${project.id}/${prefill.key}`} initial={prefill} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); setPrefill((old) => ({ key: old.key + 1, name: "", goal: "" })); openRequirement(made.id); })} />
               ) : detail ? (
                 <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}

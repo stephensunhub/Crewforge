@@ -13,6 +13,7 @@ pub mod gates;
 pub mod implement;
 pub mod import;
 pub mod manage;
+pub mod legacy_cases;
 pub mod maps;
 pub mod prompt;
 pub mod results;

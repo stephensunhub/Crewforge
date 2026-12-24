@@ -285,10 +285,10 @@ function Composer({ draft, placeholder, onSubmit, children, disabled = false }: 
 /** 需求名放进文件名，去掉不能用的字符。 */
 const nameFrom = (goal: string) => goal.split("\n")[0].replace(/[\\/:*?"<>|#\s]+/g, "").slice(0, 16);
 
-export function NewRequirement({ onCreate }: { onCreate: (name: string, level: string, goal: string) => Promise<void> | void }) {
-  const draft = useDraft();
+export function NewRequirement({ initial, onCreate }: { /** 预填的名称和目标，看过再提交 */ initial?: { name: string; goal: string }; onCreate: (name: string, level: string, goal: string) => Promise<void> | void }) {
+  const draft = useDraft(initial?.goal);
   const goal = draft.full;
-  const [name, setName] = useState("");
+  const [name, setName] = useState(initial?.name ?? "");
   const [level, setLevel] = useState("M");
   const [busy, setBusy] = useState(false);
   const finalName = name.trim() || nameFrom(goal);

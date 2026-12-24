@@ -28,7 +28,9 @@ export interface CaseGroup { name: string; path: string; items: ProjectCase[] }
 /** 最近一次运行的概况：summary 是“通过 30，失败 4”或“没跑起来…”；ok 是跑成了且没有失败 */
 export interface LastRun { at: number; ok: boolean; summary: string; cost_usd: number | null }
 /** unit_last：单元测试（程序跑）；ai_last：集成测试（AI 跑） */
-export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; error: string; unit_last: LastRun | null; ai_last: LastRun | null; /** 单元门禁运行的命令；没接入是空 */ unit_command: string }
+export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; error: string; unit_last: LastRun | null; ai_last: LastRun | null; /** 单元门禁运行的命令；没接入是空 */ unit_command: string; /** 导入的项目里还没迁过来的用例文档；新项目总是空的 */ legacy: LegacyCases[] }
+/** first、last：第一条和最后一条的原编号；requirement：已经有没做完的迁移需求时它的编号 */
+export interface LegacyCases { path: string; name: string; count: number; first: string; last: string; requirement: string }
 /** bug：AI 集成测试发现和用例不一致时提的。status：未修复 | 修复中 | 待验证 | 已关闭 */
 export interface BugItem { id: string; name: string; case: string; status: string; path: string; body: string }
 export interface View {

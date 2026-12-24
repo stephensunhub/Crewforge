@@ -56,6 +56,8 @@ pub struct View {
     pub ai_last: Option<LastRun>,
     /// 单元门禁运行的命令；没接入是空。没有用例时靠它说明项目其实有测试
     pub unit_command: String,
+    /// 导入的项目里还没迁过来的用例文档；新项目总是空的
+    pub legacy: Vec<crate::legacy_cases::Legacy>,
 }
 
 /// 最近一次测试的概况。
@@ -129,10 +131,12 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     let ai_last = ai_runs.last().map(ai_summary);
     // 门禁配置读不出来时当作没接入，具体的错误在规范页看
     let unit_command = crate::implement::unit_command(&project.path).ok().flatten().unwrap_or_default();
+    // 只是建议，找不成不影响看用例
+    let legacy = crate::legacy_cases::find(app, project).unwrap_or_default();
     // 用例格式写坏时别让整页打不开，原因显示在页面上
     let cases = match repo.cases() {
         Ok(all) => all,
-        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), error: format!("{e:#}"), unit_last: unit_summary(&runs, &[]), ai_last, unit_command }),
+        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), error: format!("{e:#}"), unit_last: unit_summary(&runs, &[]), ai_last, unit_command, legacy }),
     };
     let unit_ids: Vec<String> = cases.iter().filter(|c| c.kind == CaseKind::Unit).map(|c| c.id.clone()).collect();
     let unit_last = unit_summary(&runs, &unit_ids);
@@ -168,7 +172,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
             .collect();
         groups.push(Group { name, path, items });
     }
-    Ok(View { groups, requirements, error: String::new(), unit_last, ai_last, unit_command })
+    Ok(View { groups, requirements, error: String::new(), unit_last, ai_last, unit_command, legacy })
 }
 
 /// 这次运行的范围（全部的不写）：“只跑了需求 001：”“只跑了 C-退款-001：”。

@@ -803,3 +803,39 @@ async fn an_architect_that_has_nothing_to_change_is_not_asked_again() {
     assert_eq!(f.messages().len(), 2, "{error}");
     assert!(error.contains("没有改文件") && error.contains("写好了") && error.contains("连不上数据库"), "{error}");
 }
+
+/// 用例页：导入的项目列出还没迁的用例文档，迁完自动消失；新项目没有。
+#[tokio::test]
+async fn imported_projects_list_case_documents_until_they_are_migrated() {
+    use crewforge_studio::cases;
+    let mut f = Fixture::new();
+    let old = "docs/测试/用例/03-撮合规则.md";
+    let table = "# 撮合\n\n| 编号 | 标题 |\n|---|---|\n| MA-01 | 时间优先 |\n| MA-02 | 价格优先 |\n";
+    let fresh = f.project();
+    commit(&fresh.path, &[(old, table)]);
+    assert!(cases::view(&f.app, &fresh).unwrap().legacy.is_empty(), "不是导入的不列");
+
+    let dir = f.plain(&[(old, table), ("docs/测试/用例/README.md", "说明，见 MA-01\n")]);
+    let project = import::start(&mut f.app, &f.company.id, basics("老项目", "", ""), &dir).await.unwrap();
+    let project = f.app.finish_import(&project.id).unwrap();
+    let found = cases::view(&f.app, &project).unwrap().legacy;
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].name.as_str(), found[0].count, found[0].first.as_str(), found[0].last.as_str(), found[0].requirement.as_str()), ("撮合规则", 2, "MA-01", "MA-02", ""));
+
+    let made = flow::create_requirement(&project, "迁移用例：撮合规则", "M", &format!("把 {old} 里的 2 条用例迁到 docs/用例/撮合规则.md")).await.unwrap();
+    assert_eq!(cases::view(&f.app, &project).unwrap().legacy[0].requirement, made.id, "已经在迁的指过去，不重复建");
+    commit(&dir, &[(old, "已迁到 [撮合规则](../../用例/撮合规则.md)\n")]);
+    assert!(cases::view(&f.app, &project).unwrap().legacy.is_empty());
+}
+
+/// 真实仓库里能找到哪些用例文档，只看不写（用法同 real_repository_preflight，要先导入过）。
+#[tokio::test]
+#[ignore = "要用 CREWFORGE_TRY_REPO 指定已导入的仓库"]
+async fn real_repository_legacy_cases() {
+    let app = AppData::open(AppData::default_root().unwrap()).unwrap();
+    let path = std::env::var("CREWFORGE_TRY_REPO").unwrap();
+    let project = app.projects().unwrap().into_iter().find(|p| p.path == Path::new(&path)).expect("没有登记这个项目");
+    for l in crewforge_studio::cases::view(&app, &project).unwrap().legacy {
+        println!("{l:?}");
+    }
+}
