@@ -1030,6 +1030,7 @@ async fn leftover_changes_and_a_half_done_merge_can_be_discarded() {
     let view = f.view();
     assert_eq!(view.leftover.len(), 2, "{:?}", view.leftover);
     assert!(!view.error.is_empty());
+    assert!(!view.leftover_progress, "有角色写的内容");
     let dropped = flow::discard_leftover(&mut f.app, &f.project, "001").await.unwrap();
     assert_eq!(dropped.len(), 2);
     assert_eq!(git(&dir, &["status", "--porcelain"]), "");
@@ -1154,4 +1155,42 @@ async fn a_running_check_can_be_stopped_and_continued() {
     std::fs::remove_file(&slow).unwrap();
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+}
+
+/// 只剩系统没存上的进度时认得出来（界面说清内容没丢）；混进任何别的改动就不算。
+#[tokio::test]
+async fn leftover_progress_is_told_apart_from_written_content() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    let dir = worktree(&f);
+    let edit = |glob: &str, from: &str, to: &str| {
+        let path = std::fs::read_dir(dir.join(glob)).unwrap().map(|e| e.unwrap().path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with("001-")).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{text}");
+        std::fs::write(path, text.replacen(from, to, 1)).unwrap();
+    };
+    assert!(!f.view().leftover_progress, "干净的不算");
+    edit("docs/需求", "状态：测试", "状态：测试\n批准：2026-12-24");
+    edit("docs/任务", "- [x] 001-1", "- [~] 001-1");
+    let view = f.view();
+    assert!(view.leftover_progress && view.leftover.len() == 2, "{:?}", view.leftover);
+    let err = format!("{:#}", f.run().await.unwrap_err());
+    assert!(err.contains("还没提交") && err.contains("docs/需求/001-退款.md") && !err.contains("worktrees"), "不甩内部路径：{err}");
+
+    edit("docs/任务", "实现（", "实现别的（");
+    assert!(!f.view().leftover_progress, "任务内容变了");
+    edit("docs/任务", "实现别的（", "实现（");
+    edit("docs/需求", "级别：M", "级别：S");
+    assert!(!f.view().leftover_progress, "需求内容变了");
+    edit("docs/需求", "级别：S", "级别：M");
+    assert!(f.view().leftover_progress);
+    write(&dir, "src/新.py", "x = 1\n");
+    assert!(!f.view().leftover_progress, "有新文件");
+    std::fs::remove_file(dir.join("src/新.py")).unwrap();
+
+    flow::discard_leftover(&mut f.app, &f.project, "001").await.unwrap();
+    assert!(f.view().error.is_empty());
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "清掉后能接着走");
 }

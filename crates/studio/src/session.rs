@@ -289,7 +289,7 @@ pub async fn run_as<A: Approver>(
     let merging = if mode == Mode::Merge { Some(merging(&worktree).await?) } else { None };
     let dirty = git(&worktree, &["status", "--porcelain"]).await?;
     if merging.is_none() && !dirty.is_empty() && last_run(app, &project.id, requirement)? != Some((target.to_string(), role.key().to_string())) {
-        bail!("工作区 {} 有上一次留下的未提交改动，请先处理：\n{dirty}", worktree.display());
+        bail!("上一个角色留下了没提交的改动，这一步换了角色，不能算到它头上，请先处理这些文件：\n{}", crate::flow::changed_names(&dirty));
     }
     // 有遗留改动时，核对范围要包含它们
     let base = git(&worktree, &["rev-parse", "HEAD"]).await?;

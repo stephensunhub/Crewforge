@@ -84,6 +84,34 @@ fn leftover_of(worktree: &Path) -> (Vec<String>, bool) {
     (dirty, merging)
 }
 
+/// 没提交的只是系统自己记的进度（需求的状态和批准日期、任务的勾选），没有角色写的内容：丢掉也不损失什么，系统会重新记。
+/// 拿不准就当作不是。
+fn only_progress(worktree: &Path, id: &str, leftover: &[String]) -> bool {
+    let ours = |path: &str| path.starts_with(&format!("docs/需求/{id}-")) || path.starts_with(&format!("docs/任务/{id}-"));
+    if leftover.is_empty() || !leftover.iter().all(|line| line[..2.min(line.len())].trim() == "M" && line.get(3..).is_some_and(|p| ours(p.trim_matches('"')))) {
+        return false;
+    }
+    let Ok(diff) = read_git(worktree, &["diff", "-U0", "--no-color", "--no-ext-diff", "HEAD"]) else { return false };
+    // 任务行只看勾选以外的部分有没有变；阻塞原因也是系统写的
+    let task = |line: &str| line.strip_prefix("- [").and_then(|l| l.split_once(']')).map(|(_, rest)| rest.split(" 阻塞：").next().unwrap_or_default().trim().to_string());
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    for line in diff.lines().filter(|l| !l.starts_with("--- ") && !l.starts_with("+++ ")) {
+        let (side, text) = match line.split_at_checked(1) {
+            Some(("-", text)) => (&mut before, text),
+            Some(("+", text)) => (&mut after, text),
+            _ => continue,
+        };
+        if text.starts_with("状态：") || text.starts_with("批准：") {
+            continue;
+        }
+        match task(text) {
+            Some(task) => side.push(task),
+            None => return false,
+        }
+    }
+    before == after
+}
+
 /// 丢弃需求工作区里没提交的改动（执行中断、被停下或解决冲突到一半时留下的）：合并到一半的先中止，
 /// 再把文件还原到最近一次提交、删掉没跟踪的新文件（.gitignore 忽略的不动）。返回丢掉的改动。
 /// 只动这个需求的工作区，不动主目录；状态不变，之后点继续从最近一次提交接着走。调用方要先确认没有在执行。
@@ -277,6 +305,8 @@ pub struct View {
     pub waivers: Vec<String>,
     /// 需求工作区里没提交的改动（`git status --porcelain` 的行）：执行中断或被停下时留下的。没有工作区或干净时是空
     pub leftover: Vec<String>,
+    /// `leftover` 只是系统没存上的进度，没有角色写的内容
+    pub leftover_progress: bool,
     /// 其中成批的缓存文件，按目录汇总（它们不再逐个列在 `leftover` 里）
     pub caches: Vec<Bulk>,
     /// 工作区停在合并到一半（解决冲突时被中断）
@@ -449,6 +479,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         let path = line.get(3..).unwrap_or_default().trim_start_matches('"');
         !caches.iter().any(|b| path.strip_prefix(b.dir.as_str()).is_some_and(|rest| rest.starts_with('/')))
     });
+    let leftover_progress = !merging && caches.is_empty() && only_progress(&dir, id, &leftover);
     let arch_task = repo.tasks(id)?.into_iter().find(|t| t.state == TaskState::Blocked && t.blocked.as_deref().is_some_and(|b| b.starts_with(ARCH_PREFIX)));
     let merge_resolved = {
         let events = app.events()?.events;
@@ -489,6 +520,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         assessment,
         merge_resolved,
         leftover,
+        leftover_progress,
         caches,
         merging,
         decisions: {
@@ -1679,9 +1711,15 @@ pub(crate) async fn ensure_clean(worktree: &Path) -> Result<()> {
     let args: &[&str] = if main { &["status", "--porcelain", "--untracked-files=no"] } else { &["status", "--porcelain"] };
     let dirty = git(worktree, args).await?;
     if !dirty.is_empty() {
-        bail!("工作区 {} 有未提交的改动：\n{dirty}", worktree.display());
+        let place = if main { format!("项目主目录（{}）里", worktree.display()) } else { String::new() };
+        bail!("{place}有文件改了但还没提交，要先处理它们才能往下走：\n{}", changed_names(&dirty));
     }
     Ok(())
+}
+
+/// `git status --porcelain` 的输出只留文件名，给人看。
+pub(crate) fn changed_names(status: &str) -> String {
+    status.lines().map(|l| l.trim_start().split_once(' ').map_or(l, |(_, path)| path.trim_start())).collect::<Vec<_>>().join("\n")
 }
 
 /// 只提交这一个文件；没有变化时什么都不做。

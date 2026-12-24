@@ -142,7 +142,7 @@ async fn files_outside_the_role_are_not_committed() {
 
     f.fake("true");
     let blocked = f.run("001", Role::Developer, "实现", &deny).await.unwrap_err().to_string();
-    assert!(blocked.contains("未提交改动"), "{blocked}");
+    assert!(blocked.contains("没提交的改动"), "{blocked}");
 
     // 原来的角色返工：续接会话，清掉越界文件后提交
     f.fake("rm -r src");

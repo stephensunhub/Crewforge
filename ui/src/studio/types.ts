@@ -68,6 +68,8 @@ export interface View {
   waivers: string[];
   /** 需求工作区里没提交的改动（git status 的行）：执行中断或被停下时留下的 */
   leftover: string[];
+  /** 没提交的只是系统没存上的进度，没有角色写的内容 */
+  leftover_progress: boolean;
   /** 其中成批的缓存文件，按目录汇总，不再逐个列在 leftover 里 */
   caches: Bulk[];
   /** 工作区停在合并到一半 */

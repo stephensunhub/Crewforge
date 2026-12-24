@@ -572,13 +572,24 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         )}
         <Transcript entries={entries} live={live} running={running} />
         {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
-        {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
+        {!running && view.error && !view.leftover_progress && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && <Caches found={view.caches} after="点继续接着走" onClear={onClearCaches} />}
-        {!running && (view.leftover.length > 0 || view.merging) && (
+        {!running && view.leftover_progress && (
           <div className="note warn">
-            {view.merging ? "工作区停在合并到一半（解决冲突时被中断）。" : "工作区里有上一次执行留下、没提交的改动（执行被中断或停下）。"}
-            点继续时同一个角色会接着处理；换了一步、被挡住时可以丢弃，从最近一次提交接着走。
-            {view.leftover.length > 0 && <details className="chat-fold"><summary>{view.leftover.length} 个文件</summary><pre>{view.leftover.join("\n")}</pre></details>}
+            <b>内容都已保存，只差系统的一条进度没记上。</b>
+            <div>系统上次记录进度时被打断了，所以停在这里。先清掉这条记录，再点下面的“继续”，系统会重新记上。设计、用例、代码都不受影响。</div>
+            <details className="chat-fold"><summary>查看停下的原因</summary><pre>{[view.error, ...view.leftover.map((l) => l.slice(3))].filter(Boolean).join("\n")}</pre></details>
+            <button className="btn primary" onClick={onDiscardLeftover} title="只清掉没记上的进度"><StateIcon name="refresh" /> 清掉这条进度记录</button>
+          </div>
+        )}
+        {!running && !view.leftover_progress && (view.leftover.length > 0 || view.merging) && (
+          <div className="note warn">
+            <b>{view.merging ? "上次解决合并冲突时被打断，合并只做了一半。" : `上次执行停下时，有 ${view.leftover.length} 个文件改了但还没保存（提交）。`}</b>
+            <ul>
+              <li>想留着：点下面的“继续”，由上次那个角色接着做完。</li>
+              <li>不想要，或点了继续还是停在这里：点“{view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}”，回到上次保存的样子。丢掉的找不回来，已保存的内容不受影响。</li>
+            </ul>
+            {view.leftover.length > 0 && <details className="chat-fold"><summary>查看这 {view.leftover.length} 个文件</summary><pre>{view.leftover.map((l) => l.slice(3)).join("\n")}</pre></details>}
             <button className="btn danger" onClick={() => { if (window.confirm(`${view.merging ? "中止这次合并，并" : ""}丢弃需求工作区里没提交的改动？\n\n${view.leftover.slice(0, 20).join("\n")}${view.leftover.length > 20 ? `\n……共 ${view.leftover.length} 个` : ""}${view.caches.map((b) => `\n${b.dir}（${b.count} 个文件）`).join("")}\n\n这些改动找不回来；已经提交的内容和主目录都不动。`)) onDiscardLeftover(); }} title="丢弃没提交的改动" aria-label="丢弃没提交的改动"><StateIcon name="trash" /> {view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}</button>
           </div>
         )}
