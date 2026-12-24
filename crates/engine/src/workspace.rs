@@ -28,17 +28,28 @@ pub struct Bulk {
     pub known: bool,
 }
 
+/// 同步地读 git（界面看进度用），返回 stdout，中文路径不转义。看进度随时会和流程的提交同时发生，
+/// 所以不许 git 顺手更新索引：那会占住 index.lock，让正在进行的提交失败。看状态都走这里，不要另起 git。
+pub fn read_git(dir: &Path, args: &[&str]) -> Result<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "core.quotepath=false"])
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .context("无法运行 git，请确认已安装 git")?;
+    if !out.status.success() {
+        bail!("git {} 失败: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// 找出工作区里成批的新文件（没跟踪的，和已暂存但没提交过的）。只报最近一次提交里没有的目录，所以清掉它不会丢已提交的内容。
 /// 认得的缓存目录报到那一层；认不出来的报文件仍然太多的最里面一层，免得把旁边写好的内容也算进去。
 pub fn bulk(worktree: &Path) -> Result<Vec<Bulk>> {
     use std::collections::{BTreeMap, HashSet};
-    let list = |args: &[&str]| -> Result<Vec<String>> {
-        let out = std::process::Command::new("git").arg("-C").arg(worktree).args(args).env("GIT_OPTIONAL_LOCKS", "0").output().context("无法运行 git，请确认已安装 git")?;
-        if !out.status.success() {
-            bail!("git {} 失败: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim());
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
-    };
+    let list = |args: &[&str]| -> Result<Vec<String>> { Ok(read_git(worktree, args)?.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect()) };
     let mut files = list(&["ls-files", "--others", "--exclude-standard", "-z"])?;
     // 提交失败时文件已经暂存了。合并停在一半时，暂存的新文件是对方分支带来的，不算
     if list(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_err() {

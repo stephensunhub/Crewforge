@@ -11,7 +11,7 @@ use crate::role::Role;
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
 use crewforge_engine::provider::claude::AgentEvent;
-use crewforge_engine::workspace::{Bulk, WorkspaceManager};
+use crewforge_engine::workspace::{Bulk, WorkspaceManager, read_git};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::{NewRequirement, Repo, Requirement, Task, TaskState, Verify};
 use serde::{Deserialize, Serialize};
@@ -79,9 +79,8 @@ pub fn finished(status: &str) -> bool {
 
 /// 工作区里没提交的改动和是否停在合并中。读不出来时当作干净：这只是给人看的提示，不挡流程。
 fn leftover_of(worktree: &Path) -> (Vec<String>, bool) {
-    let run = |args: &[&str]| std::process::Command::new("git").arg("-c").arg("core.quotepath=false").args(args).current_dir(worktree).output().ok();
-    let dirty = run(&["status", "--porcelain"]).filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_string).collect()).unwrap_or_default();
-    let merging = run(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_some_and(|o| o.status.success());
+    let dirty = read_git(worktree, &["status", "--porcelain"]).map(|out| out.lines().map(str::to_string).collect()).unwrap_or_default();
+    let merging = read_git(worktree, &["rev-parse", "-q", "--verify", "MERGE_HEAD"]).is_ok();
     (dirty, merging)
 }
 

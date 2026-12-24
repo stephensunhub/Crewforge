@@ -1336,3 +1336,25 @@ async fn bulk_caches_are_explained_and_cleared_while_the_work_is_kept() {
     assert_eq!(git(&worktree, &["status", "--porcelain"]), "");
     assert!(!git(&worktree, &["ls-files"]).contains(".pnpm-store"));
 }
+
+/// 看进度只读不写：界面随时会刷新，这时 git status 顺手更新索引会占住 index.lock，
+/// 同一工作区里系统正好在提交就报“index.lock: File exists”停下（多个需求一起跑时真实发生过）。
+#[tokio::test]
+async fn viewing_progress_never_writes_the_index() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    let index = std::path::PathBuf::from(git(&worktree, &["rev-parse", "--path-format=absolute", "--git-path", "index"]));
+    // 内容没变、只有修改时间变了：普通的 git status 会借机重写索引
+    let design = worktree.join("docs/设计/001-退款.md");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&design).unwrap().set_modified(old).unwrap();
+    let before = std::fs::read(&index).unwrap();
+    assert!(f.view().leftover.is_empty());
+    assert!(std::fs::read(&index).unwrap() == before, "看进度时改写了索引");
+    git(&worktree, &["status", "--porcelain"]);
+    assert!(std::fs::read(&index).unwrap() != before, "夹具有效：不加限制的 git status 确实会改写");
+}
