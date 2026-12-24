@@ -1267,6 +1267,15 @@ pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, proj
     start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(message))
 }
 
+/// 选对话用的引擎和模型（按项目记住，不改角色的配置）；引擎传空恢复跟随开发角色。
+#[tauri::command]
+pub async fn studio_chat_pick(studio: State<'_, Studio>, project_id: String, engine: String, model: String) -> Result<()> {
+    chat_idle(&studio, &project_id)?;
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    vibe::pick(&mut app, &target, &engine, &model).map_err(text)
+}
+
 #[tauri::command]
 pub async fn studio_chat_accept(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
     start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::ChatAccept)

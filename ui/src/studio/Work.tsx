@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
+import { ModelPicker } from "./ModelPicker";
 import { api } from "./api";
 import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
@@ -658,12 +659,14 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
   );
 }
 
-export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onClose, onConvert }: {
+export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAccept, onClose, onConvert }: {
   detail: ChatDetail;
   entries: Entry[];
   live: Live;
   onStop: () => void;
   onSend: (message: string) => Promise<void> | void;
+  /** 换厂商或模型；engine 传空恢复跟随开发角色 */
+  onPick: (engine: string, model: string) => void;
   onAccept: () => void;
   onClose: () => void;
   onConvert: (name: string) => void;
@@ -717,6 +720,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onAccept, onCl
           <div className="hint">转成需求后走设计、用例、拆任务、核对，每步点继续；这里改过的代码不带过去。</div>
         </div>
       )}
+      {!locked && <ModelPicker view={view} disabled={running} onPick={onPick} />}
       <Composer draft={draft} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
         {view.id && <button className="link" disabled={running} onClick={onClose} title={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"} aria-label={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}><StateIcon name="x" /></button>}
         <span className="spacer" />

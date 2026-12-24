@@ -106,7 +106,7 @@ pub(crate) fn is_test(path: &str) -> bool {
 }
 
 /// 能选的执行引擎。
-const ENGINES: [&str; 4] = ["claude", "copilot", "codex", "antigravity"];
+pub(crate) const ENGINES: [&str; 4] = ["claude", "copilot", "codex", "antigravity"];
 
 /// 角色用什么执行；应用数据目录的 roles.toml，没写的用默认。
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -98,6 +98,8 @@ export const api = {
   archDiscard: (projectId: string) => invoke<void>("studio_arch_discard", { projectId }),
   chat: (projectId: string) => invoke<ChatDetail>("studio_chat", { projectId }),
   chatSend: (projectId: string, message: string) => invoke<void>("studio_chat_send", { projectId, message }),
+  /** 对话用的厂商和模型，按项目记住；engine 传空恢复跟随开发角色 */
+  chatPick: (projectId: string, engine: string, model: string) => invoke<void>("studio_chat_pick", { projectId, engine, model }),
   chatAccept: (projectId: string) => invoke<void>("studio_chat_accept", { projectId }),
   chatClose: (projectId: string) => invoke<void>("studio_chat_close", { projectId }),
   chatConvert: (projectId: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, name }),

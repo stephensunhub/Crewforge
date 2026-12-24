@@ -704,6 +704,7 @@ export default function Studio() {
                 live={lives[`${project.id}/${CHAT}`] ?? QUIET}
                 onStop={() => act(() => api.stop(project.id, chat.view.id))}
                 onSend={(message) => act(() => api.chatSend(project.id, message))}
+                onPick={(engine, model) => act(() => api.chatPick(project.id, engine, model))}
                 onAccept={() => act(() => api.chatAccept(project.id))}
                 onClose={() => act(() => api.chatClose(project.id))}
                 onConvert={(name) => act(async () => { const made = await api.chatConvert(project.id, name); openRequirement(made.id); })}

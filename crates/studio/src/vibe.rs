@@ -6,7 +6,7 @@
 
 use crate::flow::{self, Observer, Summary};
 use crate::implement::{self, Work};
-use crate::role::{self, Role};
+use crate::role::{self, Role, RoleConfig};
 use crate::session::{self, Approver, Mode, Request, git};
 use anyhow::{Context, Result, bail};
 use crewforge_store::app::{AppData, Event, Project};
@@ -48,6 +48,20 @@ pub struct View {
     pub protected: Vec<String>,
     /// 等人决定时的改动内容，由宿主按需填
     pub diff: String,
+    /// 这个项目的对话单独选的引擎和模型；引擎为空表示跟随开发角色
+    pub pick: Pick,
+    /// 下一次发话实际会用的
+    pub using: Pick,
+    /// 这个对话上一次执行用的引擎；还没执行过是空。和 `using` 不同就是换了厂商，会话接不上
+    pub last_engine: String,
+}
+
+/// 对话用的引擎和模型。按项目记住，只影响对话，不改“模型”页给角色的配置。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Pick {
+    pub engine: String,
+    /// 空表示不指定，由命令行决定
+    pub model: String,
 }
 
 fn events_of(app: &AppData, project: &Project) -> Result<Vec<Event>> {
@@ -113,7 +127,19 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
         .map(|e| Message { from: e.data["from"].as_str().unwrap_or_default().into(), text: e.data["text"].as_str().unwrap_or_default().into() })
         .collect();
     let waivers = pending_waivers(app, project, &id)?;
+    let pick = picked(&events);
+    let using = config(app, &pick)?;
+    let last_engine = if id.is_empty() {
+        String::new()
+    } else {
+        let all = app.events()?.events;
+        let last = all.iter().rev().find(|e| e.kind == "run_started" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["target"] == id.as_str());
+        last.and_then(|e| e.data["engine"].as_str()).unwrap_or_default().to_string()
+    };
     Ok(View {
+        using: Pick { engine: using.engine, model: using.model },
+        pick,
+        last_engine,
         status: if id.is_empty() { String::new() } else { status_of(&events, &id) },
         reason: state.and_then(|s| s["reason"].as_str()).unwrap_or_default().into(),
         error: if id.is_empty() { String::new() } else { flow::stopped_because(app, project, &id)?.unwrap_or_default() },
@@ -125,6 +151,81 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
         diff: String::new(),
         id,
     })
+}
+
+fn picked(events: &[Event]) -> Pick {
+    let last = events.iter().rev().find(|e| e.kind == "vibe_pick");
+    let field = |key: &str| last.and_then(|e| e.data[key].as_str()).unwrap_or_default().to_string();
+    Pick { engine: field("engine"), model: field("model") }
+}
+
+/// 选对话用的引擎和模型；引擎传空就恢复跟随开发角色。
+pub fn pick(app: &mut AppData, project: &Project, engine: &str, model: &str) -> Result<()> {
+    let model = if engine.is_empty() { "" } else { model.trim() };
+    if !engine.is_empty() && !role::ENGINES.contains(&engine) {
+        bail!("引擎只能是 {}", role::ENGINES.join("、"));
+    }
+    app.append_event("vibe_pick", Some(&project.id), json!({"engine": engine, "model": model}))
+}
+
+/// 对话实际用的配置：单独选了就用选的，没选跟随开发角色。
+fn config(app: &AppData, pick: &Pick) -> Result<RoleConfig> {
+    let developer = role::load_config(app.root(), Role::Developer)?;
+    if pick.engine.is_empty() {
+        return Ok(developer);
+    }
+    // 可执行文件的路径是给开发角色那个引擎配的，换了引擎就按默认找
+    let program = if pick.engine == developer.engine { developer.program } else { String::new() };
+    Ok(RoleConfig { engine: pick.engine.clone(), model: pick.model.clone(), program })
+}
+
+/// 带给新厂商的旧对话最多这么长（字符）；从最近的往前留
+const CARRY: usize = 12_000;
+const CARRY_EACH: usize = 2_000;
+
+/// 当前引擎的会话没见过的那部分对话（中间换过厂商，或上次没建成会话）。最后一条是这次要说的，不算。
+fn missed(events: &[Event], project: &Project, chat: &str, engine: &str) -> Vec<Message> {
+    let mut unseen: Vec<Message> = Vec::new();
+    // 正在说话的是当前引擎的会话：它自己的回复和系统给它的话它都知道
+    let mut own = false;
+    for e in events.iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())) {
+        match e.kind.as_str() {
+            "run_started" if e.data["target"] == chat && e.data["engine"] != engine => own = false,
+            "session_ready" if e.data["target"] == chat && e.data["engine"] == engine => {
+                own = true;
+                unseen.clear();
+            }
+            "vibe_message" if e.data["chat"] == chat => {
+                let message = Message { from: e.data["from"].as_str().unwrap_or_default().into(), text: e.data["text"].as_str().unwrap_or_default().into() };
+                if !own || message.from == "人" {
+                    unseen.push(message);
+                }
+            }
+            _ => {}
+        }
+    }
+    unseen.pop();
+    unseen
+}
+
+/// 会话接不上时，把没见过的对话和已经改的文件写在这次的话前面。
+fn carry(unseen: &[Message], changed: &[String], message: &str) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    let mut size = 0;
+    for m in unseen.iter().rev() {
+        let short: String = m.text.chars().take(CARRY_EACH).collect();
+        let cut = if short.len() < m.text.len() { "…（后面省略）" } else { "" };
+        let line = format!("【{}】{short}{cut}", if m.from == "人" { "提出人" } else { &m.from });
+        size += line.chars().count();
+        if size > CARRY {
+            kept.push("（更早的省略）".into());
+            break;
+        }
+        kept.push(line);
+    }
+    kept.reverse();
+    let files = if changed.is_empty() { "（没有还没合并的改动）".to_string() } else { changed.join("、") };
+    format!("你接手一个进行到一半的对话，之前由别的模型在做。前面的对话：\n\n{}\n\n工作区里已经改了、还没合并的文件：{files}。先看这些改动再接着做，不要重来。\n\n提出人现在说：\n{message}", kept.join("\n\n"))
 }
 
 fn say(app: &mut AppData, project: &Project, chat: &str, from: &str, text: &str) -> Result<()> {
@@ -186,10 +287,21 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, chat: &str, mes
     if git(&work.worktree, &["status", "--porcelain"]).await?.is_empty() {
         implement::sync_with_base(&work).await?;
     }
-    let mut instruction = message.to_string();
+    // 一次发话从头到尾用同一个引擎；中途改选择的从下一次开始
+    let config = config(app, &picked(&events_of(app, project)?))?;
+    let unseen = missed(&app.events()?.events, project, chat, &config.engine);
+    let mut instruction = if unseen.is_empty() {
+        message.to_string()
+    } else {
+        let mut changed = unmerged(&work).await?;
+        changed.extend(git(&work.worktree, &["status", "--porcelain"]).await?.lines().filter_map(|l| l.get(3..)).map(str::to_string));
+        changed.sort();
+        changed.dedup();
+        carry(&unseen, &changed, message)
+    };
     for attempt in 1..=ATTEMPTS {
         let request = Request { project, target: chat, role: Role::Developer, instruction: &instruction, mode: Mode::Vibe, purpose: "vibe" };
-        let out = session::run(app, &request, approver, &|event| observer.event(Role::Developer, event)).await?;
+        let out = session::run_as(app, &request, config.clone(), approver, &|event| observer.event(Role::Developer, event)).await?;
         if out.result.is_error {
             bail!("开发的会话以错误结束：{}", out.result.error_reason());
         }

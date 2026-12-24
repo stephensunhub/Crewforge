@@ -62,6 +62,7 @@ pub fn run() {
             studio::studio_chat,
             studio::studio_chat_send,
             studio::studio_chat_accept,
+            studio::studio_chat_pick,
             studio::studio_chat_close,
             studio::studio_chat_convert,
             studio::studio_models,

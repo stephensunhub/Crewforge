@@ -229,9 +229,22 @@ pub struct Outcome {
     pub resumed: bool,
 }
 
+/// 按“模型”页给这个角色配的引擎和模型执行。
 pub async fn run<A: Approver>(
     app: &mut AppData,
     request: &Request<'_>,
+    approver: &A,
+    on_event: &(dyn Fn(&AgentEvent) + Sync),
+) -> Result<Outcome> {
+    let config = role::load_config(app.root(), request.role)?;
+    run_as(app, request, config, approver, on_event).await
+}
+
+/// 同 [`run`]，引擎和模型由调用方给（对话里可以单独选）。
+pub async fn run_as<A: Approver>(
+    app: &mut AppData,
+    request: &Request<'_>,
+    mut config: role::RoleConfig,
     approver: &A,
     on_event: &(dyn Fn(&AgentEvent) + Sync),
 ) -> Result<Outcome> {
@@ -246,7 +259,6 @@ pub async fn run<A: Approver>(
     if !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
-    let mut config = role::load_config(app.root(), role)?;
     let settings = settings::load(app.root())?;
     ensure_may_start(app, &settings, &config.engine)?;
     if config.engine == "copilot" && config.program.is_empty() {

@@ -89,6 +89,10 @@ export interface ChatView {
   ready: boolean;
   protected: string[];
   diff: string;
+  /** 单独选的厂商和模型，engine 为空是跟随开发角色；using：下一次实际会用的；last_engine：这个对话上次用的厂商 */
+  pick: { engine: string; model: string };
+  using: { engine: string; model: string };
+  last_engine: string;
 }
 export interface ChatDetail { view: ChatView; running: boolean; activity: string[] }
 export interface MapNode { label: string; detail: string; note: string; children: MapNode[] }

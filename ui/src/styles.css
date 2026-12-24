@@ -552,3 +552,8 @@ button.u-cell:hover { background: var(--panel-2); }
 .import-summary { border-left: 3px solid var(--line-strong); padding-left: 12px; }
 .import-report .diff { max-height: 70vh; }
 .import-reviews { display: grid; gap: 8px; }
+
+/* 对话用的厂商和模型 */
+.model-picker { order: 1; flex: none; margin: 0 12px 6px; display: grid; gap: 4px; }
+.model-picker .row { display: flex; gap: 6px; }
+.model-picker select { flex: 1 1 0; min-width: 0; padding: 3px 6px; font-size: 12px; }

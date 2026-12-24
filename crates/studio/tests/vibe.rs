@@ -367,3 +367,61 @@ async fn a_forbidden_change_in_a_chat_is_reverted_and_redone() {
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, &view.id);
     assert!(!worktree.join("docs/技术设计/总体设计.md").exists(), "越界的文件不留在工作区");
 }
+
+/// 对话可以单独选厂商和模型：只影响对话，不改角色配置；没选就跟随开发角色。
+#[tokio::test]
+async fn the_chat_can_use_its_own_engine_and_model() {
+    let mut f = fixture(true);
+    f.fake("printf '%s ' \"$@\" > \"$T/args\"", "好的");
+    let roles = std::fs::read_to_string(f.app.root().join("roles.toml")).unwrap();
+    let view = f.view();
+    assert_eq!((view.pick.engine.as_str(), view.using.engine.as_str(), view.last_engine.as_str()), ("", "claude", ""), "默认跟随开发");
+
+    assert!(vibe::pick(&mut f.app, &f.project, "没有的", "").is_err());
+    vibe::pick(&mut f.app, &f.project, "claude", "haiku-x").unwrap();
+    f.send("改一下").await.unwrap();
+    assert!(std::fs::read_to_string(f.tmp.path().join("args")).unwrap().contains("--model haiku-x"));
+    assert_eq!(f.view().last_engine, "claude");
+    assert_eq!(std::fs::read_to_string(f.app.root().join("roles.toml")).unwrap(), roles, "不改角色的配置");
+
+    // 结束对话后，下一个对话沿用；传空恢复跟随开发
+    vibe::close(&mut f.app, &f.project).await.unwrap();
+    assert_eq!(f.view().using, vibe::Pick { engine: "claude".into(), model: "haiku-x".into() });
+    vibe::pick(&mut f.app, &f.project, "", "忽略").unwrap();
+    assert_eq!((f.view().pick, f.view().using.model), (vibe::Pick::default(), String::new()));
+}
+
+/// 中途换厂商：新厂商的会话看不到之前说的，要把没见过的对话和已改的文件带过去；换回来时只带它没见过的那段。
+#[tokio::test]
+async fn switching_engines_carries_what_the_new_session_has_not_seen() {
+    let mut f = fixture(true);
+    // 两个厂商都用假的：Claude 从标准输入读消息，Codex 从参数或标准输入读
+    let t = f.tmp.path().to_path_buf();
+    f.fake("printf '%s\\n' \"$line\" >> \"$T/claude-messages\"; mkdir -p docs/用例; [ -f docs/用例/a.md ] || printf '# a\\n\\n## C-甲-001 规则\\n类型：单元　验证：人工　需求：\\n\\n正文\\n' > docs/用例/a.md", "Claude 改好了");
+    f.send("第一句").await.unwrap();
+    assert_eq!(f.view().status, "待审", "{}", f.view().error);
+
+    let codex = t.join("codex");
+    std::fs::write(&codex, format!("#!/bin/sh\n{{ printf '%s\\n' \"$@\"; cat; }} >> '{0}/codex-messages'\necho '{{\"type\":\"thread.started\",\"thread_id\":\"t1\"}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"i\",\"type\":\"agent_message\",\"text\":\"Codex 看过了\"}}}}'\necho '{{\"type\":\"turn.completed\",\"usage\":{{}}}}'\n", t.display())).unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // 选厂商时可执行文件按默认找，会找到真的 Codex；这里改开发角色的配置，换厂商后的交接是同一段逻辑
+    let claude_roles = std::fs::read_to_string(f.app.root().join("roles.toml")).unwrap();
+    std::fs::write(f.app.root().join("roles.toml"), format!("[developer]\nengine = \"codex\"\nprogram = \"{}\"\n", codex.display())).unwrap();
+    let view = f.view();
+    assert_eq!((view.using.engine.as_str(), view.last_engine.as_str()), ("codex", "claude"));
+    f.send("第二句").await.unwrap();
+    let seen = std::fs::read_to_string(t.join("codex-messages")).unwrap();
+    for wanted in ["【提出人】第一句", "【开发】Claude 改好了", "docs/用例/a.md", "提出人现在说：\n第二句"] {
+        assert!(seen.contains(wanted), "缺 {wanted}：{seen}");
+    }
+
+    std::fs::write(f.app.root().join("roles.toml"), claude_roles).unwrap();
+    f.send("第三句").await.unwrap();
+    let all = std::fs::read_to_string(t.join("claude-messages")).unwrap();
+    let last = all.lines().last().unwrap();
+    assert!(last.contains("第二句") && last.contains("Codex 看过了") && last.contains("第三句") && !last.contains("【提出人】第一句"), "换回来只带没见过的：{last}");
+    // 没换厂商就原样发
+    f.send("第四句").await.unwrap();
+    let all = std::fs::read_to_string(t.join("claude-messages")).unwrap();
+    assert!(!all.lines().last().unwrap().contains("【提出人】"));
+}
