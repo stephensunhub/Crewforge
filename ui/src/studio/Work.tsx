@@ -383,7 +383,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onRetest, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -409,6 +409,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onDeclineTaskArch: () => void;
   /** 改设计：退回设计重走（去掉批准、任务清单作废，已有实现保留） */
   onReopenDesign: () => void;
+  /** 阻塞的任务其实做完了：什么都不改，重跑测试 */
+  onRetest: () => void;
   onDiscardLeftover: () => void;
   onClearCaches: (dirs: string[]) => void;
   /** 重做架构师对“需要改架构”的评估 */
@@ -476,6 +478,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const toArch = (reason: string) => onGoArch(assessment && !assessment.error && assessment.text ? `${reason}\n\n架构师的评估：\n${assessment.text}` : reason);
   /** 测试有误、其他原因阻塞时的几种解法：交给测试改测试或用例、交给开发改实现、退回设计（评估作为意见带过去） */
   const fixChoices: Choice[] = [
+        ...(view.retest ? [{ key: "重跑测试", label: "不用改，重跑测试", description: "任务已经做完，失败是环境原因（端口被占、服务没开等）；直接排队重跑，不经过开发和测试", run: onRetest }] : []),
         { key: "改测试", label: "交给测试：改测试", description: "评估作为意见交给测试", disabled: !assessment || !!assessment.error, run: () => onUnblock("测试", `按架构师的评估改测试：\n${assessment?.text ?? ""}`) },
         { key: "改用例", label: "交给测试：改用例", description: "改用例就是改业务规则；评估作为意见交给测试，改用例和测试", disabled: !assessment || !!assessment.error, run: () => onUnblock("测试", `你已确认按架构师的评估改用例（业务规则）和对应的测试：\n${assessment?.text ?? ""}`) },
         { key: "改实现", label: "交给开发：改实现", description: "测试和用例没错，评估作为意见交给开发", disabled: !assessment || !!assessment.error, run: () => onUnblock("开发", `测试和用例没错，按架构师的评估改实现：\n${assessment?.text ?? ""}`) },

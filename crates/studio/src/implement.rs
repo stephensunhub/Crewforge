@@ -5,7 +5,7 @@
 //! 需要人的时候停下：待审；开发认为测试有误、或几次都没过时任务标为阻塞，由人决定让测试还是开发处理。
 //! 开发说要改架构时也阻塞，由人定：在架构会话改好后继续（`resume_task_after_arch`），或不改、由架构师给出做法（`decline_task_arch`）。
 
-use crewforge_engine::workspace::{WorkspaceManager, git_as_system};
+use crewforge_engine::workspace::{WorkspaceManager, git_as_system, read_git};
 use crate::flow::{self, BUILDING, DONE, MERGE_REVIEW, Observer, READY, TEST};
 use crate::role::{self, Role};
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
@@ -174,6 +174,43 @@ pub async fn unblock<A: Approver>(
         reopen(app, &work, &task.id, role, comment).await?;
         observer.changed();
         drive(app, project, id, Some(&task.id), approver, observer).await
+    }
+    .await;
+    flow::record(app, project, id, result, observer)
+}
+
+/// 阻塞的任务能不能什么都不改、直接重跑测试：这一版任务清单里它做完过，别的任务也都做完了。
+/// 没做完过的不行，重跑会把没做的任务当成做完；要改架构、改设计的也不行。读不出来时当作不行。
+pub(crate) fn retestable(worktree: &Path, id: &str) -> Option<Task> {
+    let repo = Repo::open(worktree).ok()?;
+    let requirement = repo.requirement(id).ok()?;
+    let tasks = repo.tasks(id).ok()?;
+    if requirement.status != BUILDING || tasks.iter().any(|t| matches!(t.state, TaskState::Pending | TaskState::InProgress)) {
+        return None;
+    }
+    let mut blocked = tasks.into_iter().filter(|t| t.state == TaskState::Blocked);
+    let (task, None) = (blocked.next()?, blocked.next()) else { return None };
+    let reason = task.blocked.as_deref().unwrap_or_default();
+    if reason.starts_with(flow::ARCH_PREFIX) || reason.starts_with(REDESIGN_PREFIX) {
+        return None;
+    }
+    // 退回设计会删掉清单再重写，编号可能一样，所以只看这一版清单建好之后
+    let file = format!("docs/任务/{}", requirement.path.file_name()?.to_string_lossy());
+    let made = read_git(worktree, &["log", "-1", "--diff-filter=A", "--format=%H", "--", &file]).ok()?;
+    let done = read_git(worktree, &["log", "--format=%H", &format!("-S- [x] {} ", task.id), &format!("{}..HEAD", made.trim()), "--", &file]).ok()?;
+    (!made.trim().is_empty() && !done.trim().is_empty()).then_some(task)
+}
+
+/// 阻塞的任务其实做完了，只是测试因为环境原因没过：什么都不改，回到“测试”重跑，不经过开发和测试角色。
+pub async fn retest<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let result = async {
+        let work = Work::open(app, project, id).await?;
+        let task = retestable(&work.worktree, id).context("没有可以直接重跑测试的任务：任务要做完过，别的任务也都要做完")?;
+        app.append_event("task_retest", Some(&project.id), json!({"requirement": id, "task": task.id}))?;
+        work.set_task(&task.id, TaskState::Done, None).await?;
+        flow::set_status(&work.worktree, id, TEST).await?;
+        observer.changed();
+        drive(app, project, id, None, approver, observer).await
     }
     .await;
     flow::record(app, project, id, result, observer)

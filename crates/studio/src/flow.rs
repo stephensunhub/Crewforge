@@ -282,6 +282,7 @@ pub struct View {
     pub arch_updated: bool,
     /// 架构师对提案的评估：测试或开发提出要改架构（待确认架构、因此阻塞的任务），或开发认为测试有误（因此阻塞的任务）。
     /// 架构师自己提的、还没评估过是 None
+    pub retest: bool,
     pub assessment: Option<crate::assess::Assessment>,
     /// 最后合并时并主分支有冲突、开发解决了：有冲突的文件，和其中要人看的测试、用例和文档。
     /// 只在解决之后、再次点“继续：合并”之前给出；没有是 None
@@ -517,6 +518,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         arch_reason,
         arch_by,
         arch_updated,
+        retest: crate::implement::retestable(&dir, id).is_some(),
         assessment,
         merge_resolved,
         leftover,

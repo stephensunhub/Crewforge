@@ -23,6 +23,8 @@ pub const CHANGE_APPROACH: &str = "换做法";
 pub const FIX_TEST: &str = "改测试";
 pub const FIX_CASES: &str = "改用例";
 pub const FIX_CODE: &str = "改实现";
+/// 任务做完过、测试没过的原因在运行环境：什么都不改，重跑测试
+pub const RETEST: &str = "重跑测试";
 
 /// 开发认为测试有误时任务阻塞原因的开头
 pub const TEST_DISPUTE_PREFIX: &str = "开发认为测试有误：";
@@ -70,7 +72,16 @@ pub(crate) async fn run<A: Approver>(app: &mut AppData, project: &Project, propo
     let id = proposal.id;
     let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
     let design = flow::design_path(&Repo::open(&worktree)?.requirement(id)?)?;
-    let instruction = instruction(proposal, &design);
+    // 任务做完过、只是测试没过：多一种结论，不改东西、重跑测试
+    let retest = matches!(proposal.kind, Kind::TestDispute | Kind::Blocked) && crate::implement::retestable(&worktree, id).is_some();
+    let mut instruction = instruction(proposal, &design);
+    if retest {
+        instruction.push_str(&format!(
+            "\n\n还可以选这个结论，和上面的并列：\n- {RETEST}：没有东西要改，是运行环境的问题（端口被占、依赖的服务没开、机器太忙导致超时等），或者只差重跑确认。\n\
+             这个任务的内容已经做完过。系统会直接重跑测试（同一项目的测试由系统排队，不会同时跑），不再经过开发和测试角色。只要不需要先改测试、用例、实现或设计就能重跑，就选它；\
+             测试本身以后值得另外改进的，写在方案里，不影响选它。"
+        ));
+    }
     let target = proposal.task.map_or(id, |(task, _)| task);
     let request = Request { project, target, role: Role::Architect, instruction: &instruction, mode: Mode::ReadOnly, purpose: "arch_assess" };
     let task = proposal.task.map(|(task, _)| task);
@@ -86,7 +97,7 @@ pub(crate) async fn run<A: Approver>(app: &mut AppData, project: &Project, propo
         (Some(error), _) => app.append_event(FAILED, Some(&project.id), json!({"requirement": id, "task": task, "error": error}))?,
         (None, Ok(out)) => {
             let text = out.result.text.trim().to_string();
-            app.append_event(DONE, Some(&project.id), json!({"requirement": id, "task": task, "verdict": verdict(&text, allowed(proposal)), "text": text}))?
+            app.append_event(DONE, Some(&project.id), json!({"requirement": id, "task": task, "verdict": verdict(&text, allowed(proposal, retest)), "text": text}))?
         }
         (None, Err(_)) => unreachable!("没出错就有结果"),
     }
@@ -94,8 +105,9 @@ pub(crate) async fn run<A: Approver>(app: &mut AppData, project: &Project, propo
     Ok(())
 }
 
-fn allowed(proposal: &Proposal<'_>) -> &'static [&'static str] {
+fn allowed(proposal: &Proposal<'_>, retest: bool) -> &'static [&'static str] {
     match (proposal.kind, proposal.task.is_some()) {
+        (Kind::TestDispute | Kind::Blocked, _) if retest => &[FIX_TEST, FIX_CASES, FIX_CODE, CHANGE_DESIGN, RETEST],
         (Kind::TestDispute, _) | (Kind::Blocked, _) => &[FIX_TEST, FIX_CASES, FIX_CODE, CHANGE_DESIGN],
         (Kind::Arch, true) => &[CHANGE_ARCH, CHANGE_DESIGN, CHANGE_APPROACH],
         (Kind::Arch, false) => &[CHANGE_ARCH, CHANGE_DESIGN],
@@ -222,8 +234,11 @@ mod tests {
     #[test]
     fn the_verdict_comes_from_the_first_line_and_depends_on_the_stage() {
         let cases = |task| Proposal { id: "001", task, by: Role::Tester, reason: "", kind: Kind::Arch };
-        let (writing, building) = (allowed(&cases(None)), allowed(&cases(Some(("001-1", "")))));
-        let dispute = allowed(&Proposal { id: "001", task: Some(("001-1", "")), by: Role::Developer, reason: "", kind: Kind::TestDispute });
+        let (writing, building) = (allowed(&cases(None), false), allowed(&cases(Some(("001-1", ""))), true));
+        let disputed = Proposal { id: "001", task: Some(("001-1", "")), by: Role::Developer, reason: "", kind: Kind::TestDispute };
+        let dispute = allowed(&disputed, false);
+        assert_eq!(verdict("结论：重跑测试", dispute), "", "任务没做完过不能只重跑");
+        assert_eq!(verdict("结论：重跑测试", allowed(&disputed, true)), RETEST);
         assert_eq!(verdict("结论：改架构\n理由：…", writing), CHANGE_ARCH);
         assert_eq!(verdict("\n 结论: 改设计。\n", writing), CHANGE_DESIGN);
         assert_eq!(verdict("结论：换做法\n方案：…", building), CHANGE_APPROACH);

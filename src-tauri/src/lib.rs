@@ -27,6 +27,7 @@ pub fn run() {
             studio::studio_implement_task,
             studio::studio_accept,
             studio::studio_unblock,
+            studio::studio_retest,
             studio::studio_task_arch_resume,
             studio::studio_task_arch_decline,
             studio::studio_docs,

@@ -165,6 +165,7 @@ enum Action {
     ImplementTask(String),
     Accept,
     Unblock(Role, String),
+    Retest,
     TaskArchResume,
     TaskArchDecline,
     Chat(String),
@@ -240,6 +241,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ImplementTask(task) => implement::run_task(&mut app, &target, &id, &task, &host, &host).await,
             Action::Accept => implement::accept(&mut app, &target, &id, &host, &host).await,
             Action::Unblock(role, comment) => implement::unblock(&mut app, &target, &id, role, &comment, &host, &host).await,
+            Action::Retest => implement::retest(&mut app, &target, &id, &host, &host).await,
             Action::TaskArchResume => implement::resume_task_after_arch(&mut app, &target, &id, &host, &host).await,
             Action::TaskArchDecline => implement::decline_task_arch(&mut app, &target, &id, &host, &host).await,
             Action::Chat(message) => vibe::send(&mut app, &target, &message, &host, &host).await,
@@ -1206,6 +1208,12 @@ pub async fn studio_unblock(
 ) -> Result<()> {
     let role = Role::parse(&role).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, requirement, Action::Unblock(role, comment))
+}
+
+/// 阻塞的任务其实做完了，只是测试因为环境原因没过：什么都不改，重跑测试。
+#[tauri::command]
+pub async fn studio_retest(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Retest)
 }
 
 /// 任务要改架构，架构会话里已经改好：并入新的总体设计，交给测试核对后实现。

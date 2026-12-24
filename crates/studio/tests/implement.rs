@@ -824,6 +824,9 @@ async fn a_task_blocked_for_another_reason_is_assessed_too() {
     assert!(view.assessment.is_some(), "界面拿得到评估，给卡片");
     let asked = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "run_started" && e.data["role"] == "architect").unwrap();
     assert!(asked.data["instruction"].as_str().unwrap_or("").contains("阻塞了，原因"), "给架构师的是阻塞的评估");
+    assert!(!view.retest && !asked.data["instruction"].as_str().unwrap_or("").contains("重跑测试"), "任务没做完过，不能只重跑");
+    assert!(implement::retest(&mut f.app, &f.project, "001", &Deny, &Quiet).await.is_err());
+    assert_eq!(f.view().tasks[0].state, "阻塞", "拒绝时什么都不动");
 }
 
 #[tokio::test]
@@ -1279,4 +1282,31 @@ async fn merges_accepted_together_go_one_after_another() {
     let ancestor = |a: &str, b: &str| Command::new("git").current_dir(&f.project.path).args(["merge-base", "--is-ancestor", a, b]).status().unwrap().success();
     assert!(ancestor("req/001", "req/002") || ancestor("req/002", "req/001"), "后合的一个先并入了前一个");
     assert!(f.project.path.join("src/a.py").is_file() && f.project.path.join("src/b.py").is_file());
+}
+
+/// 任务做完了，测试因为运行环境没过（端口被占、服务没开），开发说不是实现的问题：可以什么都不改直接重跑，
+/// 不再经过开发和测试角色来回打转；架构师也能推荐它。
+#[tokio::test]
+async fn a_finished_task_blocked_by_the_environment_can_just_rerun_the_tests() {
+    let mut f = fixture("M", true).await;
+    let service = f.tmp.path().join("service");
+    write(&f.project.path, "tests/test_env.py", &format!("import os, unittest\n\n\nclass Env(unittest.TestCase):\n    def test_env(self):\n        self.assertTrue(os.path.exists({:?}))\n", service.display().to_string()));
+    commit_all(&f);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    assert!(!f.view().retest, "没有阻塞的任务");
+    f.fake(WRITE_TEST, "true", "测试有误：不是测试的问题，是服务没开");
+    f.run().await.unwrap_err();
+    let view = f.view();
+    assert!(view.summary.status == "实施中" && view.retest, "任务做完过，只差测试");
+    let asked = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "run_started" && e.data["role"] == "architect").unwrap();
+    assert!(asked.data["instruction"].as_str().unwrap().contains("重跑测试"), "架构师知道有这个选择");
+
+    std::fs::write(&service, "").unwrap();
+    let runs = (f.runs("developer"), f.runs("tester"));
+    implement::retest(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    let view = f.view();
+    assert_eq!((view.summary.status.as_str(), view.tasks[0].state.as_str(), view.error.as_str()), ("待审", "完成", ""));
+    assert_eq!((f.runs("developer"), f.runs("tester")), runs, "没有再找开发和测试");
 }

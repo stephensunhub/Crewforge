@@ -745,6 +745,7 @@ export default function Studio() {
                   onResumeTaskArch={() => act(() => api.taskArchResume(project.id, detail.view.summary.id))}
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
+                  onRetest={() => act(() => api.retest(project.id, detail.view.summary.id))}
                   onDiscardLeftover={() => act(() => api.discardLeftover(project.id, detail.view.summary.id))}
                   onClearCaches={(dirs) => act(() => api.clearCaches(project.id, detail.view.summary.id, dirs))}
                   onWithdraw={() => act(() => api.withdraw(project.id, detail.view.summary.id))}
