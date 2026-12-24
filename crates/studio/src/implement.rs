@@ -5,10 +5,11 @@
 //! 需要人的时候停下：待审；开发认为测试有误、或几次都没过时任务标为阻塞，由人决定让测试还是开发处理。
 //! 开发说要改架构时也阻塞，由人定：在架构会话改好后继续（`resume_task_after_arch`），或不改、由架构师给出做法（`decline_task_arch`）。
 
-use crewforge_engine::workspace::git_as_system;
+use crewforge_engine::workspace::{WorkspaceManager, git_as_system};
 use crate::flow::{self, BUILDING, DONE, MERGE_REVIEW, Observer, READY, TEST};
 use crate::role::{self, Role};
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
+use crate::turn::{self, Queue, Turn};
 use anyhow::{Context, Result, bail};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::{Case, CaseKind, Repo, Requirement, Task, TaskState, Verify};
@@ -49,6 +50,21 @@ impl<'a> Work<'a> {
 
     pub(crate) fn requirement_status(&self) -> Result<String> {
         Ok(self.requirement()?.status)
+    }
+
+    async fn turn(&self, which: Queue, observer: &dyn Observer) -> Result<Turn> {
+        turn::wait(&self.data_root, &self.project.id, self.id, which, observer).await
+    }
+
+    /// 写完测试那一刻的样子，加上之后从主分支并进来的内容：和它比，剩下的才是这个需求里改的。
+    /// 别的需求合并后带来的用例和测试不算这个需求改的。两边改了同一处时自动合不出来，就按写完测试时的比。
+    async fn tests_baseline(&self, commit: String) -> Result<String> {
+        if commit.is_empty() {
+            return Ok(commit);
+        }
+        let merged = git(&self.worktree, &["merge-base", "HEAD", &self.base]).await?;
+        let expected = git(&self.worktree, &["merge-tree", "--write-tree", &commit, &merged]).await;
+        Ok(expected.ok().and_then(|out| out.lines().next().map(str::to_string)).unwrap_or(commit))
     }
 
     async fn changed_since(&self, from: &str) -> Result<Vec<String>> {
@@ -98,6 +114,8 @@ pub async fn accept<A: Approver>(app: &mut AppData, project: &Project, id: &str,
 
 /// 最后一步：并上主分支的新提交，更新地图，标为完成，整个需求分支（设计、用例、测试、实现）一起合进主分支。
 async fn finalize<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    // 从并主分支到合进去一直占着：同时点合并的后一个，要在前一个合完的主分支上检查
+    let _turn = work.turn(Queue::Merge, observer).await?;
     flow::ensure_clean(&work.worktree).await?;
     let before = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
     match merge_base(work).await? {
@@ -266,6 +284,7 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
     if mine.is_empty() {
         bail!("这个需求还没有要跑单元测试的用例（集成用例在用例页由 AI 测）");
     }
+    let _turn = turn::quietly(&project.id, Queue::Tests).await;
     let run = run_unit(&dir, &mine).await?;
     // 没跑起来时不记每条的结果，免得把上次的结果盖成“没有结果”，只记原因
     let results = if run.not_run.is_some() { Default::default() } else { run.results };
@@ -404,7 +423,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
 /// 测试：所有任务做完后跑完整的单元测试和项目检查。没过让开发改实现（最多几次），过了就进入待审。
 async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
     blocked_by_others(work).await?;
-    let test_commit = tests_commit(app, work.project, work.id).unwrap_or_default();
+    let test_commit = work.tests_baseline(tests_commit(app, work.project, work.id).unwrap_or_default()).await?;
     let mut reason = String::new();
     for attempt in 0..=ATTEMPTS {
         match check_green(work, observer).await? {
@@ -435,6 +454,9 @@ async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A
                 restore(work, &test_commit, path).await?;
             }
             app.append_event("forbidden_restored", Some(&work.project.id), json!({"requirement": work.id, "files": out.forbidden}))?;
+            // 有不能改的文件时会话整个没提交；还原之后，其余的改动照常提交，否则测试过了也会被“没提交”挡住
+            let title = format!("{} {}：修测试没过的地方", work.id, Role::Developer.name());
+            WorkspaceManager::new(&work.data_root).checkpoint(&work.worktree, Role::Developer.name(), &title).await?;
         }
         note_waivers(app, work, &out).await?;
         if !test_commit.is_empty() {
@@ -728,7 +750,7 @@ async fn build_task<A: Approver>(app: &mut AppData, work: &Work<'_>, task: &Task
     }
     app.append_event("task_phase", Some(&work.project.id), json!({"requirement": work.id, "task": task.id, "phase": "implement"}))?;
     observer.changed();
-    let test_commit = tests_commit(app, work.project, work.id).unwrap_or_default();
+    let test_commit = work.tests_baseline(tests_commit(app, work.project, work.id).unwrap_or_default()).await?;
     implement(app, work, task, &test_commit, &comment, approver, observer).await?;
     work.set_task(&task.id, TaskState::Done, None).await
 }
@@ -781,6 +803,7 @@ pub(crate) async fn check_red(work: &Work<'_>, cases: &[String], may_pass: bool,
         return Ok(None);
     }
     let Some(gate) = gate(&work.worktree)? else { return Ok(None) };
+    let _turn = work.turn(Queue::Tests, observer).await?;
     if !gate.build.is_empty() {
         let (ok, output) = check(work, "编译", &gate.build, observer).await?;
         if !ok {
@@ -910,6 +933,7 @@ async fn blocked_by_others(work: &Work<'_>) -> Result<()> {
 pub(crate) async fn check_green(work: &Work<'_>, observer: &dyn Observer) -> Result<Option<String>> {
     let gates = format!("python3 '{}'", work.worktree.join("agent-playbook/scripts/check_gates.py").display());
     let covered = verify_covers_unit(&work.worktree)?;
+    let _turn = work.turn(Queue::Tests, observer).await?;
     let (what, first) = if covered { ("质量门禁配置", format!("{gates} --require unit")) } else { ("单元测试", format!("{gates} --run unit")) };
     let (ok, output) = check(work, what, &first, observer).await?;
     if !ok {

@@ -122,7 +122,7 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
             return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{answers ? <><StateIcon name="person" label="你回答了" />{Object.entries(answers).map(([q, a]) => <div key={q}>{q} → <b>{a}</b></div>)}</> : <><StateIcon name="person" label="你" /> <StateIcon name="next" label="跳过了这个问题" /></>}</div>;
           } else return <div key={i} className={`note ${e.data.allowed ? "ok" : "warn"}`}>{e.data.by === "human" ? <StateIcon name="person" label="你" /> : <StateIcon name="shield" label="系统规则" />} {e.data.allowed ? <StateIcon name="check" label="允许了" /> : <StateIcon name="x" label="拒绝了" />} {text(e.data.tool)}：{summary(text(e.data.tool), (e.data.input ?? {}) as Record<string, unknown>)}</div>;
           case "note": return <div key={i} className="note ok" style={{ whiteSpace: "pre-wrap" }}>{text(e.data.text)}</div>;
-          case "check_end": return <div key={i} className="hint">系统跑{text(e.data.what)}：{e.data.ok ? "通过" : text(e.data.error) || "没通过"} · {duration(Number(e.data.duration_ms) || 0)}</div>;
+          case "check_end": return <div key={i} className="hint">{e.data.waiting ? "" : "系统跑"}{text(e.data.what)}：{e.data.ok ? (e.data.waiting ? "轮到了" : "通过") : text(e.data.error) || "没通过"} · {duration(Number(e.data.duration_ms) || 0)}</div>;
           case "run_end": return <Footer key={i} data={e.data} />;
           default: return null;
         }

@@ -1194,3 +1194,89 @@ async fn leftover_progress_is_told_apart_from_written_content() {
     f.run().await.unwrap();
     assert_eq!(f.view().summary.status, "待审", "清掉后能接着走");
 }
+
+/// 写完用例后别的需求先合进来：它带来的用例和测试不算这个需求改的，不会误报“写完后被改过”；开发去改它们照样拦下、还原。
+#[tokio::test]
+async fn what_main_brings_in_is_not_counted_as_changed_tests() {
+    let mut f = fixture("M", true).await;
+    commit_main(&f, &[("tests/test_a.py", TEST)]);
+    let ready = git(&f.project.path, &["rev-parse", "HEAD"]);
+    git(&f.project.path, &["branch", "req/001"]);
+    f.app.append_event("tests_ready", Some(&f.project.id), serde_json::json!({"requirement": "001", "commit": ready})).unwrap();
+    commit_main(&f, &[
+        ("docs/用例/别的.md", "# 别的\n\n## C-别的-001 别的需求的用例\n类型：集成　验证：自动　需求：001\n\n应当允许。\n"),
+        ("tests/test_other.py", PASSING_TEST),
+    ]);
+    f.fake("true", IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    assert!(worktree(&f).join("docs/用例/别的.md").is_file(), "主分支并进来了");
+
+    // 开发改主分支带来的测试：还原成主分支的样子，不是删掉
+    let dir = worktree(&f);
+    write(&dir, "src/a.py", "def f():\n    return 9\n");
+    git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-a", "--no-verify", "-m", "改坏"]);
+    f.fake("true", &format!("{IMPLEMENT}; echo '# 改了' >> tests/test_other.py"), "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    assert_eq!(std::fs::read_to_string(dir.join("tests/test_other.py")).unwrap(), PASSING_TEST);
+}
+
+/// 两边同时跑就会失败的测试（像抢同一个端口）：同一个项目里排队跑，谁都不受影响。
+#[tokio::test]
+async fn tests_of_one_project_never_run_at_the_same_time() {
+    let mut f = fixture("M", true).await;
+    let port = f.tmp.path().join("port");
+    write(&f.project.path, "tests/test_port.py", &format!(
+        "import os, time, unittest\n\n\nclass Port(unittest.TestCase):\n    def test_port(self):\n        os.close(os.open({0:?}, os.O_CREAT | os.O_EXCL))\n        time.sleep(2)\n        os.remove({0:?})\n",
+        port.display().to_string()
+    ));
+    commit_all(&f);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    assert_eq!(f.view().summary.status, "测试", "{}", f.view().error);
+    let runs = f.runs("developer");
+    let mut other = AppData::open(f.app.root().to_path_buf()).unwrap();
+    let project = f.project.clone();
+    let (cases, tested) = tokio::join!(crewforge_studio::cases::run(&mut other, &project, &crewforge_studio::cases::Scope::All, &Quiet), f.run());
+    cases.unwrap();
+    tested.unwrap();
+    assert_eq!((f.view().summary.status.as_str(), f.runs("developer")), ("待审", runs), "一次就过，没有退给开发");
+    let log = crewforge_studio::transcript::read(f.app.root(), &f.project.id, "001", 1000).unwrap();
+    assert!(log.iter().any(|e| e.kind == "check_start" && e.data["waiting"] == true), "界面看得到在排队");
+}
+
+/// 两个需求同时点合并：后一个等前一个合完，并入它的结果再检查、再合。
+#[tokio::test]
+async fn merges_accepted_together_go_one_after_another() {
+    let mut f = fixture("M", true).await;
+    let repo = Repo::open(&f.project.path).unwrap();
+    repo.create_requirement(&NewRequirement { name: "换货".into(), level: "M".into(), ..Default::default() }).unwrap();
+    write(&f.project.path, "docs/用例/换货.md", "# 换货\n\n## C-换货-001 可换货\n类型：单元　验证：自动　需求：002\n\n应当允许。\n");
+    write(&f.project.path, "docs/任务/002-换货.md", "# 002 换货 任务\n\n- [ ] 002-1 实现（C-换货-001）\n\n## 进度\n");
+    repo.set_requirement_status("002", flow::READY).unwrap();
+    commit_all(&f);
+    f.fake(
+        "mkdir -p tests; case \"$PWD\" in */002) sed 's/退款/换货/; s/src\\.a/src.b/' \"$T/test.py\" > tests/test_b.py ;; *) cp \"$T/test.py\" tests/test_a.py ;; esac",
+        "mkdir -p src; case \"$PWD\" in */002) o=b ;; *) o=a ;; esac; printf 'def f():\\n    return 1\\n' > src/$o.py",
+        "完成",
+    );
+    let mut other = AppData::open(f.app.root().to_path_buf()).unwrap();
+    for id in ["001", "002"] {
+        for _ in 0..2 {
+            implement::run(&mut f.app, &f.project, id, &Deny, &Quiet).await.unwrap();
+        }
+        assert_eq!(flow::view(&f.app, &f.project, id).unwrap().summary.status, "待审");
+    }
+    let maps = format!("mkdir -p docs; {}", MAPS);
+    write(f.tmp.path(), "maps.sh", &maps);
+    let (a, b) = tokio::join!(
+        implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet),
+        implement::accept(&mut other, &f.project, "002", &Deny, &Quiet)
+    );
+    a.unwrap();
+    b.unwrap();
+    let ancestor = |a: &str, b: &str| Command::new("git").current_dir(&f.project.path).args(["merge-base", "--is-ancestor", a, b]).status().unwrap().success();
+    assert!(ancestor("req/001", "req/002") || ancestor("req/002", "req/001"), "后合的一个先并入了前一个");
+    assert!(f.project.path.join("src/a.py").is_file() && f.project.path.join("src/b.py").is_file());
+}

@@ -247,6 +247,7 @@ pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: 
                 Scope::Case(id) => bail!("用例 {id} 不在主分支上，或者不是自动验证的单元用例（集成用例由 AI 测）"),
             }
         }
+        let _turn = crate::turn::quietly(&project.id, crate::turn::Queue::Tests).await;
         implement::run_unit(&project.path, &auto).await
     }
     .await;

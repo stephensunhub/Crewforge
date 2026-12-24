@@ -184,7 +184,7 @@ function Running({ entries, onStop }: { entries: Entry[]; onStop: () => void }) 
   }, [checking?.at]);
   return (
     <div className="running">
-      <span className="status run"><StateIcon name="spinner" label="执行中" spin />{checking && <span title={String(checking.data.command ?? "")}> 正在跑{String(checking.data.what ?? "检查")} · {duration(now - checking.at)}</span>}</span>
+      <span className="status run"><StateIcon name="spinner" label="执行中" spin />{checking && <span title={String(checking.data.command ?? "")}> {checking.data.waiting ? "正在" : "正在跑"}{String(checking.data.what ?? "检查")} · {duration(now - checking.at)}</span>}</span>
       <button className="btn danger" onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /></button>
     </div>
   );
