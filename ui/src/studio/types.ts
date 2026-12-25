@@ -207,3 +207,20 @@ export interface ImportState {
 export interface ImportView { state: ImportState; verdict: "ready" | "excludable" | "no_tests" | "unusable" | null; moved: boolean; checklist: [number, string][]; /** 接入分支上的改动；framework 是框架副本的文件数，diff 不含它 */ changes: { files: { status: string; path: string }[]; framework: number; diff: string }; /** 哪些角色用的是同一个模型 */ same_model: string[] }
 export interface ImportDetail { view: ImportView; running: boolean; entries: Entry[] }
 export interface ImportConfirmation { commands: ImportCommand[]; answers: Record<string, string>; corrections: string; timeout_minutes: number }
+
+/** 跑什么：name 空是整个文件，group 也空是整个模块 */
+export interface UnitPick { suite: string; module: string; group: string; name: string }
+export interface UnitTest { name: string; /** 通过 | 失败 | 跳过 | 重跑后通过；没跑过是空 */ result: string; at: number; ms: number; message: string; /** 跑过之后代码又改了 */ stale: boolean; /** 登记过，跑整个文件时跳过 */ excluded: boolean }
+export interface UnitGroup { group: string; tests: UnitTest[] }
+export interface UnitModule { module: string; groups: UnitGroup[] }
+export interface UnitSuite { name: string; framework: string; supported: boolean; modules: UnitModule[]; error: string }
+export interface UnitManifest {
+  from?: { script: string };
+  env?: { name: string; command: string; secret: boolean }[];
+  suites: { name: string; framework?: string; dir: string; args?: string[]; prepare?: string[]; exclude?: string[]; retry?: Record<string, number>; only_when_changed?: string[]; one?: string[] }[];
+  checks?: { name: string; command: string }[];
+}
+export interface UnitDetail {
+  view: { ready: boolean; suites: UnitSuite[]; draft: UnitManifest | null; error: string; script_changed: string; last: { at: number; ok: boolean; summary: string; detail: string } | null };
+  running: boolean; drafting: boolean;
+}

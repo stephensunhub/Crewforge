@@ -373,7 +373,7 @@ pub(crate) async fn run_unit(project_id: &str, thread: &str, dir: &Path, cases: 
 }
 
 /// 输出里说明哪里失败的那些行；认不出来时给输出末尾。
-fn failures(output: &str) -> String {
+pub(crate) fn failures(output: &str) -> String {
     const SIGNS: [&str; 7] = ["FAIL", "[ERROR]", "✗", "× ", "not ok", "Error:", "panicked"];
     // Maven 每次失败都会带的帮助文字
     const NOISE: [&str; 9] = ["-> [Help", "To see the full stack", "Re-run Maven", "For more information", "[Help 1]", "After correcting", "mvn <args>", "See dump files", "Please refer to"];
@@ -387,7 +387,7 @@ fn failures(output: &str) -> String {
     if found.is_empty() { tail(output) } else { found.into_iter().take(20).collect::<Vec<_>>().join("\n") }
 }
 
-fn tail(text: &str) -> String {
+pub(crate) fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(30)..].join("\n")
 }

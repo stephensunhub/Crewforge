@@ -1,0 +1,134 @@
+// 单元测试页：项目有哪些单元测试，按“模块 → 文件 → 测试”列出，每一级都能单独跑。和业务用例分开（见 docs/design-test-runner.md）。
+// 还没有测试清单时，让架构师读现有脚本整理一份，你确认后系统先验证再启用。
+import { useMemo, useState } from "react";
+import { StateIcon } from "../common";
+import type { UnitDetail, UnitManifest, UnitPick, UnitTest } from "./types";
+
+const FAILED = "失败";
+const time = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const took = (ms: number) => (ms < 1000 ? `${ms} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`);
+const short = (group: string) => group.split(/[./]/).filter((p) => !/^(py|ts|tsx|js|dart|rs|go)$/.test(p)).pop() ?? group;
+
+function Mark({ t }: { t: UnitTest }) {
+  const tone = t.result === FAILED ? "bad" : !t.result || t.result === "跳过" ? "" : t.stale || t.result === "重跑后通过" ? "attention" : "done";
+  const icon = t.result === FAILED ? "x" : !t.result ? "circle" : t.result === "跳过" ? "next" : "check-circle";
+  const label = !t.result ? "没跑过" : `${t.result}${t.stale ? "，之后代码改过，没再跑" : ""}`;
+  return <span className={`nav-state ${tone}`} title={label}><StateIcon name={icon} label={label} /></span>;
+}
+
+function count(tests: UnitTest[]) {
+  const failed = tests.filter((t) => t.result === FAILED).length;
+  const never = tests.filter((t) => !t.result && !t.excluded).length;
+  const stale = tests.filter((t) => t.stale).length;
+  return [`${tests.length} 条`, failed > 0 && `失败 ${failed}`, never > 0 && (never === tests.length ? "没跑过" : `${never} 条没跑过`), stale > 0 && `${stale} 条改过没再跑`].filter(Boolean).join(" · ");
+}
+
+export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
+  detail: UnitDetail;
+  onRun: (pick: UnitPick) => void;
+  onStop: () => void;
+  onDraft: (comment: string) => void;
+  onEnable: () => void;
+}) {
+  const { view, running, drafting } = detail;
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const flat = useMemo(() => view.suites.flatMap((s) => s.modules.flatMap((m) => m.groups.flatMap((g) => g.tests.map((t) => ({ pick: { suite: s.name, module: m.module, group: g.group, name: t.name }, t }))))), [view.suites]);
+  const failed = flat.filter((x) => x.t.result === FAILED);
+  const word = query.trim().toLowerCase();
+  const hits = word ? flat.filter((x) => `${x.pick.group}#${x.pick.name}`.toLowerCase().includes(word)).slice(0, 200) : [];
+  const busy = running || drafting;
+
+  const run = (pick: UnitPick, label: string) => <button className="link" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRun(pick); }} title={busy ? "正在执行，等它结束" : label} aria-label={label}><StateIcon name="play" /></button>;
+  const row = (pick: UnitPick, t: UnitTest, full: boolean) => (
+    <div key={`${pick.group}#${t.name}`} className="unit-row">
+      <Mark t={t} />
+      <span className="unit-name" title={`${pick.group}#${t.name}`}>{full && <span className="hint">{short(pick.group)} · </span>}{t.name}{t.excluded && <span className="hint">（登记过，跑整个文件时跳过）</span>}
+        {t.message && <details className="chat-fold"><summary>{t.result === FAILED ? "为什么没过" : "第一次没过的原因"}</summary><pre>{t.message}</pre></details>}
+      </span>
+      <span className="hint">{t.at > 0 && `${time(t.at)} · ${took(t.ms)}`}</span>
+      {run(pick, `只跑 ${t.name}`)}
+    </div>
+  );
+
+  return (
+    <>
+      <div className="center-head">
+        <div className="center-title"><b>项目单元测试</b><span className="hint">{view.ready ? count(flat.map((x) => x.t)) : "还没有接入，先整理测试清单"}</span></div>
+        {view.ready && <div className="studio-actions"><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜文件或测试名" aria-label="搜文件或测试名" /></div>}
+      </div>
+      <div className="center-body unit-page">
+        {running && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> {view.ready ? "正在跑。有需求在跑测试时先排队。" : "正在验证清单：列出测试、单独跑一条、再跑一条不存在的看会不会误报。"}<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /> 停止</button></div>}
+        {drafting && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> 架构师正在工作（整理清单、整理需求或看门禁，同时只做一件）。</div>}
+        {!running && view.last && view.ready && (
+          <div className={`note ${view.last.ok ? "" : "warn"}`}>{time(view.last.at)}　{view.last.summary}
+            {view.last.detail && <details className="chat-fold"><summary>查看输出</summary><pre>{view.last.detail}</pre></details>}
+          </div>
+        )}
+        {view.script_changed && <div className="note warn">{view.script_changed} 在整理清单之后改过，清单可能不全了。<button className="btn" disabled={busy} onClick={() => onDraft(`${view.script_changed} 改过，请对照现在的内容重新整理。`)}><StateIcon name="refresh" /> 重新整理</button></div>}
+        {!busy && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{view.error}</div>}
+        {view.draft ? <Draft draft={view.draft} busy={busy} onEnable={onEnable} onDraft={onDraft} />
+          : !view.ready && !drafting && (
+            <div className="note">
+              <b>还不能单独跑测试。</b>先让架构师读一遍现有的测试脚本，整理出要准备什么环境、跳过哪些、每种框架怎么跑。只看不改，会用一点模型额度。你确认后系统会先验证，再写进项目的 unit-tests.json。
+              <div><button className="btn primary" disabled={busy} onClick={() => onDraft("")}><StateIcon name="arch" /> 让架构师整理测试清单</button></div>
+            </div>
+          )}
+        {word ? <section>{hits.length === 0 ? <div className="hint">没有找到。</div> : hits.map((x) => row(x.pick, x.t, true))}{hits.length === 200 && <div className="hint">只显示前 200 条，写得再具体些。</div>}</section> : <>
+          {failed.length > 0 && <section><h3 className="ses-h">没过的 {failed.length} 条</h3>{failed.map((x) => row(x.pick, x.t, true))}</section>}
+          {view.suites.map((s) => (
+            <section key={s.name}>
+              <h3 className="ses-h">{s.name}{s.framework && <span className="hint"> {s.framework}</span>}</h3>
+              {!s.supported && <div className="hint">还不能单独跑，之后支持；现在仍随整套测试一起跑。</div>}
+              {s.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{s.error}</div>}
+              {s.modules.map((m) => {
+                const id = `${s.name}/${m.module}`;
+                return (
+                  <details key={id} className="unit-module" open={!!open[id]} onToggle={(e) => { const on = e.currentTarget.open; if (e.target === e.currentTarget) setOpen((o) => ({ ...o, [id]: on })); }}>
+                    <summary><b>{m.module || "全部文件"}</b><span className="hint">{count(m.groups.flatMap((g) => g.tests))}</span>{m.module && run({ suite: s.name, module: m.module, group: "", name: "" }, `跑整个模块 ${m.module}`)}</summary>
+                    {open[id] && m.groups.map((g) => (
+                      <details key={g.group} className="unit-group">
+                        <summary title={g.group}><span>{short(g.group)}</span><span className="hint">{g.tests.length === 0 ? "测试是继承来的，跑过才列得出" : count(g.tests)}</span>{run({ suite: s.name, module: m.module, group: g.group, name: "" }, `跑整个文件 ${short(g.group)}`)}</summary>
+                        {g.tests.map((t) => row({ suite: s.name, module: m.module, group: g.group, name: t.name }, t, false))}
+                      </details>
+                    ))}
+                  </details>
+                );
+              })}
+            </section>
+          ))}
+        </>}
+        {view.ready && <div className="hint">跑的是主目录现在的代码，含没提交的改动。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
+      </div>
+    </>
+  );
+}
+
+/** 等你确认的清单：用白话列出会做什么，原文收起来。 */
+function Draft({ draft, busy, onEnable, onDraft }: { draft: UnitManifest; busy: boolean; onEnable: () => void; onDraft: (comment: string) => void }) {
+  const [comment, setComment] = useState("");
+  const later = (f?: string) => f === "vitest" || f === "flutter";
+  return (
+    <div className="ask">
+      <div className="ask-head"><b>架构师整理好了测试清单，请确认</b>{draft.from && <span className="hint">整理自 {draft.from.script}</span>}</div>
+      <ul>
+        {(draft.env ?? []).map((e) => <li key={e.name}>每次运行前取 <b>{e.name}</b>：<code>{e.command}</code>{e.secret && "（密码，不会写进任何记录）"}</li>)}
+        {draft.suites.map((s) => (
+          <li key={s.name}><b>{s.name}</b>：{s.framework || (s.one ?? []).join(" ")}，目录 {s.dir}{later(s.framework) && "（先登记，之后才能单独跑）"}
+            <ul>
+              {(s.prepare ?? []).map((p) => <li key={p}>先运行 <code>{p}</code></li>)}
+              {(s.exclude ?? []).map((x) => <li key={x}>跳过 <code>{x}</code></li>)}
+              {Object.entries(s.retry ?? {}).map(([k, n]) => <li key={k}><code>{k}</code> 失败时最多重跑 {n} 次，会标明</li>)}
+              {(s.only_when_changed ?? []).length > 0 && <li>只在改到 {s.only_when_changed!.join("、")} 时跑</li>}
+            </ul>
+          </li>
+        ))}
+        {(draft.checks ?? []).map((c) => <li key={c.name}>不是测试的检查：{c.name}（<code>{c.command}</code>）</li>)}
+      </ul>
+      <details className="chat-fold"><summary>看清单原文</summary><pre>{JSON.stringify(draft, null, 2)}</pre></details>
+      <div className="hint">确认后系统会真的运行上面的命令来验证，通过了才写进项目并提交。没通过不会改你的项目。</div>
+      <div className="btns"><button className="btn primary" disabled={busy} onClick={onEnable}><StateIcon name="check" /> 确认：验证并启用</button></div>
+      <div className="row"><input value={comment} onChange={(e) => setComment(e.target.value)} placeholder="哪里不对，让架构师改" aria-label="给架构师的意见" /><button className="btn" disabled={busy || !comment.trim()} onClick={() => { onDraft(comment); setComment(""); }}><StateIcon name="send" /> 让架构师改</button></div>
+    </div>
+  );
+}

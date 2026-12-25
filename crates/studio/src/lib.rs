@@ -26,6 +26,7 @@ pub mod tidy;
 pub mod decisions;
 pub mod transcript;
 mod turn;
+pub mod unit;
 pub mod upgrade;
 pub mod usage;
 pub mod vibe;

@@ -12,8 +12,8 @@ use crewforge_store::app::{AppData, Basics, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::session::{ARCH, IMPORT, IMPORTING, REVIEW};
-use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, sessions, spent, standards, tidy, transcript, upgrade, vibe};
+use crewforge_studio::session::{ARCH, IMPORT, IMPORTING, REVIEW, UNIT_PICK};
+use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, sessions, spent, standards, tidy, transcript, unit, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -179,6 +179,9 @@ enum Action {
     Reassess,
     Tidy,
     GatesReview,
+    UnitDraft(String),
+    UnitEnable,
+    UnitRun(unit::Pick),
     ImportSurvey(String),
     ImportBaseline,
     ImportAdopt(String),
@@ -255,6 +258,9 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
             Action::Tidy => tidy::run(&mut app, &target, &host, &host).await,
             Action::GatesReview => gates::run(&mut app, &target, &host, &host).await,
+            Action::UnitDraft(comment) => unit::draft(&mut app, &target, &comment, &host, &host).await,
+            Action::UnitEnable => unit::enable(&mut app, &target, &host).await,
+            Action::UnitRun(pick) => unit::run(&mut app, &target, &pick, &host).await,
             Action::ImportSurvey(comment) => import::survey(&mut app, &target, &comment, &host, &host).await,
             Action::ImportBaseline => import::baseline(&mut app, &target, &host).await,
             Action::ImportAdopt(comment) => import::adopt(&mut app, &target, &comment, &host, &host).await,
@@ -1268,6 +1274,43 @@ pub async fn studio_chat(studio: State<'_, Studio>, project_id: String) -> Resul
         view.diff = implement::diff(&app, &target, &view.id).await.map_err(text)?;
     }
     Ok(ChatDetail { view, running, activity })
+}
+
+#[derive(Serialize)]
+pub struct UnitDetail {
+    view: unit::View,
+    /// 正在跑测试，或正在验证清单
+    running: bool,
+    /// 架构师正在整理清单
+    drafting: bool,
+}
+
+/// 单元测试页：有哪些测试、每条最近一次的结果，或等你确认的测试清单。
+#[tauri::command]
+pub async fn studio_unit_view(studio: State<'_, Studio>, project_id: String) -> Result<UnitDetail> {
+    let app = data()?;
+    let view = unit::view(&app, &project(&app, &project_id)?).await.map_err(text)?;
+    let shared = studio.0.lock().unwrap();
+    let on = |key: &str| shared.running.contains(&(project_id.clone(), key.to_string()));
+    Ok(UnitDetail { view, running: on(UNIT_PICK), drafting: on(REVIEW) })
+}
+
+/// 让架构师读现有脚本，整理测试清单（只看不改）。
+#[tauri::command]
+pub async fn studio_unit_draft(handle: AppHandle, studio: State<'_, Studio>, project_id: String, comment: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, REVIEW.to_string(), Action::UnitDraft(comment))
+}
+
+/// 确认测试清单：验证能用之后写进项目并提交。
+#[tauri::command]
+pub async fn studio_unit_enable(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, UNIT_PICK.to_string(), Action::UnitEnable)
+}
+
+/// 跑一条、一个文件或一个模块。
+#[tauri::command]
+pub async fn studio_unit_run(handle: AppHandle, studio: State<'_, Studio>, project_id: String, pick: unit::Pick) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, UNIT_PICK.to_string(), Action::UnitRun(pick))
 }
 
 /// 门禁建议：让架构师判断还没接入的门禁该接入、不适用还是保持待定（只看不改）。和整理需求共用只读工作区，不能同时跑。

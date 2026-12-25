@@ -12,6 +12,7 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
+import { UnitTests } from "./UnitTests";
 import { BY_REQUIREMENT, BugsPage, CasesPage, migration, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
@@ -21,7 +22,7 @@ import { ExistingProject } from "./Existing";
 import { IMPORT_RECORD, ImportPage, ImportRecord } from "./Import";
 import { FlowGuide } from "./Flow";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
-import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, ImportDetail, ImportView, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView } from "./types";
+import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, ImportDetail, ImportView, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView, UnitDetail } from "./types";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -46,6 +47,10 @@ const FLOW = "flow:";
 const OVR = "ovr:";
 const SES = "ses:";
 const CAS = "cas:";
+/** 用例标签里的“项目单元测试”页 */
+const UNIT_PAGE = "cas:#unit";
+/** 单元测试页跑测试时停止用的编号（后端 session::UNIT_PICK） */
+const UNIT_PICK = "unit-pick";
 const BUG = "bug:";
 /** 中间显示“整理需求”页 */
 const TIDY = "tidy:";
@@ -114,6 +119,7 @@ export default function Studio() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
   const [cases, setCases] = useState<Cases | null>(null);
+  const [units, setUnits] = useState<UnitDetail | null>(null);
   const [bugs, setBugs] = useState<BugItem[] | null>(null);
   /** 用例页正在跑单元还是集成测试（点的时候记下，用来只让那个按钮转圈、显示用时） */
   const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer; since: number } | null>(null);
@@ -208,6 +214,7 @@ export default function Studio() {
       const history = rules ? await api.importHistory(at.projectId) : null;
       const upgrading = rules ? await api.upgrade(at.projectId) : null;
       const caseView = at.tab === "用例" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
+      const unitDetail = at.shown === UNIT_PAGE ? await api.unitView(at.projectId) : null;
       const bugList = at.tab === "用例" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
       const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
       const sesId = agents ? (at.shown.startsWith(SES) ? at.shown.slice(SES.length) : agents[0]?.id ?? "") : "";
@@ -221,6 +228,7 @@ export default function Studio() {
       if (upgrading) setUpgrade(upgrading);
       if (agents) { setAgentSessions(agents); setSesLog({ id: sesId, entries: sesEntries }); }
       if (caseView) setCases(caseView);
+      if (unitDetail) setUnits(unitDetail);
       if (bugList) setBugs(bugList);
       setRequirements(list);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
@@ -276,7 +284,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setImporting(null); setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setUnits(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -550,6 +558,7 @@ export default function Studio() {
                     </button>
                   );
                 })()}
+                <button className={`nav-item ${!page && shown === UNIT_PAGE ? "on" : ""}`} onClick={() => show(UNIT_PAGE)} title="项目自己的单元测试：看有哪些，单独跑一条、一个文件或一个模块"><span className="scope-name">项目单元测试</span><span className="nav-state">{running(UNIT_PICK) && <StateIcon name="spinner" label="正在跑" spin />}</span></button>
                 <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
                 {(() => {
                   const entry = (key: string, label: string, items: typeof cases.groups[number]["items"], title: string) => {
@@ -642,6 +651,11 @@ export default function Studio() {
             : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
             : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
+            : shown === UNIT_PAGE ? (units ? <UnitTests key={project.id} detail={units}
+                onRun={(pick) => act(() => api.unitRun(project.id, pick))}
+                onStop={() => stop(UNIT_PICK)}
+                onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
+                onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
             : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onRun={(layer, scope) => runCasesLayer(layer, scope)}
               onStopUnit={() => stop(UNIT_TEST)}
               onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />

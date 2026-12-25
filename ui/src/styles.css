@@ -561,3 +561,15 @@ button.u-cell:hover { background: var(--panel-2); }
 .model-picker { order: 1; flex: none; margin: 0 12px 6px; display: grid; gap: 4px; }
 .model-picker .row { display: flex; gap: 6px; }
 .model-picker select { flex: 1 1 0; min-width: 0; padding: 3px 6px; font-size: 12px; }
+
+/* 单元测试页：模块 → 文件 → 测试，一千多条也要紧凑 */
+.unit-module, .unit-group { border-bottom: 1px solid var(--line); }
+.unit-module > summary, .unit-group > summary { display: flex; align-items: center; gap: 10px; padding: 7px 4px; cursor: pointer; list-style: none; }
+.unit-module > summary::-webkit-details-marker, .unit-group > summary::-webkit-details-marker { display: none; }
+.unit-module > summary::before, .unit-group > summary::before { content: "›"; color: var(--muted, inherit); width: 10px; transition: transform .1s; }
+.unit-module[open] > summary::before, .unit-group[open] > summary::before { transform: rotate(90deg); }
+.unit-module > summary > .hint, .unit-group > summary > .hint { flex: 1; }
+.unit-group { margin-left: 18px; border-bottom: 0; }
+.unit-row { display: flex; align-items: flex-start; gap: 10px; padding: 4px 4px 4px 32px; }
+.unit-page > section > .unit-row { padding-left: 4px; }
+.unit-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }

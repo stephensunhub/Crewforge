@@ -1,0 +1,311 @@
+//! 单元测试由 Crewforge 直接驱动：列出、单独跑、逐条记结果，架构师起草清单，验证过才写进项目。
+//! 假 CLI、假 mvnw；git、python 用真的。
+
+use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
+use crewforge_store::app::{AppData, Project};
+use crewforge_studio::flow::Observer;
+use crewforge_studio::role::Role;
+use crewforge_studio::session::Approver;
+use crewforge_studio::unit::{self, Pick, TestView};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+struct Deny;
+impl Approver for Deny {
+    async fn ask(&self, _: Role, _: &ApprovalRequest, _: &str) -> Decision {
+        Decision::Deny("不允许".into())
+    }
+}
+struct Quiet;
+impl Observer for Quiet {
+    fn event(&self, _: Role, _: &AgentEvent) {}
+    fn changed(&self) {}
+}
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    app: AppData,
+    project: Project,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(["-c", "core.quotepath=false"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn write(dir: &Path, path: &str, content: &str) {
+    let path = dir.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, content).unwrap();
+    if content.starts_with("#!") {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn commit(dir: &Path) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "夹具"]);
+}
+
+/// 假的 maven：按 -Dtest 选的类和方法写 surefire 报告。方法名带 bad 的失败，带 flaky 的重跑后通过。
+/// 每次收到的参数和密码记下来，验证命令拼得对、密码传到了。
+const MVNW: &str = r##"#!/usr/bin/env python3
+import os, re, sys, glob
+args = dict(a[2:].split('=', 1) for a in sys.argv[1:] if a.startswith('-D') and '=' in a)
+module = sys.argv[sys.argv.index('-pl') + 1] if '-pl' in sys.argv else '.'
+open('calls.log', 'a').write(' '.join(sys.argv[1:]) + ' pw=' + os.environ.get('DB_PASSWORD', '') + '\n')
+if os.path.exists('broken'):
+    print('[ERROR] COMPILATION ERROR : missing symbol'); sys.exit(1)
+code = 0
+picks = [p for p in args['test'].split(',') if not p.startswith('!')]
+skip = [p[1:] for p in args['test'].split(',') if p.startswith('!')]
+for p in picks:
+    cls, _, only = p.partition('#')
+    path = f"{module}/src/test/java/{cls.replace('.', '/')}.java"
+    if not os.path.exists(path): continue
+    out = ''
+    for m in re.findall(r'@Test\s+void (\w+)', open(path).read()):
+        if only and m != only or f"{cls.split('.')[-1]}#{m}" in skip: continue
+        inner = ''
+        if 'bad' in m: inner = '<failure message="expected 4 but was 2, pw ' + os.environ.get('DB_PASSWORD', '') + '">at line 12</failure>'; code = 1
+        if 'flaky' in m: inner = '<flakyFailure message="first try"/>' if 'surefire.rerunFailingTestsCount' in args else '<failure message="first try"/>'
+        out += f'<testcase name="{m}(Path)" classname="{cls}" time="0.012">{inner}</testcase>'
+    if out:
+        os.makedirs(f'{module}/target/surefire-reports', exist_ok=True)
+        open(f'{module}/target/surefire-reports/TEST-{cls}.xml', 'w').write(f'<testsuite>{out}</testsuite>')
+if code: print('[ERROR]   demo.OrderTest.bad:12 expected 4 but was 2')
+sys.exit(code)
+"##;
+
+fn class(name: &str, tests: &[&str]) -> String {
+    let body: String = tests.iter().map(|t| format!("    @Test\n    void {t}(Path dir) {{ }}\n")).collect();
+    format!("package demo;\n\nclass {name} {{\n{body}}}\n")
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = AppData::open(tmp.path().join("data")).unwrap();
+    let company = app.create_company("公司", "").unwrap();
+    let project = app.create_project(&company.id, "商店", "算退款", &tmp.path().join("shop")).unwrap();
+    let dir = &project.path;
+    write(dir, "pom.xml", "<project><modules><module>order</module><module>common</module></modules></project>");
+    write(dir, "order/pom.xml", "<project><artifactId>order</artifactId><dependency><artifactId>common</artifactId></dependency></project>");
+    write(dir, "common/pom.xml", "<project><artifactId>common</artifactId></project>");
+    write(dir, "order/src/test/java/demo/OrderTest.java", &class("OrderTest", &["ok", "bad", "known"]));
+    write(dir, "order/src/test/java/demo/BackupTest.java", &class("BackupTest", &["flaky"]));
+    write(dir, "order/src/test/java/demo/SpeedBenchmark.java", &class("SpeedBenchmark", &["slow"]));
+    write(dir, "common/src/test/java/demo/MathTest.java", &class("MathTest", &["add"]));
+    write(dir, "common/src/main/java/demo/Math.java", "class Math {}\n");
+    write(dir, "mvnw", MVNW);
+    write(dir, "scripts/unit", "#!/bin/sh\nset -eu\nmvn test\n");
+    write(dir, ".gitignore", "target/\ncalls.log\nbroken\n");
+    let gates = std::fs::read_to_string(dir.join("quality-gates.json")).unwrap();
+    let mut gates: serde_json::Value = serde_json::from_str(&gates).unwrap();
+    gates["skips"] = serde_json::json!([{"path": "order/src/test/java/demo/BackupTest.java", "reason": "偶发", "owner": "提出人", "until": "2099-01-01"}, {"path": "order/src/test/java/demo/OrderTest.java", "reason": "known 偶发", "owner": "提出人", "until": "2099-01-01"}]);
+    write(dir, "quality-gates.json", &gates.to_string());
+    commit(dir);
+    Fixture { tmp, app, project }
+}
+
+fn maven() -> serde_json::Value {
+    serde_json::json!({
+        "from": {"script": "scripts/unit"},
+        "env": [{"name": "DB_PASSWORD", "command": "echo s3cret-pw", "secret": true}],
+        "suites": [{"name": "后端", "framework": "maven", "args": ["-o"], "exclude": ["OrderTest#known"], "retry": {"BackupTest": 2}}, {"name": "网页", "framework": "vitest"}]
+    })
+}
+
+impl Fixture {
+    /// 架构师每次按顺序回复下一段。
+    fn architect(&self, replies: &[String]) {
+        for (n, r) in replies.iter().enumerate() {
+            let line = serde_json::json!({"type": "result", "subtype": "success", "is_error": false, "result": r, "usage": {}}).to_string();
+            std::fs::write(self.tmp.path().join(format!("reply-{}", n + 1)), line + "\n").unwrap();
+        }
+        let _ = std::fs::remove_file(self.tmp.path().join("count"));
+        let t = self.tmp.path().display();
+        let script = format!("#!/bin/sh\nread -r line\nprintf '%s\\n' \"$line\" >> '{t}/asked'\nn=$(($(cat '{t}/count' 2>/dev/null || echo 0)+1)); echo $n > '{t}/count'\necho '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"x\"}}'\ncat '{t}/reply-'$n\n");
+        write(self.tmp.path(), "fake", &script);
+        let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), self.tmp.path().join("fake").display())).collect();
+        std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    async fn enabled(manifest: serde_json::Value) -> Fixture {
+        let mut f = fixture();
+        f.architect(&[format!("整理好了。\n```json\n{manifest}\n```")]);
+        unit::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
+        unit::enable(&mut f.app, &f.project, &Quiet).await.unwrap();
+        f
+    }
+
+    async fn run(&mut self, module: &str, group: &str, name: &str) -> anyhow::Result<()> {
+        let pick = Pick { suite: "后端".into(), module: module.into(), group: group.into(), name: name.into() };
+        unit::run(&mut self.app, &self.project, &pick, &Quiet).await
+    }
+
+    async fn test(&self, group: &str, name: &str) -> TestView {
+        let view = unit::view(&self.app, &self.project).await.unwrap();
+        view.suites.iter().flat_map(|s| &s.modules).flat_map(|m| &m.groups).find(|g| g.group == group).unwrap().tests.iter().find(|t| t.name == name).unwrap().clone()
+    }
+
+    async fn last(&self) -> unit::Last {
+        unit::view(&self.app, &self.project).await.unwrap().last.unwrap()
+    }
+
+    fn calls(&self) -> Vec<String> {
+        std::fs::read_to_string(self.project.path.join("calls.log")).unwrap_or_default().lines().map(str::to_string).collect()
+    }
+}
+
+/// 起草 → 确认 → 自动验证 → 写进项目并提交；不合格的清单退回架构师，不给人看半成品。
+#[tokio::test]
+async fn the_architect_drafts_and_it_is_verified_before_it_is_written() {
+    let mut f = fixture();
+    let mut bad = maven();
+    bad["suites"][0]["exclude"] = serde_json::json!(["MathTest"]);
+    f.architect(&["整理好了，但忘了代码块".into(), format!("```json\n{bad}\n```"), format!("```json\n{}\n```", maven())]);
+    unit::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
+    let asked = std::fs::read_to_string(f.tmp.path().join("asked")).unwrap();
+    assert!(asked.contains("没有 ```json 代码块") && asked.contains("MathTest 没有在 quality-gates.json 的 skips 里登记"), "{asked}");
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    assert!(!view.ready && view.draft.is_some() && view.error.is_empty(), "{:?}", view.error);
+    assert!(!f.project.path.join("unit-tests.json").exists(), "确认之前不写");
+
+    // 编译不过：验证没通过，不写，草稿还在
+    write(&f.project.path, "broken", "");
+    let error = format!("{:#}", unit::enable(&mut f.app, &f.project, &Quiet).await.unwrap_err());
+    assert!(error.contains("验证没通过") && error.contains("COMPILATION ERROR"), "{error}");
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    assert!(!view.ready && view.draft.is_some() && view.error.contains("COMPILATION"));
+    std::fs::remove_file(f.project.path.join("broken")).unwrap();
+
+    // 项目自己的提交检查不让提交：还原，不留半成品
+    let hook = f.project.path.join(".git/hooks-test");
+    write(&hook, "pre-commit", "#!/bin/sh\necho 不让提交 >&2\nexit 1\n");
+    let hooks = git(&f.project.path, &["config", "--get", "core.hooksPath"]);
+    git(&f.project.path, &["config", "core.hooksPath", &hook.display().to_string()]);
+    let error = format!("{:#}", unit::enable(&mut f.app, &f.project, &Quiet).await.unwrap_err());
+    assert!(error.contains("已还原") && error.contains("不让提交"), "{error}");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+    git(&f.project.path, &["config", "core.hooksPath", &hooks]);
+
+    unit::enable(&mut f.app, &f.project, &Quiet).await.unwrap();
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    assert!(view.ready && view.draft.is_none() && view.error.is_empty() && view.script_changed.is_empty());
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "", "写好并提交了");
+    assert!(git(&f.project.path, &["log", "-1", "--format=%B"]).contains("Co-Authored-By"));
+    let text = std::fs::read_to_string(f.project.path.join("unit-tests.json")).unwrap();
+    assert!(!text.contains("s3cret-pw\"") || text.contains("echo s3cret-pw"), "只写取法");
+    write(&f.project.path, "scripts/unit", "#!/bin/sh\nset -eu\nmvn verify\n");
+    assert_eq!(unit::view(&f.app, &f.project).await.unwrap().script_changed, "scripts/unit", "脚本改了要提示");
+}
+
+/// 不用先跑就能列出来；一条、一个文件、一个模块都能单独跑，逐条记下结果。
+#[tokio::test]
+async fn one_test_one_file_or_one_module_can_be_run() {
+    let mut f = Fixture::enabled(maven()).await;
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    let names: Vec<(String, Vec<String>)> = view.suites[0].modules.iter().map(|m| (m.module.clone(), m.groups.iter().map(|g| g.group.clone()).collect())).collect();
+    assert_eq!(names, [("common".into(), vec!["demo.MathTest".into()]), ("order".into(), vec!["demo.BackupTest".into(), "demo.OrderTest".into()])], "基准测试不算");
+    assert!(!view.suites[1].supported && view.suites[1].modules.is_empty(), "还不支持的列出来，不能跑");
+    let _ = std::fs::remove_file(f.project.path.join("calls.log"));
+
+    f.run("order", "demo.OrderTest", "ok").await.unwrap();
+    assert_eq!(f.calls(), ["-B -o test -pl order -am -Dtest=demo.OrderTest#ok -Dsurefire.failIfNoSpecifiedTests=false pw=s3cret-pw"]);
+    let t = f.test("demo.OrderTest", "ok").await;
+    assert!(t.result == "通过" && t.at > 0 && t.ms == 12 && !t.stale, "{t:?}");
+    assert_eq!(f.test("demo.OrderTest", "bad").await.result, "", "没跑的不受影响");
+    assert!(f.last().await.ok);
+
+    f.run("order", "demo.OrderTest", "").await.unwrap();
+    let last = f.last().await;
+    assert_eq!((last.ok, last.summary.as_str()), (false, "OrderTest：通过 1，失败 1"));
+    assert!(last.detail.contains("expected 4 but was 2"));
+    let bad = f.test("demo.OrderTest", "bad").await;
+    assert!(bad.result == "失败" && bad.message.contains("at line 12") && bad.message.contains("pw ***"), "密码遮掉：{bad:?}");
+    let known = f.test("demo.OrderTest", "known").await;
+    assert!(known.excluded && known.result.is_empty(), "登记过的跑整个文件时跳过");
+    f.run("order", "demo.OrderTest", "known").await.unwrap();
+    assert_eq!(f.test("demo.OrderTest", "known").await.result, "通过", "指名要跑就跑");
+
+    // 模块：登记了重跑的类单独跑，重跑过才通过的标出来
+    let _ = std::fs::remove_file(f.project.path.join("calls.log"));
+    f.run("order", "", "").await.unwrap();
+    let calls = f.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].contains("-Dtest=demo.OrderTest,!OrderTest#known") && !calls[0].contains("rerun"), "{calls:?}");
+    assert!(calls[1].contains("-Dtest=demo.BackupTest ") && calls[1].contains("rerunFailingTestsCount=2"), "{calls:?}");
+    assert_eq!(f.test("demo.BackupTest", "flaky").await.result, "重跑后通过");
+    assert_eq!(f.last().await.summary, "order：通过 2，失败 1，其中重跑后才通过 1");
+    for file in ["events.jsonl"] {
+        let text = std::fs::read_to_string(f.app.root().join(file)).unwrap();
+        assert!(!text.replace("echo s3cret-pw", "").contains("s3cret-pw"), "密码不进记录");
+    }
+
+    // 依赖的模块改了，结果就算过时；删掉的测试重跑后不再列
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write(&f.project.path, "common/src/main/java/demo/Math.java", "class Math { int x; }\n");
+    assert!(f.test("demo.OrderTest", "ok").await.stale);
+    write(&f.project.path, "order/src/test/java/demo/OrderTest.java", &class("OrderTest", &["ok"]));
+    f.run("order", "demo.OrderTest", "").await.unwrap();
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    let order = view.suites[0].modules[1].groups.iter().find(|g| g.group == "demo.OrderTest").unwrap();
+    assert_eq!(order.tests.iter().map(|t| (t.name.as_str(), t.stale)).collect::<Vec<_>>(), [("ok", false)]);
+}
+
+/// 没跑到、编译不过、取不到密码：都说清楚，不能显示通过，也不抹掉上次的结果。
+#[tokio::test]
+async fn nothing_that_did_not_run_counts_as_passed() {
+    let mut f = Fixture::enabled(maven()).await;
+    f.run("order", "demo.OrderTest", "ok").await.unwrap();
+    f.run("order", "demo.OrderTest", "nope").await.unwrap();
+    let last = f.last().await;
+    assert!(!last.ok && last.summary.contains("一条都没跑到"), "{last:?}");
+    write(&f.project.path, "broken", "");
+    f.run("order", "demo.OrderTest", "ok").await.unwrap();
+    let last = f.last().await;
+    assert!(!last.ok && last.summary.contains("编译没通过") && last.detail.contains("COMPILATION ERROR"), "{last:?}");
+    assert_eq!(f.test("demo.OrderTest", "ok").await.result, "通过", "上次的结果还在");
+
+    let text = std::fs::read_to_string(f.project.path.join("unit-tests.json")).unwrap();
+    write(&f.project.path, "unit-tests.json", &text.replace("echo s3cret-pw", "echo 'Error response from daemon: No such container: mysql'; exit 1"));
+    let error = f.run("order", "demo.OrderTest", "ok").await.unwrap_err().to_string();
+    assert!(error.contains("要先启动 Docker 容器 mysql"), "{error}");
+}
+
+/// 没有内置配方的框架：在清单里写怎么列、怎么跑、怎么认结果就能用，不改 Crewforge。名字里有空格和引号也没事。
+#[tokio::test]
+async fn other_frameworks_work_from_the_manifest_alone() {
+    let runner = r##"#!/usr/bin/env python3
+import sys
+tests = [('a.demo', "it's ok"), ('a.demo', 'fails'), ('b.demo', 'later')]
+if sys.argv[1] == 'list':
+    [print(f'{g} :: {n}') for g, n in tests]
+else:
+    bad = 0
+    for g, n in tests:
+        if g == sys.argv[2] and (len(sys.argv) < 4 or n == sys.argv[3]):
+            r = 'FAILED' if n == 'fails' else 'ok'; bad |= r == 'FAILED'
+            print(f'test {n} ... {r}')
+    sys.exit(bad)
+"##;
+    let mut f = fixture();
+    write(&f.project.path, "runner", runner);
+    commit(&f.project.path);
+    let manifest = serde_json::json!({"suites": [{
+        "name": "后端", "list": {"command": ["./runner", "list"], "pattern": "^(?P<group>\\S+) :: (?P<name>.+)$"},
+        "one": ["./runner", "run", "{group}", "{name}"], "group": ["./runner", "run", "{group}"],
+        "results": {"pattern": "^test (?P<name>.+) \\.\\.\\. (?P<result>\\w+)$", "passed": ["ok"], "skipped": ["ignored"]}
+    }]});
+    f.architect(&[format!("```json\n{manifest}\n```")]);
+    unit::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
+    unit::enable(&mut f.app, &f.project, &Quiet).await.unwrap();
+    f.run("", "a.demo", "it's ok").await.unwrap();
+    assert_eq!(f.test("a.demo", "it's ok").await.result, "通过");
+    f.run("", "a.demo", "").await.unwrap();
+    assert_eq!(f.last().await.summary, "demo：通过 1，失败 1");
+    assert_eq!(f.test("a.demo", "fails").await.result, "失败");
+    assert_eq!(f.test("b.demo", "later").await.result, "");
+}

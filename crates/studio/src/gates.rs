@@ -136,7 +136,7 @@ pub fn instruction_for(review: &Review, gates: &[String]) -> String {
     )
 }
 
-async fn reset(worktree: &std::path::Path, base: &str) -> Result<()> {
+pub(crate) async fn reset(worktree: &std::path::Path, base: &str) -> Result<()> {
     git(worktree, &["reset", "-q", "--hard", base]).await?;
     git(worktree, &["clean", "-q", "-fd"]).await?;
     Ok(())
