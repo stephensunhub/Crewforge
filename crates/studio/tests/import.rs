@@ -825,6 +825,14 @@ async fn imported_projects_list_case_documents_until_they_are_migrated() {
     let made = flow::create_requirement(&project, "迁移用例：撮合规则", "M", &format!("把 {old} 里的 2 条用例迁到 docs/用例/撮合规则.md")).await.unwrap();
     assert_eq!(cases::view(&f.app, &project).unwrap().legacy[0].requirement, made.id, "已经在迁的指过去，不重复建");
     commit(&dir, &[(old, "已迁到 [撮合规则](../../用例/撮合规则.md)\n")]);
+    // 迁移需求自己的设计里有编号对照表：不是没迁的用例。导入前就有的旧设计文档照样看
+    let design = format!("docs/设计/{}-迁移用例：撮合规则.md", made.id);
+    commit(&dir, &[(&design, table)]);
+    assert!(cases::view(&f.app, &project).unwrap().legacy.is_empty(), "需求的设计不是用例");
+    commit(&dir, &[("docs/设计/旧测试用例.md", table)]);
+    let found = cases::view(&f.app, &project).unwrap().legacy;
+    assert_eq!(found.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(), ["docs/设计/旧测试用例.md"]);
+    commit(&dir, &[("docs/设计/旧测试用例.md", "已迁\n")]);
     assert!(cases::view(&f.app, &project).unwrap().legacy.is_empty());
 }
 

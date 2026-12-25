@@ -33,8 +33,11 @@ pub fn find(app: &AppData, project: &Project) -> Result<Vec<Legacy>> {
     let out = Command::new("git").arg("-C").arg(&project.path).args(["-c", "core.quotepath=false", "ls-files", "--", "*.md"]).output()?;
     let requirements = Repo::open(&project.path)?.requirements().unwrap_or_default();
     let statuses = crate::flow::list(app.root(), project).unwrap_or_default();
+    // 需求自己的设计和需求同名（docs/设计/001-迁移用例：撮合规则.md），里面常有编号对照表，不是用例；
+    // 导入前就在 docs/设计/ 下的旧文档照样看
+    let own_design = |path: &str| path.strip_prefix("docs/设计/").is_some_and(|name| requirements.iter().any(|r| r.path.file_name().is_some_and(|f| f.to_string_lossy() == name)));
     let mut found = Vec::new();
-    for path in String::from_utf8_lossy(&out.stdout).lines().filter(|p| looks_like_cases(p)) {
+    for path in String::from_utf8_lossy(&out.stdout).lines().filter(|p| looks_like_cases(p) && !own_design(p)) {
         // 主目录里可能刚删掉、还没提交
         let Ok(text) = std::fs::read_to_string(project.path.join(path)) else { continue };
         let ids = ids(&text);

@@ -76,14 +76,14 @@ function AiCell({ v }: { v: AiVerdict }) {
 }
 
 /** 两个按钮：跑单元测试（程序）、跑集成测试（AI）。 */
-function RunButtons({ running, last, empty, onRun, what }: { /** 没有用例，没有东西可跑 */ empty: boolean; running: Running; last: Record<Layer, LastRun | null>; onRun: (layer: Layer) => void; what: string }) {
+function RunButtons({ running, last, none, onRun, what }: { /** 不能跑的原因（没有这一类自动验证的用例）；能跑是空 */ none: Record<Layer, string>; running: Running; last: Record<Layer, LastRun | null>; onRun: (layer: Layer) => void; what: string }) {
   return <>
     {(["unit", "ai"] as Layer[]).map((layer) => {
       const l = last[layer];
       return (
-        <button key={layer} className={`btn ${layer === "unit" ? "primary" : ""}`} disabled={!!running || empty} onClick={() => onRun(layer)}
-          title={empty ? "这里还没有用例，没有可以跑的" : `${LAYER_HINT[layer]}。记下${what}的结果${l ? `。上次（${when(l.at)}）：${l.summary}` : ""}`}>
-          <LayerStatus layer={layer} running={running} last={empty ? undefined : l ?? undefined} /> {what}：跑{LAYER_NAME[layer]}测试
+        <button key={layer} className={`btn ${layer === "unit" ? "primary" : ""}`} disabled={!!running || !!none[layer]} onClick={() => onRun(layer)}
+          title={none[layer] ? none[layer] : `${LAYER_HINT[layer]}。记下${what}的结果${l ? `。上次（${when(l.at)}）：${l.summary}` : ""}`}>
+          <LayerStatus layer={layer} running={running} last={none[layer] ? undefined : l ?? undefined} /> {what}：跑{LAYER_NAME[layer]}测试
         </button>
       );
     })}
@@ -102,7 +102,14 @@ export function CasesPage({ cases, group, running, onRun, onStop, onMigrate, onO
   const { passed, failed } = tally(all);
   const auto = all.filter((c) => c.verify === "自动");
   const count = (kind: string) => all.filter((c) => c.kind === kind).length;
-  const last = { unit: cases.unit_last, ai: cases.ai_last };
+  // 当时因为没有用例可跑而没跑成的：现在有了就过时了，还没有的按钮上写着原因，都不用再提
+  const current = (l: LastRun | null) => (l && /没有要(测|跑单元测试)的用例/.test(l.summary) ? null : l);
+  const last = { unit: current(cases.unit_last), ai: current(cases.ai_last) };
+  const runnable = (kind: string) => auto.some((c) => c.kind === kind);
+  const none: Record<Layer, string> = {
+    unit: runnable("单元") ? "" : all.length === 0 ? "这里还没有用例，没有可以跑的" : `这里没有“单元”用例，没有可以跑的${cases.unit_command ? `；项目自己的单元测试每个需求合并前都会运行（${cases.unit_command}）` : ""}`,
+    ai: runnable("集成") ? "" : all.length === 0 ? "这里还没有用例，没有可以跑的" : "这里没有要 AI 测的“集成”用例",
+  };
   return (
     <>
       <div className="center-head">
@@ -113,7 +120,7 @@ export function CasesPage({ cases, group, running, onRun, onStop, onMigrate, onO
           </span>
         </div>
         <div className="studio-actions">
-          <RunButtons empty={all.length === 0} running={running} last={last} onRun={(layer) => onRun(layer, requirement ? { requirement } : undefined)} what={requirement ? "这个需求" : "全部"} />
+          <RunButtons none={none} running={running} last={last} onRun={(layer) => onRun(layer, requirement ? { requirement } : undefined)} what={requirement ? "这个需求" : "全部"} />
         </div>
       </div>
       <div className="center-body">
