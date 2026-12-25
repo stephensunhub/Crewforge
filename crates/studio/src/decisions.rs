@@ -111,6 +111,7 @@ pub fn format_rule() -> String {
          `- 选项B：另一种做法`（至少两个选项，只给一个标{RECOMMENDED}，推荐要有依据）\n\
          `- 影响：用例`（写会影响哪些：用例、设计、任务，都不影响写“不用改”；后面可以括号说明是哪块业务，用例还没写出来时不要编编号）\n\
          不用提出人选的小事（编号、排版、保留哪些历史记录等）不要写成 D，统一放在一小节 `### {DEFAULTS}`，每行一条 `- 做法`。\n\
+         你已经替提出人定下的，只要他可能想改，也按这个格式列出来，不要另起一节写“替提出人定下的”。\n\
          不要写“决定”和“落实”这两行，那是系统写的；已经定过的不改、不删、不再问一遍。"
     )
 }
@@ -146,8 +147,8 @@ pub fn parse(text: &str) -> (Decisions, Vec<String>) {
     let mut problems: Vec<String> = Vec::new();
     // 另起一节列要人定的，系统认不出来，等于没问
     for line in lines.iter().filter(|l| l.starts_with('#') && l.trim_end() != HEADING) {
-        if ["待提出人", "由提出人定", "提出人决定", "要提出人定"].iter().any(|w| line.contains(w)) {
-            problems.push(format!("“{}”：要提出人定的事都写进“{HEADING}”一节，不要另起一节", line.trim_start_matches('#').trim()));
+        if ["待提出人", "由提出人定", "提出人决定", "要提出人定", "替提出人", "替你定"].iter().any(|w| line.contains(w)) {
+            problems.push(format!("“{}”：要提出人定的事、替他定下的事都写进“{HEADING}”一节（小事放进“默认做法”），不要另起一节", line.trim_start_matches('#').trim()));
         }
     }
     let Some(range) = span(&lines) else { return (Decisions::default(), problems) };
@@ -420,8 +421,12 @@ pub fn verdicts(reply: &str) -> BTreeMap<String, bool> {
     found
 }
 
-/// 用例里不该留下的“还没定”字样。
+/// 用例里不该留下的“还没定”字样。以前的修订记录（日期开头的表格行）是历史，原样保留，不算。
 pub fn leftover(line: &str) -> bool {
+    let first = line.trim_start().trim_start_matches('|').trim_start().as_bytes();
+    if line.trim_start().starts_with('|') && first.len() >= 10 && first[..4].iter().all(u8::is_ascii_digit) && first[4] == b'-' && first[7] == b'-' {
+        return false;
+    }
     ["待提出人定", "待提出人决定", "待提出人确认", "待你决定", "待你定"].iter().any(|w| line.contains(w))
 }
 
@@ -457,6 +462,7 @@ mod tests {
         assert!(wrong(&ONE.replace("用例（撤单）", "不好说")).contains("影响"));
         assert!(wrong(&format!("{ONE}{ONE}")).contains("编号重复"));
         assert!(parse("# 退款\n\n## 和代码不一致的地方（由提出人定）\n").1.join("").contains("不要另起一节"), "真实项目里就是这样漏掉的");
+        assert!(parse("# 退款\n\n## 替提出人定下的，可以改\n\n1. 超过算正常\n").1.join("").contains("不要另起一节"), "替人定了不能不问");
     }
 
     #[test]
@@ -522,6 +528,12 @@ mod tests {
         assert!(!found.contains_key("D4"));
         let found = verdicts("核对通过\n- D1：已落实\n| D2 | 没落实：漏了 003\nD3 已落实\nD3 没落实：再看不对\n数据 D5 已落实");
         assert_eq!(found, BTreeMap::from([("D1".into(), true), ("D2".into(), false), ("D3".into(), false)]));
+    }
+
+    #[test]
+    fn revision_history_may_keep_its_old_wording() {
+        assert!(leftover("待提出人定：D1。两处矛盾") && leftover("| 状态 | 待你定 |"));
+        assert!(!leftover("| 2026-12-24 | 迁移 BC-01，标注 D1 至 D10 待提出人定。 |") && !leftover("按页面文字写"));
     }
 
     #[test]

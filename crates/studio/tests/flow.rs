@@ -1575,3 +1575,14 @@ async fn every_role_confirms_every_decision() {
     assert!(by("测试").ok && by("架构师").ok, "补上的算数：{:?}", view.checks);
     assert!(!by("开发").ok && by("开发").text.contains("D1 没有写“已落实”"), "{}", by("开发").text);
 }
+
+/// 用例文件里以前的修订记录写着“待提出人定”：是历史，不算没清干净，不能逼着测试去改它。
+#[tokio::test]
+async fn old_revision_records_are_not_mistaken_for_open_questions() {
+    let seen = Roles::default();
+    let history = "| 2026-12-24 | 迁移，标注 D1 待提出人定。 |";
+    let mut f = decided_fixture(&format!("{TESTER}; echo '{history}' >> docs/用例/退款.md; {}", says("D1 已改：退款.md")), "true", "").await;
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
+    assert_eq!(asked_for(&f, "tester").len(), 1, "一次就过");
+}

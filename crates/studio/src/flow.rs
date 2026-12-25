@@ -1296,7 +1296,7 @@ async fn unproven(app: &AppData, project: &Project, id: &str, worktree: &Path, i
     // 这个需求新写进去的内容里也不能有；别人以前留下的不归它管
     let base = git(&project.path, &["branch", "--show-current"]).await?;
     let diff = git(worktree, &["diff", "-U0", &format!("{base}...HEAD"), "--", "docs/用例"]).await?;
-    looked.extend(diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++") && decisions::leftover(l)).map(|l| l[1..].trim().to_string()));
+    looked.extend(diff.lines().filter(|l| !l.starts_with("+++")).filter_map(|l| l.strip_prefix('+')).filter(|l| decisions::leftover(l)).map(|l| l.trim().to_string()));
     looked.sort();
     looked.dedup();
     problems.extend(looked.iter().map(|l| format!("用例里还留着没定的字样：{}", l.chars().take(80).collect::<String>())));
