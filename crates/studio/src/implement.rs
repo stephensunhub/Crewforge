@@ -495,6 +495,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
         if let Some(problem) = check_green(&work, observer).await? {
             bail!("骨架做完后检查没通过：{problem}");
         }
+        settle_unit_tests(app, &work, approver, observer).await?;
         flow::set_status(&work.worktree, id, MERGE_REVIEW).await?;
     } else {
         flow::set_status(&work.worktree, id, TEST).await?;
@@ -748,12 +749,34 @@ async fn build_scaffold_task<A: Approver>(app: &mut AppData, work: &Work<'_>, ta
         "这个任务由你亲自搭：{} {}。按总体设计（docs/技术设计/总体设计.md）和这个需求的设计 {design}，建工程结构、配置和脚本。\n\
          需要单元测试的：建一个能通过的冒烟测试，把测试命令接进 scripts/check，在 quality-gates.json 把 unit 标为“已接入”，填 command、entry、count_pattern、injection（真的故意弄失败一次确认 check 非零退出；需要编译的语言另填 build_command）；在 knowledge-map.json 登记代码目录和对应文档。\n\
          集成测试由 AI 测试员对照用例操作真实的产品来测，不用搭集成测试脚本；在技术地图的命令一节写清楚怎么启动产品（开发服务器的命令和地址，或可执行文件怎么运行），测试员按它启动。\n\
-         只搭骨架，不实现业务功能，不改总体设计。做完运行 scripts/check。",
-        task.id, task.title
+         只搭骨架，不实现业务功能，不改总体设计。做完运行 scripts/check。\n\n\
+         测试命令接好的那个任务里，{}",
+        task.id, task.title, crate::unit::scaffold_rule()
     );
     let out = execute(app, work, &task.id, Role::Architect, &instruction, Mode::Scaffold, "scaffold", approver, observer).await?;
     ensure_ok(&out, Role::Architect)?;
     work.set_task(&task.id, TaskState::Done, None).await
+}
+
+/// 骨架里的测试清单要真的能用。没写或不对就让架构师补，补不好不挡住骨架：去掉它，以后在测试页再整理。
+async fn settle_unit_tests<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
+    const FIXES: usize = 2;
+    for attempt in 0..=FIXES {
+        let Some(problem) = crate::unit::settle_in(app, work.project, work.id, &work.worktree, observer).await.map_err(flow::not_run)? else { return Ok(()) };
+        if attempt == FIXES {
+            let path = work.worktree.join(crate::unit::manifest::FILE);
+            if path.is_file() {
+                std::fs::remove_file(&path)?;
+                flow::commit_file(&work.worktree, &path, "去掉没通过验证的测试清单").await?;
+            }
+            app.append_event(crate::unit::DRAFT_FAILED, Some(&work.project.id), json!({"error": format!("搭骨架时没能写好测试清单：{problem}"), "requirement": work.id}))?;
+            return Ok(());
+        }
+        let instruction = format!("骨架的测试清单还不能用：\n- {problem}\n\n{}\n只改这个文件，不改别的。", crate::unit::scaffold_rule());
+        let out = execute(app, work, work.id, Role::Architect, &instruction, Mode::Scaffold, "setup", approver, observer).await?;
+        ensure_ok(&out, Role::Architect)?;
+    }
+    Ok(())
 }
 
 /// 项目还没有测试命令：由指定的角色搭好，配置改动停下给人看。
@@ -778,6 +801,9 @@ async fn setup_tests<A: Approver>(app: &mut AppData, work: &Work<'_>, role: Role
         bail!("测试框架搭好后检查没通过：{problem}");
     }
     note_waivers(app, work, &out).await?;
+    if role == Role::Architect {
+        settle_unit_tests(app, work, approver, observer).await?;
+    }
     flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
     if tests_commit(app, work.project, work.id).is_some() {
         // 框架里新增的冒烟测试等不算“测试被改”：以搭好之后为准

@@ -1345,3 +1345,48 @@ async fn decisions_not_carried_out_block_the_merge() {
     assert_eq!(f.view().summary.status, "完成");
     assert!(f.main_has("src/a.py"));
 }
+
+/// 搭骨架时测试清单一起写好、验证过；写不好的不挡住骨架，去掉它并说明原因。
+#[tokio::test]
+async fn a_scaffold_comes_with_a_verified_test_manifest() {
+    use crewforge_studio::unit;
+    let lister = "import sys, unittest\nfor s in unittest.defaultTestLoader.discover('tests'):\n    for c in s:\n        for t in c:\n            print(t.id())\n";
+    let manifest = |one: &str| serde_json::json!({"suites": [{"name": "全部", "list": {"command": ["python3", "-B", "src/list_tests.py"], "pattern": "^(?P<name>test_\\S+)$"},
+        "one": ["python3", "-B", "-m", "unittest", "-v", one], "results": {"pattern": "^(?P<name>\\w+ \\(\\S+\\)).*\\.\\.\\. (?P<result>\\w+)$", "passed": ["ok"]}}]}).to_string();
+    // unittest -v 打印的名字和列出来的写法不同，认结果的正则得对上：这里先故意写成对不上的
+    let good = serde_json::json!({"suites": [{"name": "全部", "list": {"command": ["python3", "-B", "src/list_tests.py"], "pattern": "^(?P<name>test_\\S+)$"},
+        "one": ["python3", "-B", "src/run_one.py", "{name}"], "results": {"pattern": "^(?P<name>\\S+) => (?P<result>\\w+)$", "passed": ["ok"]}}]}).to_string();
+    let run_one = "import sys, unittest\ntry:\n    s = unittest.defaultTestLoader.discover('tests')\n    all = [t for a in s for c in a for t in c]\n    pick = [t for t in all if t.id() == sys.argv[1]]\nexcept Exception:\n    pick = []\nfor t in pick:\n    r = t.run(); print(t.id(), '=>', 'ok' if r.wasSuccessful() else 'FAILED')\nsys.exit(0 if pick else 1)\n";
+    for (fixed, want_ready) in [(good.as_str(), true), (manifest("{name}").as_str(), false)] {
+        let mut f = fixture("架构", false).await;
+        let wired = f.tmp.path().join("wired");
+        for path in ["quality-gates.json", "knowledge-map.json", "scripts/check"] {
+            write(&wired, path, &std::fs::read_to_string(f.project.path.join(path)).unwrap());
+        }
+        wire(&wired);
+        write(&wired, "bad.json", &manifest("{name}"));
+        write(&wired, "fixed.json", fixed);
+        write(&wired, "src/list_tests.py", lister);
+        write(&wired, "src/run_one.py", run_one);
+        write(f.tmp.path(), "scaffold.sh", "cp \"$T/wired/quality-gates.json\" \"$T/wired/knowledge-map.json\" .; cp \"$T/wired/scripts/check\" scripts/; mkdir -p tests src; cp \"$T/wired/tests/test_smoke.py\" tests/; cp \"$T/wired/src/\"* src/; cp \"$T/wired/bad.json\" unit-tests.json\n");
+        f.fake("exit 1", "exit 1", "完成");
+        // 退回时改成另一份
+        let script = f.tmp.path().join("fake");
+        let text = std::fs::read_to_string(&script).unwrap().replace("case \"$line\" in *亲自搭*)", "case \"$line\" in *测试清单还不能用*) cp \"$T/wired/fixed.json\" unit-tests.json ;; *亲自搭*)");
+        std::fs::write(&script, text).unwrap();
+        f.run().await.unwrap();
+        assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+        let dir = worktree(&f);
+        assert_eq!(dir.join("unit-tests.json").is_file(), want_ready);
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+        implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+        assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+        let view = unit::view(&f.app, &f.project).await.unwrap();
+        assert_eq!(view.ready, want_ready);
+        if want_ready {
+            assert!(!view.suites[0].modules[0].groups[0].tests.is_empty(), "合并后测试页直接能用");
+        } else {
+            assert!(view.error.contains("没能写好测试清单") && view.wired, "说清楚，之后可以再整理：{}", view.error);
+        }
+    }
+}

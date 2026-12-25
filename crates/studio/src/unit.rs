@@ -3,6 +3,7 @@
 //! 每种框架只要回答：怎么列、怎么跑一条、结果在哪看。常用的有内置配方（[`maven`]），别的写在测试清单里，不用改这里。
 //! 见 docs/design-test-runner.md。合并前的检查还没有改用它（第 3 步）。
 
+mod compare;
 pub mod manifest;
 mod maven;
 mod report;
@@ -27,7 +28,7 @@ pub const SKIPPED: &str = "跳过";
 pub const FLAKY: &str = "重跑后通过";
 
 const DRAFTED: &str = "unit_drafted";
-const DRAFT_FAILED: &str = "unit_draft_failed";
+pub(crate) const DRAFT_FAILED: &str = "unit_draft_failed";
 const ENABLED: &str = "unit_enabled";
 const REFUSED: &str = "unit_refused";
 const RAN: &str = "unit_ran";
@@ -141,12 +142,27 @@ pub struct View {
     pub suites: Vec<SuiteView>,
     /// 架构师起草、等你确认的清单
     pub draft: Option<Manifest>,
+    /// 草稿和测试独立写的那份比对的结果；旧草稿没有比对过是 None
+    pub compared: Option<Compared>,
     /// 起草或验证没成的原因
     pub error: String,
+    /// 项目接了单元测试；还没搭骨架的新项目没有测试框架，整理不出清单
+    pub wired: bool,
     /// 清单从它整理来的脚本之后又改过
     pub script_changed: String,
     /// 最近一次运行：跑了什么、结果
     pub last: Option<Last>,
+}
+
+/// 两份独立整理的清单比对的结果。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Compared {
+    /// 架构师核对之后仍不一致的
+    pub left: Vec<String>,
+    /// 架构师逐条核对的说明；一开始就一致是空
+    pub explained: String,
+    /// 测试没能独立写出来的原因
+    pub missing: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,12 +180,14 @@ fn events_of(app: &AppData, project: &Project) -> Result<Vec<Event>> {
 pub async fn view(app: &AppData, project: &Project) -> Result<View> {
     let events = events_of(app, project)?;
     let text = |e: &Event, k: &str| e.data[k].as_str().unwrap_or_default().to_string();
-    let mut view = View::default();
+    let mut view = View { wired: crate::implement::unit_command(&project.path).ok().flatten().is_some(), ..Default::default() };
     // 起草之后还没启用的才要确认；启用没成的，草稿还在，附上原因
     let step = events.iter().rev().find(|e| [DRAFTED, DRAFT_FAILED, ENABLED, REFUSED].contains(&e.kind.as_str()));
     if let Some(e) = step.filter(|e| e.kind != ENABLED) {
         view.error = text(e, "error");
-        view.draft = events.iter().rev().take_while(|e| e.kind != ENABLED).find(|e| e.kind == DRAFTED).and_then(|e| serde_json::from_value(e.data["manifest"].clone()).ok());
+        let drafted = events.iter().rev().take_while(|e| e.kind != ENABLED).find(|e| e.kind == DRAFTED);
+        view.draft = drafted.and_then(|e| serde_json::from_value(e.data["manifest"].clone()).ok());
+        view.compared = drafted.and_then(|e| serde_json::from_value(e.data["compared"].clone()).ok());
     }
     view.last = events.iter().rev().find(|e| e.kind == RAN).map(|e| Last { at: e.at, ok: e.data["ok"] == true, summary: text(e, "summary"), detail: text(e, "detail") });
     let manifest = match manifest::load(&project.path) {
@@ -333,13 +351,13 @@ fn mask(text: &str, hidden: &[String]) -> String {
     hidden.iter().filter(|h| h.len() >= 3).fold(text.to_string(), |t, h| t.replace(h.as_str(), "***"))
 }
 
-async fn execute(root: &Path, project_id: &str, manifest: &Manifest, pick: &Pick) -> Result<Ran> {
+async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifest, pick: &Pick) -> Result<Ran> {
     let suite = manifest.suites.iter().find(|s| s.name == pick.suite).with_context(|| format!("测试清单里没有“{}”", pick.suite))?;
     if !suite.supported() {
         bail!("“{}”现在还不能逐条跑", suite.name);
     }
     let dir = root.join(&suite.dir);
-    let (_stoppable, signal) = session::Stoppable::register(project_id, UNIT_PICK);
+    let (_stoppable, signal) = session::Stoppable::register(project_id, thread);
     let work = async {
         let (envs, hidden) = environment(root, manifest).await?;
         for command in &suite.prepare {
@@ -469,7 +487,7 @@ pub async fn run(app: &mut AppData, project: &Project, pick: &Pick, observer: &d
     let outcome = async {
         let manifest = manifest::load(&project.path)?.context("项目还没有测试清单，先让架构师整理")?;
         let _turn = turn::wait(app.root(), &project.id, UNIT_PICK, Queue::Tests, observer).await?;
-        execute(&project.path, &project.id, &manifest, pick).await
+        execute(&project.path, &project.id, UNIT_PICK, &manifest, pick).await
     }
     .await;
     let what = described(pick);
@@ -513,47 +531,103 @@ pub async fn run(app: &mut AppData, project: &Project, pick: &Pick, observer: &d
 
 // ---- 起草和启用 ----
 
-/// 让架构师读现有的脚本，起草测试清单。只看不改；起草没成只记原因、返回 Ok。
+/// 让架构师和测试各自独立读现有的脚本，各写一份测试清单，由系统逐项比对；不一致的由架构师对照脚本说明，再给你确认。
+/// 都只看不改；起草没成只记原因、返回 Ok。
 pub async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let (worktree, _) = prepare_worktree(app.root(), &project.path, REVIEW).await?;
     let base = git(&project.path, &["rev-parse", "HEAD"]).await?;
     crate::gates::reset(&worktree, &base).await?;
-    let mut instruction = brief(app, project, comment)?;
-    let mut problems = Vec::new();
-    for _ in 0..DRAFT_ATTEMPTS {
-        let request = Request { project, target: REVIEW, role: Role::Architect, instruction: &instruction, mode: Mode::ReadOnly, purpose: "unit_draft" };
-        observer.changed();
-        let outcome = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await;
-        crate::gates::reset(&worktree, &base).await?;
-        let failed = match &outcome {
-            Err(e) => Some(format!("{e:#}")),
-            Ok(out) if out.result.is_error => Some(format!("架构师的会话以错误结束：{}", out.result.error_reason())),
-            Ok(_) => None,
-        };
-        if let Some(error) = failed {
+    let mut desk = Desk { app, project, worktree: &worktree, base: &base, approver, observer };
+    let instruction = brief(desk.app, project, comment, true)?;
+    let (mut found, _) = match desk.ask(Role::Architect, &instruction).await? {
+        Ok(made) => made,
+        Err(error) => {
             app.append_event(DRAFT_FAILED, Some(&project.id), json!({"error": error}))?;
             observer.changed();
             return Ok(());
         }
-        let text = outcome?.result.text;
-        problems = match block(&text).map(serde_json::from_str::<Manifest>) {
-            None => vec!["回复里没有 ```json 代码块".into()],
-            Some(Err(e)) => vec![format!("JSON 读不出来：{e}")],
-            Some(Ok(found)) => {
-                let wrong = manifest::problems(&found, &worktree);
-                if wrong.is_empty() {
-                    app.append_event(DRAFTED, Some(&project.id), json!({"manifest": found, "error": ""}))?;
-                    observer.changed();
-                    return Ok(());
+    };
+    // 不告诉测试已经有一份：看了答案再找错，容易跟着认同
+    let instruction = brief(desk.app, project, comment, false)?;
+    let second = desk.ask(Role::Tester, &instruction).await?;
+    let (mut left, mut explained, mut missing) = (Vec::new(), String::new(), String::new());
+    match second {
+        Err(why) => missing = why,
+        Ok((other, _)) => {
+            const NAMES: (&str, &str) = ("架构师", "测试");
+            left = compare::differences(&found, &other, NAMES);
+            if !left.is_empty() {
+                let instruction = format!(
+                    "你整理过一份测试清单，另有一份是别人没看过你的、独立整理的。系统逐项比对，有这些不同：\n- {}\n\n\
+                     （“架构师”是你的，“测试”是另一份。）你的清单：\n```json\n{}\n```\n另一份：\n```json\n{}\n```\n\n\
+                     不要默认自己是对的，也不要为了一致就照抄：逐条回到脚本原文核对，写明脚本里哪一行说明了谁对。然后回复改好的完整清单（```json 代码块），\
+                     代码块前面逐条写一行结论：采用哪边、依据是什么。只看不改任何文件，不要运行测试。\n\n{}",
+                    left.join("\n- "),
+                    serde_json::to_string_pretty(&found)?,
+                    serde_json::to_string_pretty(&other)?,
+                    fields()
+                );
+                match desk.ask(Role::Architect, &instruction).await? {
+                    Ok((settled, reply)) => {
+                        found = settled;
+                        explained = reply;
+                        left = compare::differences(&found, &other, NAMES);
+                    }
+                    Err(why) => explained = format!("架构师没能核对这些不同：{why}"),
                 }
-                wrong
             }
-        };
-        instruction = format!("清单有问题，请改好后重新回复完整的 ```json 代码块：\n- {}", problems.join("\n- "));
+        }
     }
-    app.append_event(DRAFT_FAILED, Some(&project.id), json!({"error": format!("架构师写了 {DRAFT_ATTEMPTS} 次清单仍不合格：\n- {}", problems.join("\n- "))}))?;
+    app.append_event(DRAFTED, Some(&project.id), json!({"manifest": found, "error": "", "compared": {"left": left, "explained": explained, "missing": missing}}))?;
     observer.changed();
     Ok(())
+}
+
+/// 起草时反复用到的东西。
+struct Desk<'a, A: Approver> {
+    app: &'a mut AppData,
+    project: &'a Project,
+    worktree: &'a Path,
+    base: &'a str,
+    approver: &'a A,
+    observer: &'a dyn Observer,
+}
+
+impl<A: Approver> Desk<'_, A> {
+    /// 让一个角色交一份清单，格式不对退回去改。返回（清单，代码块以外的说明）；交不出来是原因。
+    async fn ask(&mut self, role: Role, instruction: &str) -> Result<std::result::Result<(Manifest, String), String>> {
+        let mut instruction = instruction.to_string();
+        let mut problems = Vec::new();
+        for _ in 0..DRAFT_ATTEMPTS {
+            let request = Request { project: self.project, target: REVIEW, role, instruction: &instruction, mode: Mode::ReadOnly, purpose: "unit_draft" };
+            self.observer.changed();
+            let observer = self.observer;
+            let outcome = session::run(self.app, &request, self.approver, &|event| observer.event(role, event)).await;
+            crate::gates::reset(self.worktree, self.base).await?;
+            let text = match outcome {
+                // 你点了停止：整件事都停下
+                Err(e) if e.to_string() == session::STOPPED => return Err(e),
+                Err(e) => return Ok(Err(format!("{e:#}"))),
+                Ok(out) if out.result.is_error => return Ok(Err(format!("{}的会话以错误结束：{}", role.name(), out.result.error_reason()))),
+                Ok(out) => out.result.text,
+            };
+            problems = match block(&text).map(serde_json::from_str::<Manifest>) {
+                None => vec!["回复里没有 ```json 代码块".into()],
+                Some(Err(e)) => vec![format!("JSON 读不出来：{e}")],
+                Some(Ok(found)) => {
+                    let wrong = manifest::problems(&found, self.worktree);
+                    if wrong.is_empty() {
+                        let said = text[..text.rfind("```json").unwrap_or(0)].trim().to_string();
+                        return Ok(Ok((found, said)));
+                    }
+                    wrong
+                }
+            };
+            // 每次都是新会话，看不到上一次写的，所以把要求和上次的内容都带上
+            instruction = format!("{instruction}\n\n你上次的回复有问题：\n- {}\n上次写的：\n{text}\n\n请改好后重新回复完整的 ```json 代码块。", problems.join("\n- "));
+        }
+        Ok(Err(format!("{}写了 {DRAFT_ATTEMPTS} 次清单仍不合格：\n- {}", role.name(), problems.join("\n- "))))
+    }
 }
 
 /// 最后一个 ```json 代码块。
@@ -562,15 +636,25 @@ fn block(text: &str) -> Option<&str> {
     text[start..].split("```").next().map(str::trim)
 }
 
-fn brief(app: &AppData, project: &Project, comment: &str) -> Result<String> {
+/// `history`：带上上一份清单没通过的原因（只给架构师）。
+fn brief(app: &AppData, project: &Project, comment: &str, history: bool) -> Result<String> {
     let command = crate::implement::unit_command(&project.path).ok().flatten().unwrap_or_default();
     let known = if command.is_empty() { "项目还没有接入单元测试命令，从构建文件里看用了什么测试框架。".to_string() } else { format!("现在整套单元测试的命令是 `{command}`，读它和它调用的脚本。") };
-    let before = events_of(app, project)?.into_iter().rev().find(|e| e.kind == REFUSED || e.kind == ENABLED).filter(|e| e.kind == REFUSED);
+    let before = events_of(app, project)?.into_iter().rev().find(|e| e.kind == REFUSED || e.kind == ENABLED).filter(|e| history && e.kind == REFUSED);
     let before = before.map(|e| format!("\n\n上一份清单验证没通过，原因：\n{}", e.data["error"].as_str().unwrap_or_default())).unwrap_or_default();
     let comment = if comment.trim().is_empty() { String::new() } else { format!("\n\n提出人的意见：{comment}") };
     Ok(format!(
         "以后单元测试由系统直接调用测试框架来跑（能单独跑一条），不再经过项目的脚本。请把现有脚本里的约定整理成一份测试清单。只看不改任何文件，不要运行测试。{known}\n\n\
-         回复最后用一个 ```json 代码块写清单，字段如下（没有的整项不写，不要加别的字段）：\n\
+         回复最后用一个 ```json 代码块写清单。{}\n\n\
+         脚本里每一步都要有着落：要么在 suites，要么在 checks，要么在 env 或 prepare。写完从头到尾对照一遍脚本，漏一套测试或一步检查，以后就没人跑它了。拿不准的在代码块前面说明。{before}{comment}",
+        fields()
+    ))
+}
+
+/// 清单各字段怎么写。
+fn fields() -> String {
+    format!(
+        "字段如下（没有的整项不写，不要加别的字段）：\n\
          - from：{{\"script\": 整理自哪个脚本的路径}}。\n\
          - env：跑测试前要设的环境变量，每项 name、command（现取它的命令，结果就是变量的值）、secret（密码、密钥写 true）。不要把密码本身写进来。\n\
          - suites：每种测试框架、每个目录写一套：\n\
@@ -581,11 +665,43 @@ fn brief(app: &AppData, project: &Project, comment: &str) -> Result<String> {
          · only_when_changed：只在改到这些路径时才跑的，写路径通配。\n\
          · 没有内置支持的框架：list 写 command（数组，程序和参数各一项）和 pattern（Python 正则，用 (?P<group>…) 认文件或类、(?P<name>…) 认测试名，按行匹配列出测试的输出）；\
          one（跑一条）和 group（跑一个文件）是命令数组，用 {{group}}、{{name}} 占位；能出 JUnit XML 报告的用 {{report}} 指出写到哪，不能出的写 results：pattern（多一个 (?P<result>…)）、passed（哪些字样算通过）、skipped。\n\
-         - checks：脚本里不是单元测试的检查（守卫自测等），每项 name、command。\n\n\
-         脚本里每一步都要有着落：要么在 suites，要么在 checks，要么在 env 或 prepare。拿不准的在代码块前面说明。{before}{comment}",
+         - checks：脚本里不是单元测试的检查（守卫自测等），每项 name、command。",
         built = manifest::BUILT_IN.join("、"),
         later = manifest::LATER.join("、"),
-    ))
+    )
+}
+
+/// 搭骨架时给架构师的要求：测试框架是他定的，清单顺手写好，合并后测试页直接能用。
+pub fn scaffold_rule() -> String {
+    format!("还要在仓库根目录写 {}（JSON）：系统按它列出单元测试、单独跑一条。{}", manifest::FILE, fields())
+}
+
+/// 骨架里写的清单能不能用：没写、写得不对或验证不过，返回原因。通过时记下脚本的版本并提交。
+pub(crate) async fn settle_in(app: &AppData, project: &Project, thread: &str, worktree: &Path, observer: &dyn Observer) -> Result<Option<String>> {
+    let mut found = match manifest::load(worktree) {
+        Ok(Some(m)) => m,
+        Ok(None) => return Ok(Some(format!("没有写 {}", manifest::FILE))),
+        Err(e) => return Ok(Some(format!("{e:#}"))),
+    };
+    let problems = manifest::problems(&found, worktree);
+    if !problems.is_empty() {
+        return Ok(Some(problems.join("\n- ")));
+    }
+    let _turn = turn::wait(app.root(), &project.id, thread, Queue::Tests, observer).await?;
+    for suite in found.suites.iter().filter(|s| s.supported()) {
+        match verify(worktree, &project.id, thread, &found, suite).await {
+            Err(e) if e.to_string() == session::STOPPED => return Err(e),
+            Err(e) => return Ok(Some(format!("“{}”验证没通过：{e:#}", suite.name))),
+            Ok(()) => {}
+        }
+    }
+    if let Some(from) = &mut found.from {
+        from.version = git(worktree, &["hash-object", "--", &from.script]).await.unwrap_or_default();
+    }
+    let path = worktree.join(manifest::FILE);
+    std::fs::write(&path, serde_json::to_string_pretty(&found)? + "\n")?;
+    flow::commit_file(worktree, &path, "测试清单验证通过").await?;
+    Ok(None)
 }
 
 /// 你确认了清单：先验证它真的能用，再写进项目并提交。验证没过就不写，记下原因。
@@ -598,7 +714,7 @@ pub async fn enable(app: &mut AppData, project: &Project, observer: &dyn Observe
         }
         let _turn = turn::wait(app.root(), &project.id, UNIT_PICK, Queue::Tests, observer).await?;
         for suite in found.suites.iter().filter(|s| s.supported()) {
-            verify(project, &found, suite).await.with_context(|| format!("“{}”验证没通过", suite.name))?;
+            verify(&project.path, &project.id, UNIT_PICK, &found, suite).await.with_context(|| format!("“{}”验证没通过", suite.name))?;
         }
         if let Some(from) = &mut found.from {
             from.version = script_version(project, &from.script).await;
@@ -629,20 +745,20 @@ pub async fn enable(app: &mut AppData, project: &Project, observer: &dyn Observe
 }
 
 /// 清单能不能用，跑了才算：列得出、单独跑一条认得出结果、跑不存在的不会说通过。
-async fn verify(project: &Project, manifest: &Manifest, suite: &Suite) -> Result<()> {
-    let dir = project.path.join(&suite.dir);
+async fn verify(root: &Path, project_id: &str, thread: &str, manifest: &Manifest, suite: &Suite) -> Result<()> {
+    let dir = root.join(&suite.dir);
     let listed = list(suite, &dir).await?;
     let depends = if suite.framework == "maven" { maven::depends(&dir, &maven::modules(&dir)) } else { BTreeMap::new() };
     // 挑依赖最少的模块里的一条，快一些
     let excluded = |l: &Listed| suite.exclude.iter().any(|e| manifest::class_of(e) == manifest::class_of(&l.group));
     let first = listed.iter().filter(|l| !l.tests.is_empty() && !excluded(l)).min_by_key(|l| depends.get(&l.module).map_or(0, |d| d.len())).context("一个测试都没列出来")?;
     let pick = Pick { suite: suite.name.clone(), module: first.module.clone(), group: first.group.clone(), name: first.tests[0].clone() };
-    let ran = execute(&project.path, &project.id, manifest, &pick).await?;
+    let ran = execute(root, project_id, thread, manifest, &pick).await?;
     if ran.seen.is_empty() {
         bail!("单独跑 {} 时认不出结果。{}\n{}", described(&pick), ran.not_run, ran.detail);
     }
     let ghost = Pick { name: "crewforgeNoSuchTest".into(), ..pick };
-    let ran = execute(&project.path, &project.id, manifest, &ghost).await?;
+    let ran = execute(root, project_id, thread, manifest, &ghost).await?;
     if !ran.seen.is_empty() {
         bail!("跑一条不存在的测试也报出了结果，说明认结果的办法不对");
     }

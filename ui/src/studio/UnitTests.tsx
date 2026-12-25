@@ -59,7 +59,7 @@ export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
       </div>
       <div className="center-body unit-page">
         {running && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> {view.ready ? "正在跑。有需求在跑测试时先排队。" : "正在验证清单：列出测试、单独跑一条、再跑一条不存在的看会不会误报。"}<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /> 停止</button></div>}
-        {drafting && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> 架构师正在工作（整理清单、整理需求或看门禁，同时只做一件）。</div>}
+        {drafting && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> 正在工作（架构师和测试各自整理清单并比对，或在整理需求、看门禁，同时只做一件）。</div>}
         {!running && view.last && view.ready && (
           <div className={`note ${view.last.ok ? "" : "warn"}`}>{time(view.last.at)}　{view.last.summary}
             {view.last.detail && <details className="chat-fold"><summary>查看输出</summary><pre>{view.last.detail}</pre></details>}
@@ -67,10 +67,12 @@ export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
         )}
         {view.script_changed && <div className="note warn">{view.script_changed} 在整理清单之后改过，清单可能不全了。<button className="btn" disabled={busy} onClick={() => onDraft(`${view.script_changed} 改过，请对照现在的内容重新整理。`)}><StateIcon name="refresh" /> 重新整理</button></div>}
         {!busy && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{view.error}</div>}
-        {view.draft ? <Draft draft={view.draft} busy={busy} onEnable={onEnable} onDraft={onDraft} />
-          : !view.ready && !drafting && (
+        {view.draft ? <Draft draft={view.draft} compared={view.compared} busy={busy} onEnable={onEnable} onDraft={onDraft} />
+          : !view.ready && !view.wired ? (
+            <div className="note"><b>项目还没有单元测试。</b>在“总体设计”里创建骨架需求，架构师搭好测试框架时会一起写好测试清单，合并后这里直接能用，不用另外整理。</div>
+          ) : !view.ready && !drafting && (
             <div className="note">
-              <b>还不能单独跑测试。</b>先让架构师读一遍现有的测试脚本，整理出要准备什么环境、跳过哪些、每种框架怎么跑。只看不改，会用一点模型额度。你确认后系统会先验证，再写进项目的 unit-tests.json。
+              <b>还不能单独跑测试。</b>先让架构师和测试各自读一遍现有的测试脚本，整理出要准备什么环境、跳过哪些、每种框架怎么跑；两份由系统逐项比对，防止漏掉。只看不改，会用一点模型额度。你确认后系统会先验证，再写进项目的 unit-tests.json。
               <div><button className="btn primary" disabled={busy} onClick={() => onDraft("")}><StateIcon name="arch" /> 让架构师整理测试清单</button></div>
             </div>
           )}
@@ -105,12 +107,18 @@ export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
 }
 
 /** 等你确认的清单：用白话列出会做什么，原文收起来。 */
-function Draft({ draft, busy, onEnable, onDraft }: { draft: UnitManifest; busy: boolean; onEnable: () => void; onDraft: (comment: string) => void }) {
+function Draft({ draft, compared, busy, onEnable, onDraft }: { draft: UnitManifest; compared: UnitDetail["view"]["compared"]; busy: boolean; onEnable: () => void; onDraft: (comment: string) => void }) {
   const [comment, setComment] = useState("");
   const later = (f?: string) => f === "vitest" || f === "flutter";
   return (
     <div className="ask">
       <div className="ask-head"><b>架构师整理好了测试清单，请确认</b>{draft.from && <span className="hint">整理自 {draft.from.script}</span>}</div>
+      {!compared || compared.missing
+        ? <div className="note warn">{compared ? `测试没能独立写一份来比对：${compared.missing}` : "这份清单只有架构师整理，没有和测试独立写的比对过。"}确认前请自己对照一遍脚本，或重新整理。<button className="btn" disabled={busy} onClick={() => onDraft("")}><StateIcon name="refresh" /> 重新整理并比对</button></div>
+        : compared.left.length > 0
+        ? <div className="note warn"><b>测试也独立写了一份，核对后还有 {compared.left.length} 处不同，请你看一下：</b><ul>{compared.left.map((d) => <li key={d}>{d}</li>)}</ul></div>
+        : <div className="note ok">测试也独立写了一份，系统逐项比对{compared.explained ? "有不同，架构师对照脚本改过后一致" : "完全一致"}。</div>}
+      {compared?.explained && <details className="chat-fold" open={compared.left.length > 0}><summary>架构师逐条核对的说明</summary><div style={{ whiteSpace: "pre-wrap" }}>{compared.explained}</div></details>}
       <ul>
         {(draft.env ?? []).map((e) => <li key={e.name}>每次运行前取 <b>{e.name}</b>：<code>{e.command}</code>{e.secret && "（密码，不会写进任何记录）"}</li>)}
         {draft.suites.map((s) => (

@@ -221,6 +221,6 @@ export interface UnitManifest {
   checks?: { name: string; command: string }[];
 }
 export interface UnitDetail {
-  view: { ready: boolean; suites: UnitSuite[]; draft: UnitManifest | null; error: string; script_changed: string; last: { at: number; ok: boolean; summary: string; detail: string } | null };
+  view: { ready: boolean; suites: UnitSuite[]; draft: UnitManifest | null; /** 和测试独立写的那份比对的结果；旧草稿是 null */ compared: { left: string[]; explained: string; missing: string } | null; error: string; /** 项目接了单元测试 */ wired: boolean; script_changed: string; last: { at: number; ok: boolean; summary: string; detail: string } | null };
   running: boolean; drafting: boolean;
 }

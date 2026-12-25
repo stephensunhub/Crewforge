@@ -134,7 +134,8 @@ impl Fixture {
 
     async fn enabled(manifest: serde_json::Value) -> Fixture {
         let mut f = fixture();
-        f.architect(&[format!("整理好了。\n```json\n{manifest}\n```")]);
+        let reply = format!("整理好了。\n```json\n{manifest}\n```");
+        f.architect(&[reply.clone(), reply]);
         unit::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
         unit::enable(&mut f.app, &f.project, &Quiet).await.unwrap();
         f
@@ -165,12 +166,13 @@ async fn the_architect_drafts_and_it_is_verified_before_it_is_written() {
     let mut f = fixture();
     let mut bad = maven();
     bad["suites"][0]["exclude"] = serde_json::json!(["MathTest"]);
-    f.architect(&["整理好了，但忘了代码块".into(), format!("```json\n{bad}\n```"), format!("```json\n{}\n```", maven())]);
+    f.architect(&["整理好了，但忘了代码块".into(), format!("```json\n{bad}\n```"), format!("```json\n{}\n```", maven()), format!("```json\n{}\n```", maven())]);
     unit::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
     let asked = std::fs::read_to_string(f.tmp.path().join("asked")).unwrap();
     assert!(asked.contains("没有 ```json 代码块") && asked.contains("MathTest 没有在 quality-gates.json 的 skips 里登记"), "{asked}");
     let view = unit::view(&f.app, &f.project).await.unwrap();
     assert!(!view.ready && view.draft.is_some() && view.error.is_empty(), "{:?}", view.error);
+    assert_eq!(view.compared, Some(Default::default()), "两份一致，不用再核对");
     assert!(!f.project.path.join("unit-tests.json").exists(), "确认之前不写");
 
     // 编译不过：验证没通过，不写，草稿还在
@@ -299,7 +301,8 @@ else:
         "one": ["./runner", "run", "{group}", "{name}"], "group": ["./runner", "run", "{group}"],
         "results": {"pattern": "^test (?P<name>.+) \\.\\.\\. (?P<result>\\w+)$", "passed": ["ok"], "skipped": ["ignored"]}
     }]});
-    f.architect(&[format!("```json\n{manifest}\n```")]);
+    let reply = format!("```json\n{manifest}\n```");
+    f.architect(&[reply.clone(), reply]);
     unit::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
     unit::enable(&mut f.app, &f.project, &Quiet).await.unwrap();
     f.run("", "a.demo", "it's ok").await.unwrap();
@@ -308,4 +311,35 @@ else:
     assert_eq!(f.last().await.summary, "demo：通过 1，失败 1");
     assert_eq!(f.test("a.demo", "fails").await.result, "失败");
     assert_eq!(f.test("b.demo", "later").await.result, "");
+}
+
+/// 架构师漏了一套测试、一步检查：测试独立写的那份比出来，架构师回到脚本核对后补上。测试不知道已经有一份。
+#[tokio::test]
+async fn a_second_independent_draft_catches_what_the_architect_missed() {
+    let mut f = fixture();
+    let mut full = maven();
+    full["checks"] = serde_json::json!([{"name": "守卫自测", "command": "scripts/test-guard.sh"}]);
+    let mut short = maven();
+    short["suites"].as_array_mut().unwrap().pop();
+    let reply = |text: &str, m: &serde_json::Value| format!("{text}\n```json\n{m}\n```");
+    f.architect(&[reply("好了", &short), reply("独立写的", &full), reply("网页那套我漏了，脚本第 3 行有；守卫自测不是测试，不用写", &maven())]);
+    unit::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
+    let asked: Vec<String> = std::fs::read_to_string(f.tmp.path().join("asked")).unwrap().lines().map(str::to_string).collect();
+    assert_eq!(asked.len(), 3);
+    let task = asked[1].split("# 这次要做的").nth(1).unwrap();
+    assert!(!task.contains("架构师") && !task.contains("另一份"), "不告诉测试已经有一份：{task}");
+    assert!(asked[2].contains("“网页”（vitest，目录 .）：只有测试写了") && asked[2].contains("守卫自测"), "{}", asked[2]);
+    let roles: Vec<String> = f.app.events().unwrap().events.into_iter().filter(|e| e.kind == "run_started").map(|e| e.data["role"].as_str().unwrap().to_string()).collect();
+    assert_eq!(roles, ["architect", "tester", "architect"]);
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    let compared = view.compared.unwrap();
+    assert_eq!(view.draft.unwrap().suites.len(), 2, "漏的补上了");
+    assert!(compared.left.len() == 1 && compared.left[0].contains("守卫自测") && compared.left[0].contains("只有测试写了"), "还不一致的留给人看：{compared:?}");
+    assert!(compared.explained.contains("脚本第 3 行") && !compared.explained.contains("```"));
+
+    // 测试那份交不出来：说清楚没比对过，不当成一致
+    f.architect(&[reply("好了", &full), "不会写".into(), "不会写".into(), "不会写".into()]);
+    unit::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
+    let compared = unit::view(&f.app, &f.project).await.unwrap().compared.unwrap();
+    assert!(compared.missing.contains("测试写了 3 次"), "{compared:?}");
 }
