@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 990 390" font-family="-apple-system, PingFang SC, Microsoft YaHei, sans-serif">
+<style>.t{font-size:15px;font-weight:600;text-anchor:middle;fill:#1f2933}.s{font-size:12px;text-anchor:middle;fill:#52606d}.l{font-size:12px;fill:#52606d}.a{stroke:#52606d;stroke-width:1.6;fill:none;marker-end:url(#m)}.d{stroke:#c0503a;stroke-width:1.5;fill:none;stroke-dasharray:6 4}.e{marker-end:url(#r)}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#52606d"/></marker><marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c0503a"/></marker></defs>
+<rect width="990" height="390" fill="#fbfcfd"/>
+<rect x="40" y="90" width="150" height="56" rx="8" fill="#dbeafe" stroke="#3b6fb6" stroke-width="1.5"/><text x="115" y="114" class="t">写设计</text><text x="115" y="133" class="s">架构师</text>
+<rect x="230" y="90" width="150" height="56" rx="8" fill="#fde6c8" stroke="#c97a1a" stroke-width="1.5"/><text x="305" y="114" class="t">逐条定</text><text x="305" y="133" class="s">你，只在这里</text>
+<rect x="420" y="90" width="150" height="56" rx="8" fill="#dbeafe" stroke="#3b6fb6" stroke-width="1.5"/><text x="495" y="114" class="t">写用例</text><text x="495" y="133" class="s">测试，带着决定</text>
+<rect x="610" y="90" width="150" height="56" rx="8" fill="#d9f0e1" stroke="#3a8a5c" stroke-width="1.5"/><text x="685" y="114" class="t">查落实</text><text x="685" y="133" class="s">系统</text>
+<rect x="800" y="90" width="150" height="56" rx="8" fill="#dbeafe" stroke="#3b6fb6" stroke-width="1.5"/><text x="875" y="114" class="t">拆任务</text><text x="875" y="133" class="s">架构师</text>
+<rect x="800" y="270" width="150" height="56" rx="8" fill="#dbeafe" stroke="#3b6fb6" stroke-width="1.5"/><text x="875" y="294" class="t">三方核对</text><text x="875" y="313" class="s">逐条看落实</text>
+<rect x="610" y="270" width="150" height="56" rx="8" fill="#dbeafe" stroke="#3b6fb6" stroke-width="1.5"/><text x="685" y="294" class="t">实现和测试</text><text x="685" y="313" class="s">开发、系统</text>
+<rect x="420" y="270" width="150" height="56" rx="8" fill="#d9f0e1" stroke="#3a8a5c" stroke-width="1.5"/><text x="495" y="294" class="t">合并前关口</text><text x="495" y="313" class="s">系统</text>
+<rect x="230" y="270" width="150" height="56" rx="8" fill="#d9f0e1" stroke="#3a8a5c" stroke-width="1.5"/><text x="305" y="294" class="t">已合并，待实测</text><text x="305" y="313" class="s">系统显示</text>
+<rect x="40" y="270" width="150" height="56" rx="8" fill="#dbeafe" stroke="#3b6fb6" stroke-width="1.5"/><text x="115" y="294" class="t">实测通过：完成</text><text x="115" y="313" class="s">AI 测试员</text>
+<path class="a" d="M190 118H228"/>
+<path class="a" d="M380 118H418"/>
+<path class="a" d="M570 118H608"/>
+<path class="a" d="M760 118H798"/>
+<path class="a" d="M905 146V268"/>
+<path class="a" d="M800 298H762"/>
+<path class="a" d="M610 298H572"/>
+<path class="a" d="M420 298H382"/>
+<path class="a" d="M230 298H192"/>
+<path class="d" d="M840 146V270M685 270V208M495 146V208M840 208H305"/><path class="d e" d="M305 208V148"/>
+<text x="320" y="200" class="l">发现新的要定的事：停下来问</text>
+<path class="d e" d="M685 90V58H495V88"/><text x="590" y="48" class="l" text-anchor="middle">没落实：退回补</text>
+<g><rect x="40" y="352" width="14" height="14" rx="3" fill="#fde6c8" stroke="#c97a1a"/><text x="62" y="364" class="l">你决定</text><rect x="130" y="352" width="14" height="14" rx="3" fill="#dbeafe" stroke="#3b6fb6"/><text x="152" y="364" class="l">角色做</text><rect x="220" y="352" width="14" height="14" rx="3" fill="#d9f0e1" stroke="#3a8a5c"/><text x="242" y="364" class="l">系统检查或显示</text><path class="d" d="M370 359H410"/><text x="418" y="364" class="l">虚线：退回或停下来问</text></g></svg>
