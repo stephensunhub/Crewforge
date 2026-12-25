@@ -1287,9 +1287,18 @@ pub struct UnitDetail {
 
 /// 单元测试页：有哪些测试、每条最近一次的结果，或等你确认的测试清单。
 #[tauri::command]
-pub async fn studio_unit_view(studio: State<'_, Studio>, project_id: String) -> Result<UnitDetail> {
+pub async fn studio_unit_view(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<UnitDetail> {
     let app = data()?;
-    let view = unit::view(&app, &project(&app, &project_id)?).await.map_err(text)?;
+    let target = project(&app, &project_id)?;
+    let view = unit::view(&app, &target).await.map_err(text)?;
+    // 列测试可能要编译：先给上次的列表，后台更新完再通知页面
+    if view.suites.iter().any(|s| s.listing) {
+        tauri::async_runtime::spawn(async move {
+            if unit::refresh(&target).await.unwrap_or(false) {
+                let _ = handle.emit("studio://changed", ());
+            }
+        });
+    }
     let shared = studio.0.lock().unwrap();
     let on = |key: &str| shared.running.contains(&(project_id.clone(), key.to_string()));
     Ok(UnitDetail { view, running: on(UNIT_PICK), drafting: on(REVIEW) })

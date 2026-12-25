@@ -1381,6 +1381,10 @@ async fn a_scaffold_comes_with_a_verified_test_manifest() {
         assert_eq!(git(&dir, &["status", "--porcelain"]), "");
         implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
         assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+        if want_ready {
+            // 测试列表在后台更新，这里等它列完
+            unit::refresh(&f.project).await.unwrap();
+        }
         let view = unit::view(&f.app, &f.project).await.unwrap();
         assert_eq!(view.ready, want_ready);
         if want_ready {

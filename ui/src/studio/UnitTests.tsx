@@ -7,7 +7,8 @@ import type { UnitDetail, UnitManifest, UnitPick, UnitTest } from "./types";
 const FAILED = "失败";
 const time = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const took = (ms: number) => (ms < 1000 ? `${ms} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`);
-const short = (group: string) => group.split(/[./]/).filter((p) => !/^(py|ts|tsx|js|dart|rs|go)$/.test(p)).pop() ?? group;
+/** 类名不带包名；路径只留文件名 */
+const short = (group: string) => (group.includes("/") || /\.(py|js|ts|tsx|dart|rb|php)$/.test(group) ? group.split("/").pop() : group.split(".").pop()) || group;
 
 function Mark({ t }: { t: UnitTest }) {
   const tone = t.result === FAILED ? "bad" : !t.result || t.result === "跳过" ? "" : t.stale || t.result === "重跑后通过" ? "attention" : "done";
@@ -82,6 +83,7 @@ export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
             <section key={s.name}>
               <h3 className="ses-h">{s.name}{s.framework && <span className="hint"> {s.framework}</span>}</h3>
               {!s.supported && <div className="hint">还不能单独跑，之后支持；现在仍随整套测试一起跑。</div>}
+              {s.supported && s.listing && <div className="hint"><StateIcon name="spinner" label="正在更新列表" spin /> {s.modules.length === 0 ? "正在列出测试，可能要先编译。" : "代码改过，正在后台更新列表，先显示上次的。"}</div>}
               {s.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{s.error}</div>}
               {s.modules.map((m) => {
                 const id = `${s.name}/${m.module}`;

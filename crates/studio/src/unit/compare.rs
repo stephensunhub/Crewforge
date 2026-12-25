@@ -36,9 +36,9 @@ pub fn differences(a: &Manifest, b: &Manifest, names: (&str, &str)) -> Vec<Strin
     lone("测试".into(), only_a, only_b);
 
     for (s, o) in pairs {
-        let skipped = |s: &Suite| s.exclude.iter().map(|e| entry(e)).collect();
+        let skipped = |s: &Suite| s.exclude.iter().map(|e| entry(s, e)).collect();
         lone(format!("{} 跳过的", s.name), skipped(s), skipped(o));
-        let retry = |s: &Suite| s.retry.iter().map(|(k, n)| format!("{} 最多 {n} 次", class_of(k))).collect();
+        let retry = |s: &Suite| s.retry.iter().map(|(k, n)| format!("{} 最多 {n} 次", entry(s, k))).collect();
         lone(format!("{} 重跑的", s.name), retry(s), retry(o));
         let when = |s: &Suite| s.only_when_changed.iter().map(|p| p.trim_start_matches("./").trim_end_matches("/**").trim_end_matches('/').to_string()).collect();
         lone(format!("{} 只在改到这里才跑的", s.name), when(s), when(o));
@@ -53,7 +53,11 @@ fn shown(s: &Suite) -> String {
     format!("“{}”（{}，目录 {}）", s.name, if s.framework.is_empty() { s.one.first().map_or("", String::as_str) } else { &s.framework }, s.dir)
 }
 
-fn entry(e: &str) -> String {
+fn entry(s: &Suite, e: &str) -> String {
+    // 只有 Maven 的类名可以省掉包名
+    if s.framework != "maven" {
+        return e.to_string();
+    }
     match e.split_once('#') {
         Some((_, name)) => format!("{}#{name}", class_of(e)),
         None => class_of(e).to_string(),

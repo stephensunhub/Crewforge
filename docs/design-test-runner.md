@@ -50,11 +50,13 @@
 
 | 档 | 适用 | 能用到什么 | 要做什么 |
 |---|---|---|---|
-| 1 内置配方 | 常用框架：Maven，之后是 Vitest、Flutter | 全部功能 | 清单里写框架的名字 |
+| 1 内置配方 | 常用框架：Maven、Rust（cargo）、Go、pytest，之后是 Vitest、Flutter | 全部功能 | 清单里写框架的名字 |
 | 2 清单描述 | 别的能单独跑、能看出结果的框架 | 同样是全部功能 | 架构师在清单里写四个答案，**不改 Crewforge** |
 | 3 兜底 | 只有一条命令的老脚本 | 整套跑，看总结果 | 和以前一样 |
 
-一个项目可以混用。内置配方只是预先写好的四个答案，加上框架特有的处理：Maven 是扫源码列测试、只跑指定模块的类、登记过的单独重跑。
+一个项目可以混用。内置配方只是预先写好的四个答案，加上框架特有的处理：Maven 是扫源码列测试、只跑指定模块的类；Rust 按包和目标分开跑，同名的测试才不会混；Go 的子测试算在它所属的那条里；pytest 的几组参数合成一条。启动程序和默认的不同时写 `program`（如 `["uv", "run", "pytest"]`）。
+
+除了 Maven，列测试要运行命令、多半还要编译。页面先显示上次的列表，后台更新完再刷新；代码正改到一半、编译不过时留着上次的，写明没更新成。
 
 清单对不对不靠架构师自己说，分两层查：
 
@@ -64,7 +66,7 @@
 
 1. 列得出测试，一条都没有不行。
 2. 单独跑一条，认得出它的结果。
-3. 跑一条不存在的，不能报出结果。认结果的办法太松时，这一步会露馅。
+3. 跑一条不存在的，不能报成通过或跳过。认结果的办法太松时，这一步会露馅。有的框架把找不到报成失败，那是对的。
 
 整套和列出来的逐条对照放在第 3 步，切换合并检查之前做。
 
@@ -86,14 +88,14 @@
 }
 ```
 
-- 没有内置配方的框架这样写（`{group}`、`{name}` 由系统填，每一项是一个参数，不经过 shell）：
+- 没有内置配方的框架这样写（`{group}`、`{name}` 由系统填，框架按正则匹配名字的写 `{name_re}`，特殊字符会转义；每一项是一个参数，不经过 shell）：
 
 ```json
 {
-  "name": "后端",
-  "list": { "command": ["pytest", "--collect-only", "-q"], "pattern": "^(?P<group>\\S+?)::(?P<name>.+)$" },
-  "one": ["pytest", "{group}::{name}", "--junitxml={report}"],
-  "group": ["pytest", "{group}", "--junitxml={report}"]
+  "name": "脚本",
+  "list": { "command": ["sh", "-c", "grep -HoE \"^test\\('[^']+'\" *.test.js"], "pattern": "^(?P<group>[^:]+):test\\('(?P<name>[^']+)'$" },
+  "one": ["node", "--test", "--test-reporter=junit", "--test-reporter-destination={report}", "--test-name-pattern=^{name_re}$", "{group}"],
+  "group": ["node", "--test", "--test-reporter=junit", "--test-reporter-destination={report}", "{group}"]
 }
 ```
 

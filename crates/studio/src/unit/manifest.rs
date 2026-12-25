@@ -9,7 +9,7 @@ use std::path::Path;
 
 pub const FILE: &str = "unit-tests.json";
 /// 有内置配方的框架
-pub const BUILT_IN: &[&str] = &["maven"];
+pub const BUILT_IN: &[&str] = &["maven", "cargo", "go", "pytest"];
 /// 准备内置、现在还不能逐条跑的：清单里可以先写上
 pub const LATER: &[&str] = &["vitest", "flutter"];
 
@@ -63,6 +63,9 @@ pub struct Suite {
     pub framework: String,
     #[serde(default = "here")]
     pub dir: String,
+    /// 启动框架的程序，和默认的不同才写（如 ["uv", "run", "pytest"]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub program: Vec<String>,
     /// 每次都带的参数（如 maven 的 -o）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
@@ -80,7 +83,7 @@ pub struct Suite {
     /// 列出全部测试
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list: Option<Listing>,
-    /// 跑一条、跑一个文件：程序和参数各是一项，里面的 {group} {name} {report} 由系统填
+    /// 跑一条、跑一个文件：程序和参数各是一项，里面的 {group} {name} {name_re} {report} 由系统填
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub one: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -133,6 +136,20 @@ pub fn class_of(entry: &str) -> &str {
     entry.split('#').next().unwrap_or(entry).rsplit('.').next().unwrap_or(entry)
 }
 
+/// 两种写法指的是不是同一个文件或类。Maven 的类名可以不带包名，别的框架要写全。
+pub fn same_group(framework: &str, a: &str, b: &str) -> bool {
+    if framework == "maven" { class_of(a) == class_of(b) } else { a == b }
+}
+
+/// 一条登记里最能认出它的部分：Maven 是类名，别的是测试名（没写到测试就是文件名）。
+fn last_of<'a>(framework: &str, entry: &'a str) -> &'a str {
+    if framework == "maven" {
+        return class_of(entry);
+    }
+    let tail = entry.rsplit(['#', '/', ':']).next().unwrap_or(entry);
+    if tail.is_empty() { entry } else { tail }
+}
+
 /// 不运行就看得出来的问题。
 pub fn problems(manifest: &Manifest, root: &Path) -> Vec<String> {
     let mut found = Vec::new();
@@ -169,8 +186,8 @@ pub fn problems(manifest: &Manifest, root: &Path) -> Vec<String> {
             if s.list.as_ref().is_none_or(|l| l.command.is_empty() || !l.pattern.contains("(?P<name>")) {
                 wrong("没有内置配方的框架要写 list：command 和带 (?P<name>…) 的 pattern".into());
             }
-            if !s.one.iter().any(|a| a.contains("{name}")) {
-                wrong("没有内置配方的框架要写 one，里面用 {name} 指出跑哪条".into());
+            if !s.one.iter().any(|a| a.contains("{name}") || a.contains("{name_re}")) {
+                wrong("没有内置配方的框架要写 one，里面用 {name}（框架按正则匹配名字的用 {name_re}）指出跑哪条".into());
             }
             if s.results.is_none() && !s.one.iter().any(|a| a.contains("{report}")) {
                 wrong("one 里没有 {report}（JUnit 报告写到哪），就要写 results 说明怎么从输出里认结果".into());
@@ -180,7 +197,7 @@ pub fn problems(manifest: &Manifest, root: &Path) -> Vec<String> {
             }
         }
         for entry in s.exclude.iter().chain(s.retry.keys()) {
-            if !registered.contains(class_of(entry)) {
+            if !registered.contains(last_of(&s.framework, entry)) {
                 wrong(format!("跳过或重跑的 {entry} 没有在 quality-gates.json 的 skips 里登记，不能写"));
             }
         }

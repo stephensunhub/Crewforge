@@ -6,6 +6,7 @@
 mod compare;
 pub mod manifest;
 mod maven;
+mod native;
 mod report;
 
 use crate::flow::{self, Observer};
@@ -131,6 +132,8 @@ pub struct SuiteView {
     /// 现在还不能逐条跑
     pub supported: bool,
     pub modules: Vec<ModuleView>,
+    /// 正在后台更新列表，现在显示的是上次的
+    pub listing: bool,
     /// 列不出来的原因
     pub error: String,
 }
@@ -216,18 +219,14 @@ async fn script_version(project: &Project, script: &str) -> String {
 }
 
 async fn suite_view(project: &Project, suite: &Suite, results: &Results) -> SuiteView {
-    let mut view = SuiteView { name: suite.name.clone(), framework: suite.framework.clone(), supported: suite.supported(), modules: Vec::new(), error: String::new() };
+    let mut view = SuiteView { name: suite.name.clone(), framework: suite.framework.clone(), supported: suite.supported(), modules: Vec::new(), listing: false, error: String::new() };
     if !view.supported {
         return view;
     }
     let dir = project.path.join(&suite.dir);
-    let listed = match cached(suite, &dir).await {
-        Ok(l) => l,
-        Err(e) => {
-            view.error = format!("{e:#}");
-            Vec::new()
-        }
-    };
+    let (listed, error, stale) = listed_now(suite, &dir).await;
+    view.error = error;
+    view.listing = stale;
     let changed = last_changes(suite, &dir, &listed).await;
     let mut modules: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for l in listed {
@@ -250,12 +249,11 @@ async fn suite_view(project: &Project, suite: &Suite, results: &Results) -> Suit
         let groups = groups
             .into_iter()
             .map(|(group, tests)| {
-                let class = manifest::class_of(&group).to_string();
                 let tests = tests
                     .into_iter()
                     .map(|name| {
                         let saved = results.get(&key(&suite.name, &module, &group, &name)).cloned().unwrap_or_default();
-                        let excluded = suite.exclude.iter().any(|e| manifest::class_of(e) == class && e.split_once('#').is_none_or(|(_, n)| n == name));
+                        let excluded = is_excluded(suite, &group, &name);
                         TestView { stale: saved.at > 0 && saved.at < since, result: saved.result, at: saved.at, ms: saved.ms, message: saved.message, excluded, name }
                     })
                     .collect();
@@ -267,52 +265,101 @@ async fn suite_view(project: &Project, suite: &Suite, results: &Results) -> Suit
     view
 }
 
+fn is_excluded(suite: &Suite, group: &str, name: &str) -> bool {
+    suite.exclude.iter().any(|e| {
+        let (g, n) = e.split_once('#').map_or((e.as_str(), None), |(g, n)| (g, Some(n)));
+        manifest::same_group(&suite.framework, g, group) && n.is_none_or(|n| n == name)
+    })
+}
+
 /// 每个模块（连同它用到的模块）的文件最近一次改动的时间。
 async fn last_changes(suite: &Suite, dir: &Path, listed: &[Listed]) -> HashMap<String, i64> {
     let modules: Vec<String> = listed.iter().map(|l| l.module.clone()).collect::<BTreeSet<_>>().into_iter().collect();
     let files = git(dir, &["ls-files", "--cached", "--others", "--exclude-standard"]).await.unwrap_or_default();
     let stamps: Vec<(&str, i64)> = files.lines().filter_map(|f| Some((f, millis(dir.join(f).metadata().ok()?.modified().ok()?)))).collect();
-    let newest = |m: &str| stamps.iter().filter(|(f, _)| m.is_empty() || f.strip_prefix(m).is_some_and(|r| r.starts_with('/'))).map(|(_, t)| *t).max().unwrap_or(0);
+    // 只有 Maven 的模块名就是目录；别的看整套的目录
+    let newest = |m: &str| stamps.iter().filter(|(f, _)| m.is_empty() || suite.framework != "maven" || f.strip_prefix(m).is_some_and(|r| r.starts_with('/'))).map(|(_, t)| *t).max().unwrap_or(0);
     let own: HashMap<&String, i64> = modules.iter().map(|m| (m, newest(m))).collect();
     let depends = if suite.framework == "maven" { maven::depends(dir, &maven::modules(dir)) } else { BTreeMap::new() };
     modules.iter().map(|m| (m.clone(), depends.get(m).into_iter().flatten().chain([m]).map(|d| own.get(d).copied().unwrap_or_else(|| newest(d))).max().unwrap_or(0))).collect()
 }
 
-/// 自己写配方的要运行命令才列得出；页面刷新很勤，文件没变就用上次列出来的。
-async fn cached(suite: &Suite, dir: &Path) -> Result<Vec<Listed>> {
-    type Known = HashMap<(PathBuf, String), (i64, Vec<Listed>)>;
-    static KNOWN: std::sync::LazyLock<std::sync::Mutex<Known>> = std::sync::LazyLock::new(Default::default);
-    if suite.framework == "maven" {
-        return list(suite, dir).await;
-    }
-    let files = git(dir, &["ls-files", "--cached", "--others", "--exclude-standard"]).await.unwrap_or_default();
-    let stamp = files.lines().filter_map(|f| Some(millis(dir.join(f).metadata().ok()?.modified().ok()?))).max().unwrap_or(0) + files.lines().count() as i64;
-    let at = (dir.to_path_buf(), format!("{:?}", suite.list));
-    if let Some((s, listed)) = KNOWN.lock().unwrap().get(&at) {
-        if *s == stamp {
-            return Ok(listed.clone());
-        }
-    }
-    let listed = list(suite, dir).await?;
-    KNOWN.lock().unwrap().insert(at, (stamp, listed.clone()));
-    Ok(listed)
+/// 上次列出来的。除了 Maven（扫源码，很快），列测试要运行命令、多半还要编译，所以页面先用上次的，后台再更新。
+#[derive(Clone, Default)]
+struct Known {
+    /// 列的时候项目文件的样子；变了就要重新列
+    stamp: i64,
+    listed: Vec<Listed>,
+    error: String,
 }
 
-async fn list(suite: &Suite, dir: &Path) -> Result<Vec<Listed>> {
+type Key = (PathBuf, String);
+static KNOWN: std::sync::LazyLock<std::sync::Mutex<HashMap<Key, Known>>> = std::sync::LazyLock::new(Default::default);
+static LISTING: std::sync::LazyLock<std::sync::Mutex<BTreeSet<Key>>> = std::sync::LazyLock::new(Default::default);
+
+fn known_key(suite: &Suite, dir: &Path) -> Key {
+    (dir.to_path_buf(), format!("{:?}{:?}{:?}{:?}", suite.framework, suite.program, suite.args, suite.list))
+}
+
+async fn stamp(dir: &Path) -> i64 {
+    let files = git(dir, &["ls-files", "--cached", "--others", "--exclude-standard"]).await.unwrap_or_default();
+    files.lines().filter_map(|f| Some(millis(dir.join(f).metadata().ok()?.modified().ok()?))).max().unwrap_or(0) + files.lines().count() as i64
+}
+
+/// 页面用：（列表，没列成的原因，是不是要更新）。
+async fn listed_now(suite: &Suite, dir: &Path) -> (Vec<Listed>, String, bool) {
+    if suite.framework == "maven" {
+        return (maven::list(dir), String::new(), false);
+    }
+    let now = stamp(dir).await;
+    match KNOWN.lock().unwrap().get(&known_key(suite, dir)) {
+        Some(k) => (k.listed.clone(), k.error.clone(), k.stamp != now),
+        None => (Vec::new(), String::new(), true),
+    }
+}
+
+/// 把过时的列表重新列一遍；页面看到 `listing` 时由宿主在后台调。返回有没有更新（正在列的不重复列）。
+pub async fn refresh(project: &Project) -> Result<bool> {
+    let Some(manifest) = manifest::load(&project.path)? else { return Ok(false) };
+    let mut done = false;
+    for suite in manifest.suites.iter().filter(|s| s.supported() && s.framework != "maven") {
+        let dir = project.path.join(&suite.dir);
+        if !listed_now(suite, &dir).await.2 {
+            continue;
+        }
+        let key = known_key(suite, &dir);
+        if !LISTING.lock().unwrap().insert(key.clone()) {
+            continue;
+        }
+        // 编译可能要用到清单里的环境变量；取不到也先试着列
+        let envs = environment(&project.path, &manifest).await.map(|(all, _)| all).unwrap_or_default();
+        let _ = list(suite, &dir, &envs).await;
+        LISTING.lock().unwrap().remove(&key);
+        done = true;
+    }
+    Ok(done)
+}
+
+/// 现在就列，并记下来。
+async fn list(suite: &Suite, dir: &Path, envs: &[(String, String)]) -> Result<Vec<Listed>> {
     if suite.framework == "maven" {
         return Ok(maven::list(dir));
     }
-    let listing = suite.list.as_ref().context("清单里没有写怎么列出测试")?;
-    let out = crewforge_engine::command::run_args(dir, &listing.command, &[], Duration::from_secs(120)).await?;
-    let rule = manifest::Reading { pattern: listing.pattern.clone(), ..Default::default() };
-    let mut groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for t in report::text(&rule, &out.text).await? {
-        groups.entry(t.group).or_default().push(t.name);
+    // 先记文件的样子再列：列的过程中又改了的，下次还会再列
+    let stamp = stamp(dir).await;
+    let found = native::list(suite, dir, envs).await;
+    let mut known = KNOWN.lock().unwrap();
+    let entry = known.entry(known_key(suite, dir)).or_default();
+    entry.stamp = stamp;
+    match &found {
+        Ok(listed) => {
+            entry.listed = listed.clone();
+            entry.error.clear();
+        }
+        // 比如正改到一半、编译不过：留着上次的列表，写明没更新成
+        Err(e) => entry.error = format!("列表没更新成：{e:#}"),
     }
-    if groups.is_empty() {
-        bail!("一个测试都没列出来（退出码 {}）。输出末尾：\n{}", out.code.map_or("无".into(), |c| c.to_string()), crate::implement::tail(&out.text));
-    }
-    Ok(groups.into_iter().map(|(group, tests)| Listed { module: String::new(), group, tests }).collect())
+    found
 }
 
 // ---- 跑 ----
@@ -366,7 +413,7 @@ async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifes
                 bail!("准备步骤没成（{command}）：\n{}", mask(&crate::implement::tail(&out.text), &hidden));
             }
         }
-        if suite.framework == "maven" { run_maven(suite, &dir, pick, &envs, &hidden).await } else { run_declared(suite, &dir, pick, &envs, &hidden).await }
+        if suite.framework == "maven" { run_maven(suite, &dir, pick, &envs, &hidden).await } else { run_native(suite, &dir, pick, &envs, &hidden).await }
     };
     tokio::select! {
         biased;
@@ -440,40 +487,66 @@ async fn run_maven(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Stri
     Ok(ran)
 }
 
-async fn run_declared(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, String)], hidden: &[String]) -> Result<Ran> {
-    let template = if pick.name.is_empty() { &suite.group } else { &suite.one };
-    if template.is_empty() || (pick.group.is_empty() && pick.name.is_empty()) {
-        bail!("“{}”的清单里没有写怎么跑 {}", suite.name, described(pick));
-    }
-    let file = std::env::temp_dir().join(format!("crewforge-{}.xml", uuid::Uuid::new_v4()));
-    // 每项各自替换，名字里有空格、引号也只是一个参数
-    let argv: Vec<String> = template.iter().map(|a| a.replace("{group}", &pick.group).replace("{name}", &pick.name).replace("{report}", &file.to_string_lossy())).chain(suite.args.iter().cloned()).collect();
-    let out = crewforge_engine::command::run_args(dir, &argv, envs, LIMIT).await?;
-    let seen = match &suite.results {
-        Some(reading) => report::text(reading, &out.text).await,
-        None => report::junit(&file, &Default::default()).await,
-    };
-    let _ = std::fs::remove_file(&file);
-    let mut ran = Ran { seen: Vec::new(), not_run: String::new(), detail: String::new() };
-    for t in seen? {
-        if !pick.name.is_empty() && t.name != pick.name {
-            continue;
+async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, String)], hidden: &[String]) -> Result<Ran> {
+    // 跑整个模块要知道它有哪些目标；没列过就现在列
+    let known = if pick.group.is_empty() {
+        match listed_now(suite, dir).await {
+            (l, _, false) if !l.is_empty() => l,
+            _ => list(suite, dir, envs).await?,
         }
-        // 报告里的类名写法各框架不同（tests/a.py 对 tests.a），指定了文件就按指定的记
-        let group = if pick.group.is_empty() { t.group.clone() } else { pick.group.clone() };
-        combine(&mut ran.seen, group, String::new(), t.name.clone(), saved(&t, hidden), &t.name);
-    }
-    if out.code != Some(0) {
-        ran.detail = mask(&crate::implement::failures(&out.text), hidden);
-        if ran.seen.is_empty() {
-            ran.not_run = "没跑起来".into();
+    } else {
+        Vec::new()
+    };
+    let mut ran = Ran { seen: Vec::new(), not_run: String::new(), detail: String::new() };
+    for step in native::plan(suite, &known, pick).with_context(|| described(pick))? {
+        // 每一步一个报告文件，不会读到别的
+        let report = native::report_file();
+        let argv = native::command(suite, &step.module, &step.group, &step.name, &report)?;
+        let out = crewforge_engine::command::run_args(dir, &argv, envs, LIMIT).await?;
+        let mut seen = native::read(suite, &step, &out.text, &report).await?;
+        // 登记了可以重跑的：没过的那几条单独再跑，过了标出来
+        let again = suite.retry.iter().find(|(g, _)| **g == step.group).map_or(0, |(_, n)| *n);
+        for t in seen.iter_mut().filter(|t| t.result == "failed") {
+            for _ in 0..again {
+                let one = native::Step { name: t.name.clone(), ..step.clone() };
+                let argv = native::command(suite, &one.module, &one.group, &one.name, &report)?;
+                let out = crewforge_engine::command::run_args(dir, &argv, envs, LIMIT).await?;
+                if native::read(suite, &one, &out.text, &report).await?.iter().any(|x| x.result == "passed") {
+                    t.result = "flaky".into();
+                    break;
+                }
+            }
+        }
+        let failed = seen.iter().any(|t| t.result == "failed");
+        let (none, settled) = (seen.is_empty(), !failed && seen.iter().any(|t| t.result == "flaky"));
+        for t in seen {
+            combine(&mut ran.seen, step.group.clone(), step.module.clone(), t.name.clone(), saved(&t, hidden), &t.name);
+        }
+        if out.code != Some(0) && !settled {
+            let why = mask(&crate::implement::failures(&out.text), hidden);
+            ran.detail = [std::mem::take(&mut ran.detail), why].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+            let missing = crate::import::baseline::not_running(&out.text);
+            if !missing.is_empty() {
+                ran.not_run = format!("要先启动 {}", missing.join("、"));
+            } else if none {
+                ran.not_run = format!("{} 没跑起来，多半是编译没通过", label(&step.group));
+            } else if !failed {
+                ran.not_run = "看到的测试都过了，但命令没有正常结束".into();
+            }
         }
     }
     Ok(ran)
 }
 
+/// 给人看的短名字：类名不带包名；路径只留文件名。
+fn label(group: &str) -> &str {
+    let file = group.rsplit('/').next().unwrap_or(group);
+    let is_file = group.contains('/') || [".py", ".js", ".ts", ".tsx", ".dart", ".rb", ".php"].iter().any(|x| group.ends_with(x));
+    if is_file { file } else { manifest::class_of(group) }
+}
+
 fn described(pick: &Pick) -> String {
-    let class = manifest::class_of(&pick.group);
+    let class = label(&pick.group);
     match (pick.group.is_empty(), pick.name.is_empty()) {
         (_, false) => format!("{class}#{}", pick.name),
         (false, true) => class.to_string(),
@@ -660,11 +733,11 @@ fn fields() -> String {
          - suites：每种测试框架、每个目录写一套：\n\
          · name：给人看的短名字，如“后端”。dir：在哪个目录运行，根目录写 \".\"。\n\
          · framework：{built} 有内置支持，直接写名字；{later} 也写名字（系统之后支持）；别的框架不写这一项，改写 list、one、group、results。\n\
-         · args：每次都要带的参数（如 maven 的 \"-o\"）。prepare：运行前要做的命令（装依赖）。\n\
-         · exclude：脚本里跳过的测试，写“类”或“类#测试”。retry：失败可以重跑的类和次数，如 {{\"类\": 2}}。这两项只能写 quality-gates.json 的 skips 里登记过的。\n\
+         · program：启动框架的程序，和默认的（mvn、cargo、go、python3 -m pytest）不同才写，数组，如 [\"uv\", \"run\", \"pytest\"]。args：每次都要带的参数（如 maven 的 \"-o\"、cargo 的 \"--all-features\"）。prepare：运行前要做的命令（装依赖）。\n\
+         · exclude：脚本里跳过的测试。maven 写“类”或“类#测试”；go 写“包#测试”，pytest 写“文件#测试”，cargo 写“lib#测试”或“test:目标#测试”。retry：失败可以重跑的类（或包、文件）和次数，如 {{\"类\": 2}}。这两项只能写 quality-gates.json 的 skips 里登记过的。\n\
          · only_when_changed：只在改到这些路径时才跑的，写路径通配。\n\
          · 没有内置支持的框架：list 写 command（数组，程序和参数各一项）和 pattern（Python 正则，用 (?P<group>…) 认文件或类、(?P<name>…) 认测试名，按行匹配列出测试的输出）；\
-         one（跑一条）和 group（跑一个文件）是命令数组，用 {{group}}、{{name}} 占位；能出 JUnit XML 报告的用 {{report}} 指出写到哪，不能出的写 results：pattern（多一个 (?P<result>…)）、passed（哪些字样算通过）、skipped。\n\
+         one（跑一条）和 group（跑一个文件）是命令数组，用 {{group}}、{{name}} 占位，框架按正则匹配名字的用 {{name_re}}；能出 JUnit XML 报告的用 {{report}} 指出写到哪，不能出的写 results：pattern（多一个 (?P<result>…)）、passed（哪些字样算通过）、skipped。\n\
          - checks：脚本里不是单元测试的检查（守卫自测等），每项 name、command。",
         built = manifest::BUILT_IN.join("、"),
         later = manifest::LATER.join("、"),
@@ -747,10 +820,11 @@ pub async fn enable(app: &mut AppData, project: &Project, observer: &dyn Observe
 /// 清单能不能用，跑了才算：列得出、单独跑一条认得出结果、跑不存在的不会说通过。
 async fn verify(root: &Path, project_id: &str, thread: &str, manifest: &Manifest, suite: &Suite) -> Result<()> {
     let dir = root.join(&suite.dir);
-    let listed = list(suite, &dir).await?;
+    let envs = environment(root, manifest).await?.0;
+    let listed = list(suite, &dir, &envs).await?;
     let depends = if suite.framework == "maven" { maven::depends(&dir, &maven::modules(&dir)) } else { BTreeMap::new() };
     // 挑依赖最少的模块里的一条，快一些
-    let excluded = |l: &Listed| suite.exclude.iter().any(|e| manifest::class_of(e) == manifest::class_of(&l.group));
+    let excluded = |l: &Listed| l.tests.first().is_none_or(|t| is_excluded(suite, &l.group, t));
     let first = listed.iter().filter(|l| !l.tests.is_empty() && !excluded(l)).min_by_key(|l| depends.get(&l.module).map_or(0, |d| d.len())).context("一个测试都没列出来")?;
     let pick = Pick { suite: suite.name.clone(), module: first.module.clone(), group: first.group.clone(), name: first.tests[0].clone() };
     let ran = execute(root, project_id, thread, manifest, &pick).await?;
@@ -759,8 +833,9 @@ async fn verify(root: &Path, project_id: &str, thread: &str, manifest: &Manifest
     }
     let ghost = Pick { name: "crewforgeNoSuchTest".into(), ..pick };
     let ran = execute(root, project_id, thread, manifest, &ghost).await?;
-    if !ran.seen.is_empty() {
-        bail!("跑一条不存在的测试也报出了结果，说明认结果的办法不对");
+    // 有的框架把“找不到这条”报成失败，那是对的；报成通过或跳过才说明认结果的办法不对
+    if ran.seen.iter().any(|(_, _, _, s)| s.result != FAILED) {
+        bail!("跑一条不存在的测试，结果却不是没跑到，说明认结果的办法不对");
     }
     Ok(())
 }

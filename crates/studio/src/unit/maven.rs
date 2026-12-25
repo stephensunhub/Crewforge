@@ -186,8 +186,8 @@ pub fn batches(suite: &Suite, dir: &Path, listed: &[Listed], pick: &Pick) -> Vec
         if pick.name.is_empty() {
             select.extend(suite.exclude.iter().filter(|e| e.contains('#') && classes.iter().any(|c| class_of(c) == class_of(e))).map(|e| format!("!{e}")));
         }
-        let program = if dir.join("mvnw").is_file() { "./mvnw" } else { "mvn" };
-        let mut argv: Vec<String> = [program, "-B"].map(String::from).to_vec();
+        let mut argv = if !suite.program.is_empty() { suite.program.clone() } else { vec![if dir.join("mvnw").is_file() { "./mvnw" } else { "mvn" }.to_string()] };
+        argv.push("-B".into());
         argv.extend(suite.args.iter().cloned());
         argv.push("test".into());
         if !pick.module.is_empty() {

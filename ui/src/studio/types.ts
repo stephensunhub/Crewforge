@@ -213,7 +213,7 @@ export interface UnitPick { suite: string; module: string; group: string; name: 
 export interface UnitTest { name: string; /** 通过 | 失败 | 跳过 | 重跑后通过；没跑过是空 */ result: string; at: number; ms: number; message: string; /** 跑过之后代码又改了 */ stale: boolean; /** 登记过，跑整个文件时跳过 */ excluded: boolean }
 export interface UnitGroup { group: string; tests: UnitTest[] }
 export interface UnitModule { module: string; groups: UnitGroup[] }
-export interface UnitSuite { name: string; framework: string; supported: boolean; modules: UnitModule[]; error: string }
+export interface UnitSuite { name: string; framework: string; supported: boolean; modules: UnitModule[]; /** 正在后台更新列表，现在显示的是上次的 */ listing: boolean; error: string }
 export interface UnitManifest {
   from?: { script: string };
   env?: { name: string; command: string; secret: boolean }[];
