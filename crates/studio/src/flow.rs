@@ -7,6 +7,7 @@
 //! 拆完任务后任务清单也合进主分支。每一步做完都停下，等人点继续（点继续就等于认可上一步）。
 
 use crewforge_engine::workspace::git_as_system;
+use crate::decisions::{self, Answer, Decisions};
 use crate::role::Role;
 use crate::session::{self, Approver, Mode, Outcome, Request, git, prepare_worktree};
 use anyhow::{Context, Result, bail};
@@ -16,6 +17,7 @@ use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::{NewRequirement, Repo, Requirement, Task, TaskState, Verify};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const DESIGN: &str = "设计";
@@ -50,11 +52,13 @@ pub const CONFIRM_ARCH: &str = "待确认架构";
 pub const CONFIRM_PREREQ: &str = "待确认前置";
 /// 前置需求建好了，等它们都完成才能继续
 pub const WAITING: &str = "等前置";
+/// 有要提出人定的事：定完才能往下走（见 decisions.rs）
+pub const CONFIRM_DECISIONS: &str = "待你决定";
 
 /// 回复以它开头表示缺前置需求，后面每行“- 名称：目标”。只在设计阶段。
 pub const PREREQ_PREFIX: &str = "缺前置需求：";
 /// 任务清单里架构师替人定下、要人确认的事项一节的标题
-pub const DECISIONS: &str = "## 待提出人决定";
+pub const DECISIONS: &str = decisions::HEADING;
 
 /// 回复以它开头表示需要先改架构，后面写原因。设计阶段是架构师说，实施阶段是开发说。
 pub const ARCH_PREFIX: &str = "需要改架构：";
@@ -287,7 +291,9 @@ pub struct View {
     /// 最后合并时并主分支有冲突、开发解决了：有冲突的文件，和其中要人看的测试、用例和文档。
     /// 只在解决之后、再次点“继续：合并”之前给出；没有是 None
     pub merge_resolved: Option<MergeResolved>,
-    /// 任务清单里“待提出人决定”一节的内容（Markdown）；没有是空
+    /// 停在“待你决定”时：要定的事，含已经定过的
+    pub asking: Option<Decisions>,
+    /// 旧需求任务清单里“待提出人决定”一节的内容（Markdown）；没有是空
     pub decisions: String,
     /// 旧流程里开发对设计的复核意见（现在由三方核对取代，老需求还能看）
     pub review: String,
@@ -525,6 +531,7 @@ pub fn view(app: &AppData, project: &Project, id: &str) -> Result<View> {
         leftover_progress,
         caches,
         merging,
+        asking: if requirement.status == CONFIRM_DECISIONS { design_text(&dir, &requirement).ok().map(|(_, text)| decisions::parse(&text).0) } else { None },
         decisions: {
             let file = requirement.path.file_name().map(|f| dir.join("docs/任务").join(f));
             file.and_then(|f| std::fs::read_to_string(f).ok()).map(|t| section_after(&t, DECISIONS)).unwrap_or_default()
@@ -1139,8 +1146,112 @@ pub(crate) fn not_run(e: anyhow::Error) -> anyhow::Error {
 
 /// 做当前这一步，然后停下等人点“继续”。失败的原因记进事件。
 pub async fn advance<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
-    let result = drive(app, project, id, approver, observer).await;
+    let result = async {
+        let status = |app: &AppData| -> Result<String> { Ok(Repo::open(&current_dir(app.root(), project, id))?.requirement(id)?.status) };
+        let deciding = status(app)? == CONFIRM_DECISIONS;
+        drive(app, project, id, approver, observer).await?;
+        // 刚定完：确认和“继续”是同一次点击，直接做下一步。又冒出新的要定的事就停住
+        if deciding && status(app)? != CONFIRM_DECISIONS {
+            drive(app, project, id, approver, observer).await?;
+        }
+        Ok(())
+    }
+    .await;
     record(app, project, id, result, observer)
+}
+
+/// 需求的设计全文；还没写是空。
+fn design_text(worktree: &Path, requirement: &Requirement) -> Result<(PathBuf, String)> {
+    let path = worktree.join(design_path(requirement)?);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    Ok((path, text))
+}
+
+/// 停下来等提出人定。`back`：定完从哪一步接着走。
+async fn ask(app: &mut AppData, project: &Project, id: &str, worktree: &Path, from: &str, back: &str) -> Result<()> {
+    app.append_event("decisions_asked", Some(&project.id), json!({"requirement": id, "from": from, "back": back}))?;
+    set_status(worktree, id, CONFIRM_DECISIONS).await
+}
+
+/// 角色中途提出要定的事：写进设计，停下来问。
+async fn raise(app: &mut AppData, project: &Project, id: &str, worktree: &Path, more: &Decisions, from: &str) -> Result<()> {
+    let (path, text) = design_text(worktree, &Repo::open(worktree)?.requirement(id)?)?;
+    std::fs::write(&path, decisions::add(&text, more))?;
+    commit_file(worktree, &path, &format!("需求 {id}：{from}时提出要定的事")).await?;
+    ask(app, project, id, worktree, from, from).await
+}
+
+/// 架构师改过设计之后：保住提出人定过的，格式不对的退回去改。返回设计里要定的事。
+#[allow(clippy::too_many_arguments)]
+async fn settle<A: Approver>(app: &mut AppData, project: &Project, id: &str, worktree: &Path, before: &str, approver: &A, observer: &dyn Observer) -> Result<Decisions> {
+    let mut before = before.to_string();
+    for attempt in 0..CASE_ATTEMPTS {
+        let (path, after) = design_text(worktree, &Repo::open(worktree)?.requirement(id)?)?;
+        let after = match decisions::protect(&before, &after) {
+            Some(fixed) => {
+                std::fs::write(&path, &fixed)?;
+                commit_file(worktree, &path, &format!("需求 {id}：恢复提出人定过的事")).await?;
+                fixed
+            }
+            None => after,
+        };
+        let (found, problems) = decisions::parse(&after);
+        if problems.is_empty() {
+            return Ok(found);
+        }
+        let list = problems.join("\n- ");
+        if attempt + 1 == CASE_ATTEMPTS {
+            bail!("设计里“待提出人决定”一节的格式改了 {CASE_ATTEMPTS} 次仍不对：\n- {list}");
+        }
+        let instruction = format!("设计里要提出人定的事格式不对，系统没法逐条问他，请只改这一处：\n- {list}\n\n写在设计的 `{}` 一节。{}", decisions::HEADING, decisions::format_rule());
+        let out = step(app, project, id, Role::Architect, &instruction, "revise", approver, observer).await?;
+        ensure_committed(&out, Role::Architect)?;
+        before = after;
+    }
+    unreachable!("上面不是返回就是报错")
+}
+
+/// 提出人在卡片上逐条定完：写进设计。之后由 [`advance`] 带着决定接着走。
+pub async fn decide(app: &mut AppData, project: &Project, id: &str, answers: &BTreeMap<String, Answer>, defaults: &str) -> Result<()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = LOCK.lock().await;
+    let (worktree, _) = prepare_worktree(app.root(), &project.path, id).await?;
+    let requirement = Repo::open(&worktree)?.requirement(id)?;
+    if requirement.status != CONFIRM_DECISIONS {
+        bail!("现在的状态是“{}”，没有要你定的事", requirement.status);
+    }
+    ensure_clean(&worktree).await?;
+    let (path, text) = design_text(&worktree, &requirement)?;
+    let today = std::process::Command::new("date").arg("+%F").output()?;
+    let (out, made) = decisions::decide(&text, answers, defaults, String::from_utf8_lossy(&today.stdout).trim())?;
+    std::fs::write(&path, &out)?;
+    commit_file(&worktree, &path, &format!("需求 {id}：提出人定了 {}", made.join("、"))).await?;
+    // 设计是按推荐写的：选了别的、自己写了，或者是别的步骤提出来的，要先改设计
+    let from_design = last_event(app, project, id, "decisions_asked")?.is_none_or(|e| e.data["from"] == DESIGN);
+    let found = decisions::parse(&out).0;
+    let mine: Vec<_> = found.items.iter().filter(|i| made.contains(&i.id)).collect();
+    let as_written = |i: &decisions::Item| {
+        let answer = answers.get(&i.id);
+        from_design && answer.is_some_and(|a| a.text.trim().is_empty() && i.choices.iter().any(|c| c.recommended && c.key == a.choice))
+    };
+    let in_design: Vec<&str> = mine.iter().filter(|i| i.touches("设计") && !as_written(i)).map(|i| i.id.as_str()).collect();
+    let in_cases = mine.iter().any(|i| i.touches("用例"));
+    app.append_event("decisions_made", Some(&project.id), json!({"requirement": id, "made": made, "design": in_design, "cases": in_cases}))
+}
+
+fn last_event(app: &AppData, project: &Project, id: &str, kind: &str) -> Result<Option<crewforge_store::app::Event>> {
+    Ok(app.events()?.events.into_iter().rev().find(|e| e.kind == kind && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id))
+}
+
+/// 写给角色的：提出人定过什么，中途发现新的怎么提。
+fn decided_rule(found: &Decisions) -> String {
+    let told = found.told();
+    let known = if told.is_empty() { String::new() } else { format!("\n\n提出人已经定了下面这些，必须照做，不要再问：\n{told}") };
+    format!(
+        "{known}\n\n如果发现还有必须由提出人定的事（业务规则有两种读法、和现状不一致该改哪边等），不要自己定了往下写，也不要只在回复里提一句：什么文件都不要改，回复第一行写“{}”，后面列出来。{}",
+        decisions::RAISE,
+        decisions::format_rule()
+    )
 }
 
 /// 按人的意见让架构师或测试修改。拆任务之前可用；拆完任务后在核对阶段也可用，改完回到“核对”再核对一轮。
@@ -1161,7 +1272,8 @@ pub async fn revise<A: Approver>(
         let repo = Repo::open(&worktree)?;
         let status = repo.requirement(id)?.status;
         let checking = [CHECK, CHECK_ISSUES].contains(&status.as_str());
-        if !checking && (![DESIGN, CASES, LEGACY_REVIEW, SPLIT, LEGACY_APPROVAL].contains(&status.as_str()) || !repo.tasks(id)?.is_empty()) {
+        let deciding = status == CONFIRM_DECISIONS;
+        if !checking && !deciding && (![DESIGN, CASES, LEGACY_REVIEW, SPLIT, LEGACY_APPROVAL].contains(&status.as_str()) || !repo.tasks(id)?.is_empty()) {
             bail!("现在的状态是“{status}”，拆任务之后只有核对时能在这里修改设计、任务、用例和测试");
         }
         let design = design_path(&repo.requirement(id)?)?;
@@ -1174,8 +1286,24 @@ pub async fn revise<A: Approver>(
                 instruction.push_str(&format!("\n\n三方核对提出的问题（供参考，以提出人的意见为准）：\n{}", issues.join("\n\n")));
             }
         }
+        let (_, before) = design_text(&worktree, &repo.requirement(id)?)?;
+        let known = decisions::parse(&before).0.told();
+        if !known.is_empty() {
+            instruction.push_str(&format!("\n\n提出人之前定过的（这次的意见和它们冲突时以这次为准，但不要改设计里“决定”那一行）：\n{known}"));
+        }
+        if role == Role::Architect {
+            instruction.push_str(&format!("\n\n改的时候发现还要提出人定的事，写进设计的 `{}` 一节，不要写进任务清单。{}", decisions::HEADING, decisions::format_rule()));
+        }
         let out = step(app, project, id, role, &instruction, "revise", approver, observer).await?;
         ensure_committed(&out, role)?;
+        if role == Role::Architect && !before.is_empty() {
+            let pending = settle(app, project, id, &worktree, &before, approver, observer).await?.pending();
+            // 写设计那一步自己会问；已经停在这里的不用再停一次
+            if pending && !deciding && status != DESIGN {
+                let back = if status == CASES { CASES } else { SPLIT };
+                return ask(app, project, id, &worktree, &status, back).await;
+            }
+        }
         if status != DESIGN {
             record_changes(project, &worktree, id).await?;
         }
@@ -1352,14 +1480,63 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             app.append_event("prereq_done", Some(&project.id), json!({"requirement": id, "prerequisites": requirement.depends}))?;
             set_status(&worktree, id, DESIGN).await?;
         }
+        CONFIRM_DECISIONS => {
+            let (_, before) = design_text(&worktree, &requirement)?;
+            if decisions::parse(&before).0.pending() {
+                bail!("还有要你定的事，先在卡片里逐条定完");
+            }
+            let asked = last_event(app, project, id, "decisions_asked")?;
+            let made = last_event(app, project, id, "decisions_made")?;
+            let applied = last_event(app, project, id, "decisions_in_design")?.map_or(0, |e| e.at);
+            let back = asked.as_ref().and_then(|e| e.data["back"].as_str()).unwrap_or(CASES).to_string();
+            let in_design: Vec<String> = made.iter().filter(|e| e.at >= applied).flat_map(|e| e.data["design"].as_array().cloned().unwrap_or_default()).filter_map(|v| v.as_str().map(str::to_string)).collect();
+            if !in_design.is_empty() {
+                let design = design_path(&requirement)?;
+                let instruction = format!("提出人定了 {}，和设计 {design} 现在写的不一样，或者设计里还没写到。按决定改设计，只改受影响的地方，不改用例和代码，不拆任务，不改状态。{}", in_design.join("、"), decided_rule(&decisions::parse(&before).0));
+                let out = step(app, project, id, Role::Architect, &instruction, "revise", approver, observer).await?;
+                ensure_committed(&out, Role::Architect)?;
+                let more = match decisions::raised(&out.result.text) {
+                    Some(Ok(more)) => Some(more),
+                    Some(Err(problems)) => bail!("架构师提出了要你定的事，但格式不对，点继续让它重写：\n- {}", problems.join("\n- ")),
+                    None => None,
+                };
+                let found = settle(app, project, id, &worktree, &before, approver, observer).await?;
+                app.append_event("decisions_in_design", Some(&project.id), json!({"requirement": id}))?;
+                if let Some(more) = more {
+                    let (path, text) = design_text(&worktree, &requirement)?;
+                    std::fs::write(&path, decisions::add(&text, &more))?;
+                    commit_file(&worktree, &path, &format!("需求 {id}：改设计时提出要定的事")).await?;
+                    // 设计里还没写到它们，定完要再改一次设计
+                    app.append_event("decisions_asked", Some(&project.id), json!({"requirement": id, "from": "改设计", "back": back}))?;
+                    return Ok(());
+                }
+                if found.pending() {
+                    app.append_event("decisions_asked", Some(&project.id), json!({"requirement": id, "from": DESIGN, "back": back}))?;
+                    return Ok(());
+                }
+            }
+            // 影响用例的先回去改用例，再从原来那一步接着走
+            let cases = requirement.level != ARCH_LEVEL && made.is_some_and(|e| e.data["cases"] == true);
+            set_status(&worktree, id, if cases { CASES } else { &back }).await?;
+        }
         DESIGN => {
             let design = design_path(&requirement)?;
+            let (_, before) = design_text(&worktree, &requirement)?;
             let scaffold = requirement.level == ARCH_LEVEL;
             let mut instruction = if scaffold {
-                format!("整理这个需求并写设计。这是搭项目骨架的需求，需求和它的任务都由你（架构师）来做。依据是总体设计（docs/技术设计/总体设计.md，已经定好，不要改它）。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：要建哪些目录、模块和配置，构建、运行、测试的命令，测试框架和测试门禁怎么接（scripts/check、quality-gates.json、knowledge-map.json），怎么验证骨架可用。这一步不改 docs/技术设计/ 和地图，不写代码，不拆任务，不改状态。总体设计里没说清、你替提出人定下的地方要列出来。")
+                format!("整理这个需求并写设计。这是搭项目骨架的需求，需求和它的任务都由你（架构师）来做。依据是总体设计（docs/技术设计/总体设计.md，已经定好，不要改它）。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：要建哪些目录、模块和配置，构建、运行、测试的命令，测试框架和测试门禁怎么接（scripts/check、quality-gates.json、knowledge-map.json），怎么验证骨架可用。这一步不改 docs/技术设计/ 和地图，不写代码，不拆任务，不改状态。")
             } else {
-                format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。需求里没说清、你替提出人定下的地方要列出来。\n\n{INTEGRATION_RULE}")
+                format!("整理这个需求。需求文件只写业务：把“目标”“不做”“停止条件”（怎样算验收通过）补清楚，不写技术内容。再写这个需求唯一的设计 {design}：这次要怎么改（涉及的模块、接口、数据和流程，怎么验证）。这一步不改 docs/技术设计/ 和地图（做完需求后才更新），不写用例和代码，不拆任务，不改状态。\n\n{INTEGRATION_RULE}")
             };
+            let told = decisions::parse(&before).0.told();
+            instruction.push_str(&format!(
+                "\n\n需求里没说清、和现状不一致、有两种以上读法的地方，要由提出人定：写进设计的 `{}` 一节，写用例之前系统会逐条问他，所以现在就要找全，不要留到后面。设计正文先按你推荐的写。没有要定的就不写这一节。{}",
+                decisions::HEADING,
+                decisions::format_rule()
+            ));
+            if !told.is_empty() {
+                instruction.push_str(&format!("\n\n提出人已经定了下面这些，必须照做，不要再问：\n{told}"));
+            }
             let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
             let arch_declined = app.events()?.events.iter().any(|e| e.kind == "arch_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
             let reopened = reopened(app, project, id)?;
@@ -1420,9 +1597,15 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 set_status(&worktree, id, CONFIRM_SPLIT).await?;
             } else {
                 ensure_one_design(project, &branch, &design, &out).await?;
+                let found = settle(app, project, id, &worktree, &before, approver, observer).await?;
                 if scaffold {
                     // 需求和任务都是架构师的：不写用例和测试，不经三方核对，设计写完直接等“继续”去拆任务
                     record_changes(project, &worktree, id).await?;
+                }
+                let next = if scaffold { SPLIT } else { CASES };
+                if found.pending() {
+                    ask(app, project, id, &worktree, DESIGN, next).await?;
+                } else if scaffold {
                     set_status(&worktree, id, SPLIT).await?;
                 } else {
                     set_status(&worktree, id, CASES).await?;
@@ -1444,6 +1627,11 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             if reopened {
                 instruction.push_str("\n\n这个需求在实施时退回过设计，设计改了。分支上已经有一部分实现，按改后的设计修改用例和测试；测试现在就通过也可以，不用为了失败而写。");
             }
+            let found = decisions::parse(&design_text(&worktree, &requirement)?.1).0;
+            if !found.told().is_empty() {
+                instruction.push_str("\n\n提出人定过的事见下面。影响用例的每一条都要写进对应的用例（已经写过的用例按决定改），并在回复里逐条写明改在哪几条用例；用例里不要留“待提出人定”之类的字样。");
+            }
+            instruction.push_str(&decided_rule(&found));
             let work = crate::implement::Work::open(app, project, id).await?;
             let mut reason = String::new();
             for _ in 0..CASE_ATTEMPTS {
@@ -1457,6 +1645,19 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     // 人决定之前先让架构师评估
                     let proposal = crate::assess::Proposal { id, task: None, by: Role::Tester, reason: reason.trim(), kind: crate::assess::Kind::Arch };
                     return crate::assess::run(app, project, &proposal, approver, observer).await;
+                }
+                match decisions::raised(&out.result.text) {
+                    Some(Ok(more)) => {
+                        raise(app, project, id, &worktree, &more, CASES).await?;
+                        observer.changed();
+                        return Ok(());
+                    }
+                    Some(Err(problems)) => {
+                        reason = format!("提出了要提出人定的事，但格式不对：\n- {}", problems.join("\n- "));
+                        instruction = format!("{reason}\n\n重新回复，第一行写“{}”。{}", decisions::RAISE, decisions::format_rule());
+                        continue;
+                    }
+                    None => {}
                 }
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
                 let cases = crate::implement::unit_cases(&work, id)?;
@@ -1497,8 +1698,10 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 Ok(requirement.cases.iter().find(|c| !covered.contains(c)).cloned())
             };
             // 没有清单，或清单漏了用例（上次停在这里）：都交给架构师写或改，不能让“继续”原地打转
-            if repo.tasks(id)?.is_empty() || uncovered(&repo)?.is_some() {
-                let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
+            let file = requirement.path.file_name().context("需求文件名无效")?.to_string_lossy().into_owned();
+            // 要定的事写进清单就没人问了：必须提出来
+            let tucked = || std::fs::read_to_string(worktree.join("docs/任务").join(&file)).is_ok_and(|t| t.lines().any(|l| l.trim_end() == DECISIONS));
+            if repo.tasks(id)?.is_empty() || uncovered(&repo)?.is_some() || tucked() {
                 let instruction = match uncovered(&repo)? {
                     Some(missing) if !repo.tasks(id)?.is_empty() => format!("设计、用例和测试已经通过，docs/任务/{file} 里的任务清单没有覆盖用例 {missing}。改这份清单（格式不变），把需求拆成任务，让每个用例至少被一个任务覆盖，括号里写上它。不要改设计、用例和测试。"),
                     _ => format!("设计、用例和测试已经通过。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过（没有用例的需求，括号不写），没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个用例至少被一个任务覆盖。不要改设计、用例和测试。"),
@@ -1509,7 +1712,9 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     instruction
                 };
                 instruction.push_str(&format!("\n\n{INTEGRATION_RULE}"));
-                instruction.push_str(&format!("\n\n替提出人定下、要他确认的事项，写在任务清单最后的 `{DECISIONS}` 一节（每项一行；没有就不写这一节），开始实施前会单独列给他看。"));
+                let (_, before) = design_text(&worktree, &requirement)?;
+                instruction.push_str(&decided_rule(&decisions::parse(&before).0));
+                instruction.push_str(&format!("任务清单里不要写 `{DECISIONS}`，写在那里没有人会问他。"));
                 let all = list(app.root(), project)?;
                 let declined_here = app.events()?.events.iter().any(|e| e.kind == "prereq_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id && e.data["stage"] == "split");
                 if declined_here {
@@ -1522,8 +1727,32 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                          如果设计里写的前提（依赖的需求、停止条件）和现在的代码对不上，或者要做的事属于别的需求、不在这个需求的设计范围里，不要塞进任务清单，什么文件都不要改，回复第一行写“{PREREQ_PREFIX}”，之后每个前置单独一行：已有的需求写“- 需求 004”，要新建的写“- 名称：业务目标”，名单紧接在第一行下面；名单写完空一行再写说明，说明里不要用“- ”开头的行。名称和目标里不要写用例编号（C-功能-001 这种），要提就写成“功能 001”：需求文件写在主分支上，那时用例还不在主分支上，写了会挡住所有需求的文档检查。"
                     ));
                 }
-                let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
-                ensure_committed(&out, Role::Architect)?;
+                let mut attempt = 0;
+                let out = loop {
+                    let out = step(app, project, id, Role::Architect, &instruction, "split", approver, observer).await?;
+                    ensure_committed(&out, Role::Architect)?;
+                    let wrong = match decisions::raised(&out.result.text) {
+                        Some(Ok(more)) => {
+                            settle(app, project, id, &worktree, &before, approver, observer).await?;
+                            raise(app, project, id, &worktree, &more, SPLIT).await?;
+                            observer.changed();
+                            return Ok(());
+                        }
+                        Some(Err(problems)) => format!("提出了要提出人定的事，但格式不对：\n- {}", problems.join("\n- ")),
+                        None if tucked() => format!("任务清单里写了 `{DECISIONS}`，那里没有人会问他。真要他定的，从清单里删掉这一节，改为提出来；已经定过或不用他定的，直接删掉这一节"),
+                        None => break out,
+                    };
+                    attempt += 1;
+                    if attempt == CASE_ATTEMPTS {
+                        bail!("架构师拆任务时{wrong}");
+                    }
+                    instruction = format!("把需求拆成任务（docs/任务/{file}）这一步还没做好：{wrong}。改好后清单仍要覆盖每个用例。\n\n要提出来就把回复第一行写成“{}”。{}", decisions::RAISE, decisions::format_rule());
+                };
+                if settle(app, project, id, &worktree, &before, approver, observer).await?.pending() {
+                    ask(app, project, id, &worktree, SPLIT, SPLIT).await?;
+                    observer.changed();
+                    return Ok(());
+                }
                 if !declined_here && out.result.text.trim_start().starts_with(PREREQ_PREFIX) {
                     let items = parse_prerequisites(&out.result.text, &all, id);
                     if items.is_empty() {

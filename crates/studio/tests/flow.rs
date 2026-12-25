@@ -925,14 +925,10 @@ async fn declining_a_prerequisite_raised_while_splitting_goes_back_to_splitting(
 
     flow::decline_prereq(&mut f.app, &f.project, "001").await.unwrap();
     assert_eq!(f.view().summary.status, "拆任务", "不补就回到拆任务，不回设计");
-    let decided = "mkdir -p docs/任务; printf '# 001 退款 任务\\n\\n- [ ] 001-1 实现（C-退款-001）\\n\\n## 进度\\n\\n## 待提出人决定\\n\\n- 支付先用假的接口\\n' > docs/任务/001-退款.md";
-    f.fake(ARCHITECT, "true", TESTER, decided);
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
-    let view = f.view();
-    assert_eq!(view.summary.status, "核对", "{}", view.error);
+    assert_eq!(f.view().summary.status, "核对", "{}", f.view().error);
     assert!(f.messages().contains("不要再提缺前置需求"));
-    assert_eq!(view.decisions, "- 支付先用假的接口", "待提出人决定单独给出");
-    assert!(f.messages().contains("## 待提出人决定"), "拆任务提示里写了这一节的格式");
 }
 
 #[tokio::test]
@@ -1357,4 +1353,132 @@ async fn viewing_progress_never_writes_the_index() {
     assert!(std::fs::read(&index).unwrap() == before, "看进度时改写了索引");
     git(&worktree, &["status", "--porcelain"]);
     assert!(std::fs::read(&index).unwrap() != before, "夹具有效：不加限制的 git status 确实会改写");
+}
+
+/// 设计里列了两件要定的事（一件影响用例，一件影响设计）和一条小事。再次执行时只记一笔，不重写。
+const DESIGN_ASKS: &str = "if [ -f docs/设计/001-退款.md ]; then printf '\\n按决定改过\\n' >> docs/设计/001-退款.md; else mkdir -p docs/设计; printf '# 退款\\n\\n## 待提出人决定\\n\\n### D1 状态文字\\n- 问题：两边不一样\\n- 选项A：按页面写（推荐）\\n- 选项B：用例不变\\n- 影响：用例\\n\\n### D2 存哪里\\n- 问题：没说清\\n- 选项A：存数据库（推荐）\\n- 选项B：存文件\\n- 影响：设计\\n\\n### 默认做法\\n- 编号沿用\\n' > docs/设计/001-退款.md; fi";
+
+fn answers(list: &[(&str, &str, &str)]) -> std::collections::BTreeMap<String, crewforge_studio::decisions::Answer> {
+    list.iter().map(|(id, choice, text)| (id.to_string(), crewforge_studio::decisions::Answer { choice: choice.to_string(), text: text.to_string() })).collect()
+}
+
+fn asked_for(f: &Fixture, role: &str) -> Vec<String> {
+    f.app.events().unwrap().events.into_iter().filter(|e| e.kind == "run_started" && e.data["role"] == role).map(|e| e.data["instruction"].as_str().unwrap().to_string()).collect()
+}
+
+/// 要提出人定的事在写用例之前逐条问：没定完走不动，定完同一次点击就带着决定往下做；选的和设计写的不一样时先改设计。
+#[tokio::test]
+async fn decisions_are_made_before_cases_and_carried_out() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    f.fake(DESIGN_ASKS, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "待你决定", "{}", view.error);
+    let asking = view.asking.unwrap();
+    assert_eq!((asking.items.len(), asking.defaults.len(), asking.items[0].choices[0].recommended), (2, 1, true));
+
+    // 没定完：点继续走不动，定一半也不行
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap_err().to_string().contains("还有要你定的事"));
+    assert!(flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "A", "")]), "").await.unwrap_err().to_string().contains("D2 还没定"));
+    assert!(asked_for(&f, "tester").is_empty(), "没定完不写用例");
+
+    // D1 按推荐，D2 选了另一个：先让架构师改设计，再让测试写用例，一次点击
+    flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "A", ""), ("D2", "B", "只存三个月")]), "").await.unwrap();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!((view.summary.status.as_str(), view.error.as_str()), ("拆任务", ""));
+    let architect = asked_for(&f, "architect");
+    assert!(architect.len() == 2 && architect[1].contains("提出人定了 D2") && architect[1].contains("只存三个月"), "{architect:?}");
+    let tester = asked_for(&f, "tester");
+    assert!(tester.len() == 1 && tester[0].contains("D1 状态文字") && tester[0].contains("选项A：按页面写") && tester[0].contains("存文件；提出人补充：只存三个月") && tester[0].contains("编号沿用"), "{tester:?}");
+    let design = &view.designs[0].content;
+    assert!(design.contains("- 决定：选项A：按页面写（提出人，") && design.contains("按决定改过"), "决定留在设计里：{design}");
+    assert!(flow::decide(&mut f.app, &f.project, "001", &answers(&[]), "").await.is_err(), "不在等决定时不能再定");
+}
+
+/// 都按推荐的定：设计本来就是这么写的，不用再找架构师。
+#[tokio::test]
+async fn taking_every_recommendation_goes_straight_to_the_cases() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    f.fake(DESIGN_ASKS, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "A", ""), ("D2", "A", "")]), "").await.unwrap();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
+    assert_eq!(asked_for(&f, "architect").len(), 1);
+}
+
+/// 格式不对的不给人看半成品，退回架构师改；一直改不对就停下说明。
+#[tokio::test]
+async fn badly_written_questions_go_back_to_the_architect() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    let bad = "mkdir -p docs/设计; printf '# 退款\\n\\n## 和代码不一致的地方（由提出人定）\\n\\n- 文字不一样\\n' > docs/设计/001-退款.md";
+    f.fake(bad, "true", TESTER, SPLIT);
+    let error = flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap_err().to_string();
+    assert!(error.contains("不要另起一节"), "{error}");
+    assert_eq!(f.view().summary.status, "设计");
+    assert_eq!(asked_for(&f, "architect").len(), 3);
+    let good = "printf '# 退款\\n' > docs/设计/001-退款.md";
+    f.fake(good, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "用例", "{}", f.view().error);
+}
+
+/// 拆任务时又发现要定的事：不能写进清单带过去，要停下来问；影响用例的先改用例，再回来拆。
+#[tokio::test]
+async fn questions_found_while_splitting_stop_the_flow_and_reach_the_cases() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    // 第一次把待定的写进清单；被退回后改成提出来；定完再正常拆
+    let split = format!(
+        "case \"$line\" in *那里没有人会问他。真要他定的*) rm docs/任务/001-退款.md; {} ;; *超期怎么算*) {SPLIT} ;; *) {SPLIT}; printf '\\n## 待提出人决定\\n\\n- 超期怎么算\\n' >> docs/任务/001-退款.md ;; esac",
+        "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"要提出人决定：\\n### D1 超期怎么算\\n- 问题：两种读法\\n- 选项A：按自然日（推荐）\\n- 选项B：按工作日\\n- 影响：用例\",\"usage\":{}}'; exit 0"
+    );
+    f.fake(ARCHITECT, "true", TESTER, &split);
+    for _ in 0..3 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    let view = f.view();
+    assert_eq!(view.summary.status, "待你决定", "{}", view.error);
+    assert_eq!(view.asking.unwrap().items[0].title, "超期怎么算");
+    let before = asked_for(&f, "tester").len();
+    flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "", "按自然日，含当天")]), "").await.unwrap();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
+    let tester = asked_for(&f, "tester");
+    assert!(tester.len() == before + 1 && tester.last().unwrap().contains("按自然日，含当天"), "先让测试改用例");
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "核对", "{}", view.error);
+    assert!(view.decisions.is_empty() && !view.tasks.is_empty());
+}
+
+/// 测试写用例时也能停下来问；架构师按意见改设计时动了定过的事，系统恢复原样。
+#[tokio::test]
+async fn the_tester_can_ask_and_decisions_survive_later_edits() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    let ask = "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"要提出人决定：\\n### D1 谁能退\\n- 问题：没写\\n- 选项A：本人（推荐）\\n- 选项B：客服\\n- 影响：用例\",\"usage\":{}}'; exit 0";
+    f.fake(ARCHITECT, "true", ask, SPLIT);
+    for _ in 0..2 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    assert_eq!(f.view().summary.status, "待你决定", "{}", f.view().error);
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "B", "")]), "").await.unwrap();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
+    // ARCHITECT 会把设计整个重写成一行
+    flow::revise(&mut f.app, &f.project, "001", Role::Architect, "写清楚一点", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "拆任务");
+    assert!(view.designs[0].content.contains("- 决定：选项B：客服（提出人，"), "{}", view.designs[0].content);
 }

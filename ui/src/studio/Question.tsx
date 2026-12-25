@@ -1,7 +1,7 @@
 // 模型用 AskUserQuestion 提问：显示成输入框上方的选项按钮，点选后把答案带回去。
 import { StateIcon } from "../common";
 import { useState, type ReactNode } from "react";
-import type { Approval } from "./types";
+import type { Approval, Asking } from "./types";
 
 interface Option { label: string; description?: string }
 interface Ask { question: string; header?: string; options: Option[]; multiSelect?: boolean }
@@ -91,6 +91,48 @@ export function DecisionCard({ who, question, detail, choices, recommended, foot
       </div>
       <div className="btns">
         <button className="btn primary" disabled={!chosen} onClick={() => chosen?.run()} title={chosen ? `确认：${chosen.label}` : "先选一项"} aria-label="确认"><StateIcon name="check" /> 确认</button>
+      </div>
+    </div>
+  );
+}
+
+export type Answers = Record<string, { choice: string; text: string }>;
+
+/** 逐条定：默认选中推荐的，可以改选、补充或自己写；小事收成一栏一起确认。确认就带着决定做下一步。 */
+export function DecisionsCard({ asking, next, onConfirm }: { asking: Asking; next: string; onConfirm: (answers: Answers, defaults: string) => void }) {
+  const open = asking.items.filter((i) => !i.decided);
+  const made = asking.items.filter((i) => i.decided);
+  const [answers, setAnswers] = useState<Answers>(() => Object.fromEntries(open.map((i) => [i.id, { choice: i.choices.find((c) => c.recommended)?.key ?? "", text: "" }])));
+  const [defaults, setDefaults] = useState("");
+  const set = (id: string, change: Partial<{ choice: string; text: string }>) => setAnswers((old) => ({ ...old, [id]: { ...old[id], ...change } }));
+  const left = open.filter((i) => !answers[i.id]?.choice && !answers[i.id]?.text.trim()).length;
+  const minor = asking.defaults.length > 0 && !asking.defaults_decided;
+  return (
+    <div className="ask" role="group" aria-label="要你决定的事">
+      <div className="ask-head"><b>有 {open.length} 件事要你定</b><span className="hint">默认选中推荐的；定完由测试和架构师照做</span></div>
+      {open.map((i) => (
+        <div key={i.id} className="ask-q">
+          <div><span className="badge">{i.id}</span> <b>{i.title}</b></div>
+          <div className="hint">{i.question}</div>
+          <div className="ask-options">
+            {i.choices.map((c) => {
+              const on = answers[i.id]?.choice === c.key;
+              return <button key={c.key} className={`ask-option ${on ? "on" : ""}`} aria-pressed={on} onClick={() => set(i.id, { choice: on ? "" : c.key })} title={on ? "再点一下取消选择" : c.text}><span>{c.text}{c.recommended ? "（推荐）" : ""}</span></button>;
+            })}
+          </div>
+          <input value={answers[i.id]?.text ?? ""} onChange={(e) => set(i.id, { text: e.target.value })} placeholder={answers[i.id]?.choice ? "要补充的（可不填）" : "写你自己的决定"} aria-label={`${i.id} 的补充或自己的决定`} />
+        </div>
+      ))}
+      {minor && (
+        <div className="ask-q">
+          <div><b>小事，按这样做</b></div>
+          <ul className="hint">{asking.defaults.map((d) => <li key={d}>{d}</li>)}</ul>
+          <input value={defaults} onChange={(e) => setDefaults(e.target.value)} placeholder="都同意就不用填；不同意哪条写在这里" aria-label="对小事的意见" />
+        </div>
+      )}
+      {made.length > 0 && <details className="chat-fold"><summary>之前定过的 {made.length} 件</summary><ul>{made.map((i) => <li key={i.id}>{i.id} {i.title}：{i.decided}</li>)}</ul></details>}
+      <div className="btns">
+        <button className="btn primary" disabled={left > 0} onClick={() => onConfirm(answers, defaults)} title={left > 0 ? `还有 ${left} 件没定` : "确认并继续"}><StateIcon name="play" /> {left > 0 ? `还有 ${left} 件没定` : `确认并继续：${next}`}</button>
       </div>
     </div>
   );

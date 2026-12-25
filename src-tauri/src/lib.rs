@@ -105,6 +105,7 @@ pub fn run() {
             studio::studio_confirm_split,
             studio::studio_decline_split,
             studio::studio_confirm_prereq,
+            studio::studio_decide,
             studio::studio_cases,
             studio::studio_run_all_cases,
             studio::studio_ai_test,

@@ -23,6 +23,7 @@ pub mod sessions;
 pub mod spent;
 pub mod standards;
 pub mod tidy;
+pub mod decisions;
 pub mod transcript;
 mod turn;
 pub mod upgrade;

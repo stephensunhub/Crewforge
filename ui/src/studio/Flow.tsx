@@ -20,6 +20,7 @@ const BRANCHES: { no: number; step: number; problem: string; advice: string; you
   { no: 1, step: 0, problem: "需求里有几件能各自上线的事", advice: "架构师列出拆分名单", you: "改名单后确认拆分，或按一个需求写" },
   { no: 2, step: 0, problem: "缺前置：要用的能力别的需求还没做", advice: "架构师列出前置需求（可以指已有的）", you: "确认补前置，这个需求等它们完成；或不补" },
   { no: 3, step: 0, problem: "要先改总体设计", advice: "架构师说明原因", you: "去架构会话改，改好点“架构已更新，继续”；或不改" },
+  { no: 14, step: 0, problem: "有要你定的事：业务规则有两种读法、和现状不一致该改哪边（写设计、写用例、拆任务时都可能提出）", advice: "提出的角色逐条给选项和推荐", you: "在卡片里逐条定，确认后角色照着做；没定完不能往下走" },
   { no: 4, step: 1, problem: "测试说要改架构", advice: "架构师评估：改架构 / 改设计", you: "在卡片里确认推荐的" },
   { no: 5, step: 3, problem: "核对有问题", advice: "架构师汇总：交给架构师 / 交给测试 / 不用改", you: "在卡片里确认推荐的，改完自动再核对" },
   { no: 6, step: 5, problem: "开发说要改架构", advice: "架构师评估：改架构 / 退回设计 / 换做法", you: "在卡片里确认推荐的" },
@@ -43,6 +44,7 @@ const OPEN = [
 function branchOf(view: View): number {
   const blocked = view.tasks.find((t) => t.state === "阻塞");
   switch (view.summary.status) {
+    case "待你决定": return 14;
     case "待确认拆分": return 1;
     case "待确认前置": case "等前置": return 2;
     case "待确认架构": return view.arch_by === "测试" ? 4 : 3;
@@ -55,7 +57,7 @@ function branchOf(view: View): number {
 /** 当前需求在主流程的哪一步；不在主流程上（拆分、撤掉）是 -1。 */
 function stepOfView(view: View): number {
   const s = view.summary.status;
-  const mapped = s === "待确认拆分" || s === "待确认前置" || s === "等前置" || s === "待确认架构" ? "设计" : s === "核对有问题" ? "核对" : s;
+  const mapped = s === "待确认拆分" || s === "待确认前置" || s === "等前置" || s === "待确认架构" || s === "待你决定" ? "设计" : s === "核对有问题" ? "核对" : s;
   return MAIN.findIndex((m) => m.status === mapped);
 }
 

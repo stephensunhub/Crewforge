@@ -383,6 +383,7 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
                 // 每一步做完都停下等人点“继续”
                 flow::CASES | flow::SPLIT | flow::CHECK | flow::READY | flow::BUILDING | flow::TEST => "next",
                 flow::CHECK_ISSUES => "check",
+                flow::CONFIRM_DECISIONS => "decide",
                 flow::CONFIRM_SPLIT => "split",
                 flow::CONFIRM_PREREQ => "prereq",
                 // 前置都完成了才轮到人点“继续”；还在等的不用人处理
@@ -664,6 +665,22 @@ pub async fn studio_confirm_split(handle: AppHandle, studio: State<'_, Studio>, 
     start(handle.clone(), studio.inner().clone(), project_id.clone(), first.id.clone(), Action::Advance)?;
     tidy_after_new(handle, studio.inner().clone(), project_id);
     Ok(first)
+}
+
+/// 提出人在卡片上逐条定完，写进设计，带着决定接着做下一步。
+#[tauri::command]
+pub async fn studio_decide(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, answers: std::collections::BTreeMap<String, crewforge_studio::decisions::Answer>, defaults: String) -> Result<()> {
+    let key = (project_id.clone(), requirement.clone());
+    if studio.0.lock().unwrap().running.contains(&key) {
+        return Err("这个需求正在执行，等它结束再定".into());
+    }
+    if held(&handle, &key) {
+        return Err(HELD.into());
+    }
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    flow::decide(&mut app, &target, &requirement, &answers, &defaults).await.map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
 /// 按建议补前置需求：建出它们，原需求等着；接着做第一个前置需求。

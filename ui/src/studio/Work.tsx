@@ -8,12 +8,12 @@ import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript, duration } from "./Transcript";
 import { HumanText } from "./HumanText";
-import { DecisionCard, type Choice } from "./Question";
+import { DecisionCard, DecisionsCard, type Answers, type Choice } from "./Question";
 import type { ArchDetail, Bulk, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
 
 /** 每一步停下等你点“继续”：点继续就等于认可了上一步。 */
 export const STEPS = ["设计", "用例", "拆任务", "核对", "待实施", "实施中", "测试", "完成"];
-export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 用例: "写用例+测试", 复核: "拆任务", 拆任务: "拆任务", 核对: "三方核对", 核对有问题: "核对有问题", 待实施: "任务就绪", 实施中: "实现", 测试: "测试", 待审: "待合并", 完成: "完成", 待批准: "拆任务", 待确认拆分: "确认拆分", 待确认前置: "确认前置", 等前置: "等前置", 待确认架构: "确认架构", 已拆分: "已拆分", 已撤掉: "已撤掉" };
+export const STEP_LABEL: Record<string, string> = { 设计: "需求与设计", 用例: "写用例+测试", 复核: "拆任务", 拆任务: "拆任务", 核对: "三方核对", 核对有问题: "核对有问题", 待实施: "任务就绪", 实施中: "实现", 测试: "测试", 待审: "待合并", 完成: "完成", 待批准: "拆任务", 待你决定: "等你定", 待确认拆分: "确认拆分", 待确认前置: "确认前置", 等前置: "等前置", 待确认架构: "确认架构", 已拆分: "已拆分", 已撤掉: "已撤掉" };
 /** 不会再往下走的状态 */
 export const finished = (status: string) => status === "完成" || status === "已拆分" || status === "已撤掉";
 
@@ -43,13 +43,13 @@ export function Diff({ text }: { text: string }) {
 /** 当前在第几步：骨架需求的需求和任务都是架构师的，没有测试写用例和三方核对。 */
 export function stepOf(status: string, level: string) {
   const steps = level === "架构" ? STEPS.filter((s) => s !== "核对" && s !== "用例" && s !== "测试") : STEPS;
-  const step = steps.indexOf(status === "待审" ? (level === "架构" ? "实施中" : "测试") : status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" ? "设计" : status === "待批准" || status === "复核" ? "拆任务" : status === "核对有问题" ? "核对" : status);
+  const step = steps.indexOf(status === "待审" ? (level === "架构" ? "实施中" : "测试") : status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" || status === "待你决定" ? "设计" : status === "待批准" || status === "复核" ? "拆任务" : status === "核对有问题" ? "核对" : status);
   return { steps, step };
 }
 
 function Progress({ status, level }: { status: string; level: string }) {
   const { steps, step } = stepOf(status, level);
-  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" || status === "核对有问题") ? status : s];
+  const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" || status === "待你决定" || status === "核对有问题") ? status : s];
   return (
     <ol className="progress" aria-label="进度">
       {steps.map((s, i) => (
@@ -383,7 +383,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onRetest, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onRetest, onDecide, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -411,6 +411,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onReopenDesign: () => void;
   /** 阻塞的任务其实做完了：什么都不改，重跑测试 */
   onRetest: () => void;
+  /** 逐条定完，带着决定接着做 */
+  onDecide: (answers: Answers, defaults: string) => void;
   onDiscardLeftover: () => void;
   onClearCaches: (dirs: string[]) => void;
   /** 重做架构师对“需要改架构”的评估 */
@@ -438,7 +440,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   useEffect(() => { if (about) setRole(about); }, [about]);
   // 拆任务之前（还没有任务）设计、用例都能改；点了继续进入下一步就等于认可
   // 拆完任务后核对阶段也能改，改完再核对一轮
-  const early = (["设计", "用例", "复核", "拆任务", "待批准"].includes(status) && view.tasks.length === 0) || status === "核对" || status === "核对有问题";
+  const early = (["设计", "用例", "复核", "拆任务", "待批准"].includes(status) && view.tasks.length === 0) || status === "待你决定" || status === "核对" || status === "核对有问题";
   const writing = !running && (blocked !== undefined || early);
   // 每个状态点“继续”做什么
   const next = (): (() => void) | null => status === "待审" ? onAccept
@@ -503,7 +505,11 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       ]}
       footnote="不想照这些选项做，也可以在下面的输入框写自己的意见交给架构师或测试。" />
   );
-  const [say, button]: [ReactNode, ReactNode] = status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
+  const undecided = view.asking && (view.asking.items.some((i) => !i.decided) || (view.asking.defaults.length > 0 && !view.asking.defaults_decided));
+  const [say, button]: [ReactNode, ReactNode] = status === "待你决定" ? (undecided
+      ? [<DecisionsCard key={view.asking!.items.map((i) => i.id + i.title + i.decided).join("/")} asking={view.asking!} next={view.tasks.length > 0 || view.cases.length > 0 ? "照决定往下做" : view.summary.level === "架构" ? "拆任务" : "写用例和测试"} onConfirm={onDecide} />, null]
+      : ["要你定的都定好了。点继续，角色照着做。", act("继续", onAdvance)])
+    : status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
     : status === "待确认前置" ? ["架构师认为这个需求缺前置需求：它用到的能力，别的需求还没有做出来。建议先补下面的需求并做完，这个需求等着。可以改名称和目标、去掉不要的，或者不补，按现有的写：", null]
     : status === "等前置" ? (view.waiting_on.length > 0
       ? [`等前置需求 ${view.waiting_on.join("、")} 完成（合并进主分支）后才能继续。在左边“需求”里打开它们去做。`, null]
@@ -528,7 +534,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "核对" ? ["任务拆好了，在左边看。下一步：架构师、测试、开发一起核对总体设计、需求、设计、任务和用例（只看不改），都通过就进入任务就绪。想先改，直接在下面说。", act("继续：三方核对", onAdvance)]
     : status === "核对有问题" ? [checkCard, null]
     : status === "待实施" ? (view.decisions
-      ? [<><div>任务清单就绪。架构师替你定下了这些事，开始实施前请看过，点继续就等于认可。</div><div className="note warn"><b>待提出人决定</b><Md text={view.decisions} compact /></div></>, act("看过待决定事项，继续：执行全部任务", onImplement)]
+      ? [<><div>任务清单就绪。这是旧流程列出来的待定事项：<b>点继续只会开始实施，不会按它们去改用例。</b>要改的，先在下面写意见交给架构师或测试，改好再继续。</div><div className="note warn"><b>待提出人决定</b><Md text={view.decisions} compact /></div></>, act("看过待决定事项，继续：执行全部任务", onImplement)]
       : ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)])
     : status === "测试" ? [view.merge_resolved
         ? <>把主分支并进来时有冲突，开发已按“主分支为准”解决（{view.merge_resolved.files.join("、")}）。下一步：跑全部测试，不过就让开发改，之后再请你看一次。</>
@@ -604,7 +610,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       </Stream>
       {/* 下一步固定在输入框上方，不随对话滚走：说明和主按钮都在这里 */}
       {!running && (
-        <div className="next-bar">
+        <div className={`next-bar ${undecided ? "deciding" : ""}`}>
           {/* 撤不撤由架构师建议（整理需求），人在卡片里拍板 */}
           {suggest && <DecisionCard key={`tidy/${suggest.id}/${suggest.verdict}/${suggest.reason}`} who="架构师"
             question={suggest.verdict === "撤掉" ? `这个需求建错了或不再需要，建议撤掉：${suggest.reason}` : `这个需求要你定：${suggest.reason}`}
@@ -629,7 +635,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       )}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
       <Composer draft={draft} onSubmit={send}
-        placeholder={blocked ? "写下你的决定和意见" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : status === "已撤掉" ? "这个需求已经撤掉" : "拆任务之后不能再改设计和用例"}>
+        placeholder={blocked ? "写下你的决定和意见" : writing && status === "待你决定" ? "在上面逐条定；选项本身不对，可以在这里写意见让架构师重写" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : status === "已撤掉" ? "这个需求已经撤掉" : "拆任务之后不能再改设计和用例"}>
         <label className="hint">给
           <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
             {(blocked ? ["开发", "测试"] : view.summary.level === "架构" ? ["架构师"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}

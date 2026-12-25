@@ -349,8 +349,8 @@ export default function Studio() {
   /** 修复 bug：交给开发（对话模式），切过去看它修 */
   // 交不了（没接测试命令、对话需升级、bug 不是未修复）时停在 bug 页，顶上显示原因
   const fixBug = (bug: string) => { void act(async () => { await api.bugFix(projectId, bug); openChat(); }); };
-  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", split: "branch", prereq: "layers", arch: "arch", chat: "alert", import: "play", stopped: "stop" } as const;
-  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", import: "导入等你确认", stopped: "停下了" } as const;
+  const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", decide: "alert", split: "branch", prereq: "layers", arch: "arch", chat: "alert", import: "play", stopped: "stop" } as const;
+  const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", decide: "有事要你定", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", import: "导入等你确认", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
   const docPicked = shown.startsWith(DOC) ? shown.slice(DOC.length) : null;
   const filePicked = shown.startsWith(FILE) ? shown.slice(FILE.length) : "";
@@ -745,6 +745,7 @@ export default function Studio() {
                   onResumeTaskArch={() => act(() => api.taskArchResume(project.id, detail.view.summary.id))}
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
+                  onDecide={(answers, defaults) => act(() => api.decide(project.id, detail.view.summary.id, answers, defaults))}
                   onRetest={() => act(() => api.retest(project.id, detail.view.summary.id))}
                   onDiscardLeftover={() => act(() => api.discardLeftover(project.id, detail.view.summary.id))}
                   onClearCaches={(dirs) => act(() => api.clearCaches(project.id, detail.view.summary.id, dirs))}
@@ -796,7 +797,7 @@ function ReqState({ status, level, running, done, total }: { status: string; lev
     : status === "完成" ? ["check-circle", "done"]
     : status === "已拆分" ? ["branch", ""]
     : status === "已撤掉" ? ["x", ""]
-    : status === "待确认拆分" || status === "待确认前置" || status === "待确认架构" ? ["alert", "attention"]
+    : status === "待你决定" || status === "待确认拆分" || status === "待确认前置" || status === "待确认架构" ? ["alert", "attention"]
     : status === "等前置" ? ["circle", "attention"]
     : status === "实施中" ? ["circle", "attention"]
     : ["play", "attention"];

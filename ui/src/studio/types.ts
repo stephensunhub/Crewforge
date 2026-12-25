@@ -4,7 +4,7 @@ export interface Project { id: string; company_id: string; name: string; descrip
 /** 已有目录的预检结果。problems：不能用的原因；name、description、scope：登记时预填的资料 */
 export interface Preflight { kind: "blocked" | "crewforge" | "importable"; problems: string[]; notes: string[]; branch: string; name: string; description: string; scope: string }
 export interface Approval { id: string; project_id: string; requirement: string; role: string; tool: string; input: Record<string, unknown>; reason: string }
-export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "split" | "prereq" | "arch" | "stopped" | "chat" | "check" | "import" }
+export interface Attention { project_id: string; requirement: string; name: string; kind: "next" | "approval" | "review" | "decide" | "split" | "prereq" | "arch" | "stopped" | "chat" | "check" | "import" }
 export interface Quota { status: string; five_hour: number | null; seven_day: number | null; at: number }
 export interface Overview { companies: Company[]; projects: Project[]; approvals: Approval[]; running: [string, string][]; attention: Attention[]; quota: Quota | null }
 export interface Summary { id: string; name: string; level: string; status: string; tasks_done: number; tasks_total: number }
@@ -55,7 +55,9 @@ export interface View {
   /** 阻塞的任务做完过，可以什么都不改、直接重跑测试 */
   retest: boolean;
   merge_resolved: { files: string[]; reviewed: string[] } | null;
-  /** 任务清单里“待提出人决定”一节（Markdown）；没有是空 */
+  /** 停在“待你决定”时：要定的事，含已经定过的 */
+  asking: Asking | null;
+  /** 旧需求任务清单里“待提出人决定”一节（Markdown）；没有是空 */
   decisions: string;
   review: string;
   /** 最近一轮三方核对的意见 */
@@ -83,6 +85,11 @@ export interface Detail {
   tidy: TidyItem | null;
   /** 架构师正在整理需求 */
   tidying: boolean;
+}
+/** 要提出人定的事。decided 是空表示还没定；defaults 是不逐条问的小事 */
+export interface Asking {
+  items: { id: string; title: string; question: string; choices: { key: string; text: string; recommended: boolean }[]; affects: string; decided: string }[];
+  defaults: string[]; defaults_decided: string;
 }
 /** 一个目录里成批多出来的文件；known：目录名是认得的缓存或构建产物 */
 export interface Bulk { dir: string; count: number; known: boolean }
