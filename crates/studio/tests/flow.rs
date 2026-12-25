@@ -1366,13 +1366,23 @@ fn asked_for(f: &Fixture, role: &str) -> Vec<String> {
     f.app.events().unwrap().events.into_iter().filter(|e| e.kind == "run_started" && e.data["role"] == role).map(|e| e.data["instruction"].as_str().unwrap().to_string()).collect()
 }
 
+/// 角色的回复（可以多行），并结束这次执行。
+fn says(text: &str) -> String {
+    format!("printf '%s\\n' '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"{}\",\"usage\":{{}}}}'; exit 0", text.replace('\n', "\\n"))
+}
+
+/// 按场合回复的测试角色：核对时说 `check`，写用例时照常写、并说 `report`。
+fn tester(report: &str, check: &str) -> String {
+    format!("case \"$line\" in *一起核对一遍*|*只补这几条的结论*) {} ;; *) {TESTER}; {} ;; esac", says(check), says(report))
+}
+
 /// 要提出人定的事在写用例之前逐条问：没定完走不动，定完同一次点击就带着决定往下做；选的和设计写的不一样时先改设计。
 #[tokio::test]
 async fn decisions_are_made_before_cases_and_carried_out() {
     let mut f = fixture();
     let seen = Roles::default();
     flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
-    f.fake(DESIGN_ASKS, "true", TESTER, SPLIT);
+    f.fake(DESIGN_ASKS, "true", &tester("D1 已改：C-退款-001", ""), SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     let view = f.view();
     assert_eq!(view.summary.status, "待你决定", "{}", view.error);
@@ -1404,7 +1414,7 @@ async fn taking_every_recommendation_goes_straight_to_the_cases() {
     let mut f = fixture();
     let seen = Roles::default();
     flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
-    f.fake(DESIGN_ASKS, "true", TESTER, SPLIT);
+    f.fake(DESIGN_ASKS, "true", &tester("D1 已改：C-退款-001", ""), SPLIT);
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "A", ""), ("D2", "A", "")]), "").await.unwrap();
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
@@ -1441,7 +1451,7 @@ async fn questions_found_while_splitting_stop_the_flow_and_reach_the_cases() {
         "case \"$line\" in *那里没有人会问他。真要他定的*) rm docs/任务/001-退款.md; {} ;; *超期怎么算*) {SPLIT} ;; *) {SPLIT}; printf '\\n## 待提出人决定\\n\\n- 超期怎么算\\n' >> docs/任务/001-退款.md ;; esac",
         "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"要提出人决定：\\n### D1 超期怎么算\\n- 问题：两种读法\\n- 选项A：按自然日（推荐）\\n- 选项B：按工作日\\n- 影响：用例\",\"usage\":{}}'; exit 0"
     );
-    f.fake(ARCHITECT, "true", TESTER, &split);
+    f.fake(ARCHITECT, "true", &tester("D1 不用改：用例本来就按自然日", ""), &split);
     for _ in 0..3 {
         flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     }
@@ -1472,7 +1482,7 @@ async fn the_tester_can_ask_and_decisions_survive_later_edits() {
         flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     }
     assert_eq!(f.view().summary.status, "待你决定", "{}", f.view().error);
-    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    f.fake(ARCHITECT, "true", &tester("D1 已改：C-退款-001", ""), SPLIT);
     flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "B", "")]), "").await.unwrap();
     flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
     assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
@@ -1481,4 +1491,87 @@ async fn the_tester_can_ask_and_decisions_survive_later_edits() {
     let view = f.view();
     assert_eq!(view.summary.status, "拆任务");
     assert!(view.designs[0].content.contains("- 决定：选项B：客服（提出人，"), "{}", view.designs[0].content);
+}
+
+/// 走到“写用例”，D1（影响用例）和 D2 都按推荐定了，还没让测试写。
+async fn decided_fixture(tester: &str, developer: &str, architect_check: &str) -> Fixture {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    let architect = format!("case \"$line\" in *一起核对一遍*|*只补这几条的结论*) {} ;; *) {DESIGN_ASKS} ;; esac", says(architect_check));
+    f.fake(&architect, developer, tester, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "A", ""), ("D2", "A", "")]), "").await.unwrap();
+    f
+}
+
+/// 系统核对测试有没有照做：没回报、说改了其实没改、留着“没定”的字样，都退回去；一直不改就停下，说清缺哪条。
+#[tokio::test]
+async fn claims_that_do_not_hold_are_sent_back_to_the_tester() {
+    let seen = Roles::default();
+    for (report, extra, want) in [
+        ("写好了", "", "D1 没有回报"),
+        ("D1 已改：C-退款-009", "", "没有 C-退款-009"),
+        ("D1 已改", "", "没列出改在哪几条用例"),
+        ("D1 不用改", "", "没写原因"),
+        ("D1 已改：C-退款-001", "echo '待提出人定：文字' >> docs/用例/退款.md;", "还留着没定的字样"),
+    ] {
+        let mut f = decided_fixture(&format!("{TESTER}; {extra} {}", says(report)), "true", "").await;
+        let error = flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap_err().to_string();
+        assert!(error.contains(want), "{report}：{error}");
+        assert_eq!(f.view().summary.status, "用例", "停在写用例");
+        assert_eq!(asked_for(&f, "tester").len(), 3);
+        assert!(!f.view().designs[0].content.contains("- 落实："));
+    }
+}
+
+/// 用例早就写过，提出人后来才定：说改了却没动过的看得出来。
+#[tokio::test]
+async fn a_case_untouched_since_the_decision_does_not_count_as_changed() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "退款").await.unwrap();
+    // 拆任务时才提出来，那时用例已经写好
+    let split = format!("case \"$line\" in *超期怎么算*) {SPLIT} ;; *) {} ;; esac", says("要提出人决定：\n### D1 超期怎么算\n- 问题：两种读法\n- 选项A：按自然日（推荐）\n- 选项B：按工作日\n- 影响：用例"));
+    f.fake(ARCHITECT, "true", &tester("D1 已改：C-退款-001", ""), &split);
+    for _ in 0..3 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    flow::decide(&mut f.app, &f.project, "001", &answers(&[("D1", "A", "")]), "").await.unwrap();
+    // TESTER 每次写的内容都一样，等于没改
+    let error = flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap_err().to_string();
+    assert!(error.contains("C-退款-001 在提出人决定之后没有改过"), "{error}");
+    let really = format!("{TESTER}; echo '按自然日算。' >> docs/用例/退款.md; {}", says("D1 已改：C-退款-001"));
+    f.fake(ARCHITECT, "true", &really, &split);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "拆任务", "{}", view.error);
+    assert!(view.designs[0].content.contains("- 落实：C-退款-001"), "{}", view.designs[0].content);
+}
+
+/// 三方核对逐条写结论：都说落实了才过；漏写的再问一次；有一个说没落实就停下，测试自己说了不算。
+#[tokio::test]
+async fn every_role_confirms_every_decision() {
+    let seen = Roles::default();
+    let all = "核对通过\nD1 已落实\nD2 已落实";
+    let mut f = decided_fixture(&tester("D1 已改：C-退款-001", all), &says(all), all).await;
+    for _ in 0..3 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    assert_eq!(f.view().summary.status, "待实施", "{}", f.view().error);
+
+    // 开发第一行写了通过，但说 D1 没落实；架构师漏了 D2，补问后补上
+    let architect = format!("核对通过\nD1 已落实");
+    let mut f = decided_fixture(&tester("D1 已改：C-退款-001", all), &says("核对通过\nD1 没落实：003 漏改\nD2 已落实"), &architect).await;
+    let script = f.tmp.path().join("fake");
+    let text = std::fs::read_to_string(&script).unwrap().replacen("*只补这几条的结论*) printf", &format!("*缺省占位*) printf"), 1).replacen("case \"$line\" in *一起核对一遍*", &format!("case \"$line\" in *只补这几条的结论*) {} ;; *一起核对一遍*", says("D2 已落实")), 1);
+    std::fs::write(&script, text).unwrap();
+    for _ in 0..3 {
+        flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    }
+    let view = f.view();
+    assert_eq!(view.summary.status, "核对有问题");
+    let by = |role: &str| view.checks.iter().find(|c| c.role == role).unwrap();
+    assert!(by("测试").ok && by("架构师").ok, "补上的算数：{:?}", view.checks);
+    assert!(!by("开发").ok && by("开发").text.contains("D1 没有写“已落实”"), "{}", by("开发").text);
 }

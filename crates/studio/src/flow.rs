@@ -1236,11 +1236,98 @@ pub async fn decide(app: &mut AppData, project: &Project, id: &str, answers: &BT
     };
     let in_design: Vec<&str> = mine.iter().filter(|i| i.touches("设计") && !as_written(i)).map(|i| i.id.as_str()).collect();
     let in_cases = mine.iter().any(|i| i.touches("用例"));
-    app.append_event("decisions_made", Some(&project.id), json!({"requirement": id, "made": made, "design": in_design, "cases": in_cases}))
+    app.append_event("decisions_made", Some(&project.id), json!({"requirement": id, "made": made, "design": in_design, "cases": in_cases, "commit": git(&worktree, &["rev-parse", "HEAD"]).await?}))
 }
 
 fn last_event(app: &AppData, project: &Project, id: &str, kind: &str) -> Result<Option<crewforge_store::app::Event>> {
     Ok(app.events()?.events.into_iter().rev().find(|e| e.kind == kind && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id))
+}
+
+/// 用例文件里一条用例的全文；没有是 None。
+fn case_block(text: &str, id: &str) -> Option<String> {
+    let mut lines = text.lines().skip_while(|l| l.strip_prefix("## ").and_then(|t| t.split_whitespace().next()) != Some(id));
+    let head = lines.next()?;
+    Some([head].into_iter().chain(lines.take_while(|l| !l.starts_with("## "))).collect::<Vec<_>>().join("\n").trim_end().to_string())
+}
+
+/// 系统核对测试的回报：影响用例的每条决定都有回报，说改了的地方在作出决定之后确实变了，没留下“还没定”的字样。
+/// 只看得出改没改，改得对不对由三方核对看。返回问题。
+async fn unproven(app: &AppData, project: &Project, id: &str, worktree: &Path, ids: &[String], reports: &BTreeMap<String, decisions::Report>) -> Result<Vec<String>> {
+    use decisions::Report;
+    let mut problems = Vec::new();
+    let made: Vec<_> = app.events()?.events.into_iter().filter(|e| e.kind == "decisions_made" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id).collect();
+    let now: Vec<(String, String)> = markdown_in(worktree, "docs/用例").iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), std::fs::read_to_string(p).ok()?))).collect();
+    let mut looked: Vec<String> = Vec::new();
+    for d in ids {
+        let places = match reports.get(d) {
+            None => {
+                problems.push(format!("{d} 没有回报"));
+                continue;
+            }
+            Some(Report::Same(why)) => {
+                if why.is_empty() {
+                    problems.push(format!("{d} 写了不用改，没写原因"));
+                }
+                continue;
+            }
+            Some(Report::Changed(places)) if places.is_empty() => {
+                problems.push(format!("{d} 写了已改，没列出改在哪几条用例"));
+                continue;
+            }
+            Some(Report::Changed(places)) => places,
+        };
+        // 决定那次提交之后才算；同一编号只定一次
+        let since = made.iter().rev().find(|e| e.data["made"].as_array().is_some_and(|m| m.iter().any(|v| v == d.as_str()))).and_then(|e| e.data["commit"].as_str());
+        let Some(since) = since else { continue };
+        for place in places {
+            let whole = place.ends_with(".md");
+            let Some((file, block)) = now.iter().find_map(|(file, text)| if whole { (file == place).then(|| (file, text.clone())) } else { case_block(text, place).map(|b| (file, b)) }) else {
+                problems.push(format!("{d}：docs/用例/ 里没有 {place}"));
+                continue;
+            };
+            let old = git(worktree, &["show", &format!("{since}:docs/用例/{file}")]).await.unwrap_or_default();
+            let old = if whole { Some(old.trim_end().to_string()) } else { case_block(&old, place) };
+            if old.as_deref() == Some(block.trim_end()) {
+                problems.push(format!("{d}：{place} 在提出人决定之后没有改过"));
+            }
+            looked.extend(block.lines().filter(|l| decisions::leftover(l)).map(|l| l.trim().to_string()));
+        }
+    }
+    // 这个需求新写进去的内容里也不能有；别人以前留下的不归它管
+    let base = git(&project.path, &["branch", "--show-current"]).await?;
+    let diff = git(worktree, &["diff", "-U0", &format!("{base}...HEAD"), "--", "docs/用例"]).await?;
+    looked.extend(diff.lines().filter(|l| l.starts_with('+') && !l.starts_with("+++") && decisions::leftover(l)).map(|l| l[1..].trim().to_string()));
+    looked.sort();
+    looked.dedup();
+    problems.extend(looked.iter().map(|l| format!("用例里还留着没定的字样：{}", l.chars().take(80).collect::<String>())));
+    Ok(problems)
+}
+
+/// 提出人定过的，给实施阶段改用例和测试的角色看；没有是空。
+pub(crate) fn decisions_told(worktree: &Path, id: &str) -> Result<String> {
+    Ok(decisions::parse(&design_text(worktree, &Repo::open(worktree)?.requirement(id)?)?.1).0.told())
+}
+
+/// 合并前的关口：要定的都定了，影响用例的都落实了，三方核对逐条确认过（或你看过核对意见决定不改）。返回缺什么。
+pub(crate) fn decisions_gap(app: &AppData, project: &Project, worktree: &Path, id: &str) -> Result<Option<String>> {
+    let requirement = Repo::open(worktree)?.requirement(id)?;
+    let found = decisions::parse(&design_text(worktree, &requirement)?.1).0;
+    if found.pending() {
+        return Ok(Some("设计里还有要你定的事没定".into()));
+    }
+    // 骨架需求没有用例和三方核对
+    let decided = found.decided();
+    if requirement.level == ARCH_LEVEL || decided.is_empty() {
+        return Ok(None);
+    }
+    let unsettled = found.unsettled();
+    if !unsettled.is_empty() {
+        return Ok(Some(format!("你定过的 {} 还没有落实到用例里", unsettled.join("、"))));
+    }
+    let checked = last_event(app, project, id, "check")?;
+    let accepted = last_event(app, project, id, "check_accepted")?.is_some_and(|e| checked.as_ref().is_some_and(|c| e.at >= c.at));
+    let missing: Vec<String> = decided.into_iter().filter(|d| !checked.as_ref().is_some_and(|c| c.data["decisions"][d.as_str()] == true)).collect();
+    Ok((!accepted && !missing.is_empty()).then(|| format!("你定过的 {} 还没有经三方核对确认落实", missing.join("、"))))
 }
 
 /// 写给角色的：提出人定过什么，中途发现新的怎么提。
@@ -1629,8 +1716,14 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             }
             let found = decisions::parse(&design_text(&worktree, &requirement)?.1).0;
             if !found.told().is_empty() {
-                instruction.push_str("\n\n提出人定过的事见下面。影响用例的每一条都要写进对应的用例（已经写过的用例按决定改），并在回复里逐条写明改在哪几条用例；用例里不要留“待提出人定”之类的字样。");
+                instruction.push_str("\n\n提出人定过的事见下面。影响用例的每一条都要写进对应的用例（已经写过的用例按决定改）；用例里不要留“待提出人定”之类的字样。");
             }
+            // 之前落实过的不用再报；只查还没落实的
+            let unsettled = found.unsettled();
+            if !unsettled.is_empty() {
+                instruction.push_str(&decisions::report_rule(&unsettled));
+            }
+            let mut reported = BTreeMap::new();
             instruction.push_str(&decided_rule(&found));
             let work = crate::implement::Work::open(app, project, id).await?;
             let mut reason = String::new();
@@ -1660,6 +1753,14 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     None => {}
                 }
                 ensure_branch_has(project, &branch, "docs/用例/", "测试没有写用例", &out).await?;
+                // 补报时可以只报缺的那几条
+                reported.extend(decisions::reports(&out.result.text));
+                let missed = if unsettled.is_empty() { Vec::new() } else { unproven(app, project, id, &worktree, &unsettled, &reported).await? };
+                if !missed.is_empty() {
+                    reason = format!("提出人的决定没有全部落实到用例里：\n- {}", missed.join("\n- "));
+                    instruction = format!("{reason}\n\n补上或改好，再重新回报。{}", decisions::report_rule(&unsettled));
+                    continue;
+                }
                 let cases = crate::implement::unit_cases(&work, id)?;
                 match crate::implement::check_red(&work, &cases, reopened, observer).await? {
                     None => {
@@ -1674,6 +1775,19 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             }
             if !reason.is_empty() {
                 bail!("用例和测试写了 {CASE_ATTEMPTS} 次仍不合格：{reason}");
+            }
+            if !unsettled.is_empty() {
+                let (path, mut text) = design_text(&worktree, &requirement)?;
+                for d in &unsettled {
+                    let done = match reported.get(d) {
+                        Some(decisions::Report::Changed(places)) => places.join("、"),
+                        Some(decisions::Report::Same(why)) => format!("用例不用改：{why}"),
+                        None => continue,
+                    };
+                    text = decisions::settled(&text, d, &done);
+                }
+                std::fs::write(&path, text)?;
+                commit_file(&worktree, &path, &format!("需求 {id}：{} 已落实到用例", unsettled.join("、"))).await?;
             }
             record_changes(project, &worktree, id).await?;
             let commit = git(&worktree, &["rev-parse", "HEAD"]).await?;
@@ -1776,6 +1890,18 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         CHECK => {
             ensure_clean(&worktree).await?;
             check_structure(&worktree).await?;
+            // 没定的先问，没落实的先补，不拿半成品去核对
+            let found = decisions::parse(&design_text(&worktree, &requirement)?.1).0;
+            if found.pending() {
+                ask(app, project, id, &worktree, CHECK, SPLIT).await?;
+                observer.changed();
+                return Ok(());
+            }
+            if !found.unsettled().is_empty() {
+                set_status(&worktree, id, CASES).await?;
+                bail!("你定过的 {} 还没有落实到用例里，已回到写用例这一步，点继续让测试补上", found.unsettled().join("、"));
+            }
+            let decided = found.decided();
             let covered: Vec<String> = repo.tasks(id)?.into_iter().flat_map(|t| t.cases).collect();
             if repo.tasks(id)?.is_empty() {
                 bail!("没有任务清单，不能核对。请让架构师补上");
@@ -1794,19 +1920,40 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 (Role::Tester, "你重点看：用例是否覆盖需求的停止条件和业务规则；每个用例有没有任务覆盖；测试是否对得上用例。"),
                 (Role::Developer, "你重点看：设计和任务能不能实现；任务的依赖顺序和粒度是否合适；测试能不能跑通，有没有写错或无法满足的地方。"),
             ];
+            let each = if decided.is_empty() { String::new() } else { format!("\n\n{}", decisions::verdict_rule(&decided)) };
             let mut results = Vec::new();
+            // 每条都要三个角色确认；写用例的测试自己说落实了不够
+            let mut settled: BTreeMap<String, bool> = decided.iter().map(|d| (d.clone(), true)).collect();
             for (role, what) in focus {
-                let out = step(app, project, id, role, &format!("{common}\n\n{what}"), "check", approver, observer).await?;
+                let mut out = step(app, project, id, role, &format!("{common}\n\n{what}{each}"), "check", approver, observer).await?;
+                let mut verdicts = decisions::verdicts(&out.result.text);
+                let skipped = |v: &BTreeMap<String, bool>| decided.iter().filter(|d| !v.contains_key(*d)).cloned().collect::<Vec<_>>();
+                // 漏写的再问一次，只补这几条
+                if !skipped(&verdicts).is_empty() && !out.result.is_error && out.forbidden.is_empty() {
+                    let first = out.result.text.trim().to_string();
+                    let more = step(app, project, id, role, &format!("刚才的核对漏写了 {}。只看不改，只补这几条的结论。{}", skipped(&verdicts).join("、"), decisions::verdict_rule(&skipped(&verdicts))), "check", approver, observer).await?;
+                    verdicts.extend(decisions::verdicts(&more.result.text));
+                    let added = more.result.text.trim().to_string();
+                    out = more;
+                    out.result.text = format!("{first}\n\n补充：\n{added}");
+                }
                 // 核对只看不改，改了的都撤掉：三个角色轮流核对，留着会挡住下一次从架构师开始的核对
                 discard(&worktree, &out.forbidden).await?;
                 ensure_committed(&out, role)?;
                 let text = out.result.text.trim().to_string();
                 // 第一行不是“核对通过”的都当有问题，交给人看
-                let ok = text.lines().next().is_some_and(|l| l.trim().trim_end_matches(['。', '.']) == CHECK_PASS);
+                let mut ok = text.lines().next().is_some_and(|l| l.trim().trim_end_matches(['。', '.']) == CHECK_PASS);
+                let mut text = text;
+                let bad: Vec<String> = decided.iter().filter(|d| verdicts.get(*d) != Some(&true)).cloned().collect();
+                if !bad.is_empty() {
+                    ok = false;
+                    text.push_str(&format!("\n\n（系统：{} 没有写“已落实”，按没落实处理）", bad.join("、")));
+                    bad.iter().for_each(|d| _ = settled.insert(d.clone(), false));
+                }
                 results.push(CheckItem { role: role.name().into(), ok, text });
             }
             let passed = results.iter().all(|c| c.ok);
-            app.append_event("check", Some(&project.id), json!({"requirement": id, "results": results}))?;
+            app.append_event("check", Some(&project.id), json!({"requirement": id, "results": results, "decisions": settled}))?;
             set_status(&worktree, id, if passed { READY } else { CHECK_ISSUES }).await?;
             if !passed {
                 // 先停在“核对有问题”，再让架构师汇总推荐：汇总做不成也不影响停下的状态

@@ -1310,3 +1310,38 @@ async fn a_finished_task_blocked_by_the_environment_can_just_rerun_the_tests() {
     assert_eq!((view.summary.status.as_str(), view.tasks[0].state.as_str(), view.error.as_str()), ("待审", "完成", ""));
     assert_eq!((f.runs("developer"), f.runs("tester")), runs, "没有再找开发和测试");
 }
+
+/// 合并前的关口：提出人定过的事没落实、没经三方核对确认的，不合并，回到核对；都齐了照常合并。
+#[tokio::test]
+async fn decisions_not_carried_out_block_the_merge() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    for _ in 0..2 {
+        f.run().await.unwrap();
+    }
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+    let dir = worktree(&f);
+    let save = |design: &str| {
+        write(&dir, "docs/设计/001-退款.md", design);
+        let path = dir.join("docs/需求/001-退款.md");
+        let text = std::fs::read_to_string(&path).unwrap().replace("状态：核对", "状态：待审");
+        std::fs::write(path, text).unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "夹具"]);
+    };
+    let asked = "# 退款\n\n## 待提出人决定\n\n### D1 文字\n- 问题：不一样\n- 选项A：改（推荐）\n- 选项B：不改\n- 影响：用例\n";
+    let decided = format!("{asked}- 决定：选项A：改（提出人，2026-12-25）\n");
+    let done = format!("{decided}- 落实：C-退款-001\n");
+    for (design, want) in [(asked.to_string(), "没定"), (decided, "D1 还没有落实"), (done.clone(), "D1 还没有经三方核对")] {
+        save(&design);
+        let error = implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err().to_string();
+        assert!(error.contains("不能合并") && error.contains(want), "{error}");
+        assert_eq!(f.view().summary.status, "核对", "回到能补上的那一步");
+        assert!(!f.main_has("src/a.py"));
+    }
+    save(&done);
+    f.app.append_event("check", Some(&f.project.id), serde_json::json!({"requirement": "001", "results": [], "decisions": {"D1": true}})).unwrap();
+    implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap();
+    assert_eq!(f.view().summary.status, "完成");
+    assert!(f.main_has("src/a.py"));
+}

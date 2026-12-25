@@ -117,6 +117,11 @@ async fn finalize<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A,
     // 从并主分支到合进去一直占着：同时点合并的后一个，要在前一个合完的主分支上检查
     let _turn = work.turn(Queue::Merge, observer).await?;
     flow::ensure_clean(&work.worktree).await?;
+    // 提出人定过的事没定完、没落实、没核对过的，不能合进去
+    if let Some(gap) = flow::decisions_gap(app, work.project, &work.worktree, work.id)? {
+        flow::set_status(&work.worktree, work.id, flow::CHECK).await?;
+        bail!("不能合并：{gap}。已回到三方核对，点继续会先补上再核对");
+    }
     let before = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
     match merge_base(work).await? {
         Synced::UpToDate => {}
@@ -815,6 +820,10 @@ async fn write_tests<A: Approver>(
         "为这个需求写（或按意见核对）单元测试{which}，测试名或描述里带用例编号。类型是“集成”的用例不写测试代码（由 AI 对照用例测）。实现还不存在，现在运行测试应当失败。\
          如果因为缺少函数或类型而编译不过，可以加最小的空实现让它能编译（不写任何业务逻辑）。不要实现功能。{comment}"
     );
+    let told = flow::decisions_told(&work.worktree, work.id)?;
+    if !told.is_empty() {
+        instruction.push_str(&format!("\n\n提出人已经定了下面这些，改用例和测试时不能违背：\n{told}"));
+    }
     let mut reason = String::new();
     for _ in 0..ATTEMPTS {
         let out = execute(app, work, target, Role::Tester, &instruction, Mode::Stubs, "test", approver, observer).await?;

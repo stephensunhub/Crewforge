@@ -26,6 +26,7 @@ const DEFAULTS: &str = "默认做法";
 pub const RAISE: &str = "要提出人决定：";
 const RECOMMENDED: &str = "（推荐）";
 const DECIDED: &str = "决定";
+const DONE: &str = "落实";
 const AFFECTS: [&str; 4] = ["用例", "设计", "任务", "不用改"];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -46,6 +47,8 @@ pub struct Item {
     pub affects: String,
     /// 定的结果；空是还没定
     pub decided: String,
+    /// 改在哪里；由系统核对过才写，空是还没落实（只有影响用例的要写）
+    pub done: String,
 }
 
 impl Item {
@@ -68,6 +71,16 @@ impl Decisions {
     /// 还有没定的。
     pub fn pending(&self) -> bool {
         self.items.iter().any(|i| i.decided.is_empty()) || (!self.defaults.is_empty() && self.defaults_decided.is_empty())
+    }
+
+    /// 定了、影响用例、还没落实的编号。
+    pub fn unsettled(&self) -> Vec<String> {
+        self.items.iter().filter(|i| !i.decided.is_empty() && i.touches("用例") && i.done.is_empty()).map(|i| i.id.clone()).collect()
+    }
+
+    /// 定过的编号。
+    pub fn decided(&self) -> Vec<String> {
+        self.items.iter().filter(|i| !i.decided.is_empty()).map(|i| i.id.clone()).collect()
     }
 
     /// 已经定了的，写进给角色的话里；一条都没有是空。
@@ -98,7 +111,7 @@ pub fn format_rule() -> String {
          `- 选项B：另一种做法`（至少两个选项，只给一个标{RECOMMENDED}，推荐要有依据）\n\
          `- 影响：用例`（写会影响哪些：用例、设计、任务，都不影响写“不用改”；后面可以括号说明是哪块业务，用例还没写出来时不要编编号）\n\
          不用提出人选的小事（编号、排版、保留哪些历史记录等）不要写成 D，统一放在一小节 `### {DEFAULTS}`，每行一条 `- 做法`。\n\
-         不要写“决定”这一行，那是系统按提出人的选择写的；已经定过的不改、不删、不再问一遍。"
+         不要写“决定”和“落实”这两行，那是系统写的；已经定过的不改、不删、不再问一遍。"
     )
 }
 
@@ -175,6 +188,7 @@ pub fn parse(text: &str) -> (Decisions, Vec<String>) {
                 "问题" => item.question = value,
                 "影响" => item.affects = value,
                 DECIDED => item.decided = value,
+                DONE => item.done = value,
                 _ => {
                     if let Some(letter) = key.strip_prefix("选项") {
                         item.choices.push(Choice { key: letter.trim().into(), recommended: value.contains(RECOMMENDED), text: value.replace(RECOMMENDED, "").trim().into() });
@@ -214,15 +228,15 @@ fn join(lines: Vec<String>) -> String {
     lines.join("\n").trim_end().to_string() + "\n"
 }
 
-/// 在一个小节的末尾写上（或换掉）“决定”那一行。
-fn set_decided(text: &str, title_is: impl Fn(&str) -> bool, value: Option<&str>) -> String {
+/// 在一个小节的末尾写上（或换掉、去掉）`- 名称：` 那一行。
+fn set_line(text: &str, title_is: impl Fn(&str) -> bool, name: &str, value: Option<&str>) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let Some(range) = span(&lines) else { return text.into() };
     let Some((_, from, to)) = blocks(&lines, range).into_iter().find(|(t, _, _)| title_is(t)) else { return text.into() };
-    let mut body: Vec<String> = lines[from..to].iter().filter(|l| !matches!(field(l), Some((DECIDED, _)))).map(|l| l.to_string()).collect();
+    let mut body: Vec<String> = lines[from..to].iter().filter(|l| !matches!(field(l), Some((k, _)) if k == name)).map(|l| l.to_string()).collect();
     if let Some(value) = value {
         let at = body.iter().rposition(|l| !l.trim().is_empty()).map_or(0, |n| n + 1);
-        body.insert(at, format!("- {DECIDED}：{value}"));
+        body.insert(at, format!("- {name}：{value}"));
     }
     join(lines[..from].iter().map(|l| l.to_string()).chain(body).chain(lines[to..].iter().map(|l| l.to_string())).collect())
 }
@@ -243,13 +257,13 @@ pub fn decide(text: &str, answers: &BTreeMap<String, Answer>, defaults: &str, to
             (None, false) => own,
             (None, true) => bail!("{} 还没定：{}", item.id, item.title),
         };
-        out = set_decided(&out, |t| id_of(t).is_some_and(|(id, _)| id == item.id), Some(&format!("{value}{by}")));
+        out = set_line(&out, |t| id_of(t).is_some_and(|(id, _)| id == item.id), DECIDED, Some(&format!("{value}{by}")));
         made.push(item.id.clone());
     }
     if !found.defaults.is_empty() && found.defaults_decided.is_empty() {
         let own = one_line(defaults);
         let value = if own.is_empty() { "同意".to_string() } else { own };
-        out = set_decided(&out, |t| t == DEFAULTS, Some(&format!("{value}{by}")));
+        out = set_line(&out, |t| t == DEFAULTS, DECIDED, Some(&format!("{value}{by}")));
         made.push(DEFAULTS.into());
     }
     Ok((out, made))
@@ -267,15 +281,17 @@ pub fn protect(before: &str, after: &str) -> Option<String> {
             None => out = insert(&out, &block_of(before, &item.id)),
         }
     }
-    for item in new.items.iter().filter(|i| !i.decided.is_empty()) {
+    for item in new.items.iter().filter(|i| !i.decided.is_empty() || !i.done.is_empty()) {
         if !old.items.iter().any(|o| o.id == item.id && !o.decided.is_empty()) {
-            out = set_decided(&out, |t| id_of(t).is_some_and(|(id, _)| id == item.id), None);
+            for name in [DECIDED, DONE] {
+                out = set_line(&out, |t| id_of(t).is_some_and(|(id, _)| id == item.id), name, None);
+            }
         }
     }
     // 默认做法加了新的就要重新确认；没变的保留答复
     let kept = (old.defaults == new.defaults && !old.defaults_decided.is_empty()).then_some(old.defaults_decided.as_str());
     if new.defaults_decided != kept.unwrap_or_default() {
-        out = set_decided(&out, |t| t == DEFAULTS, kept);
+        out = set_line(&out, |t| t == DEFAULTS, DECIDED, kept);
     }
     (parse(&out).0 != new).then_some(out)
 }
@@ -311,7 +327,10 @@ pub fn raised(reply: &str) -> Option<std::result::Result<Decisions, Vec<String>>
     // 当成设计里的那一节来认；回复里自己写了节标题的也行
     let body: Vec<&str> = rest.lines().filter(|l| l.trim() != HEADING).collect();
     let (mut found, mut problems) = parse(&format!("{HEADING}\n\n{}", body.join("\n")));
-    found.items.iter_mut().for_each(|i| i.decided.clear());
+    found.items.iter_mut().for_each(|i| {
+        i.decided.clear();
+        i.done.clear();
+    });
     found.defaults_decided.clear();
     if found.items.is_empty() && problems.is_empty() {
         problems.push("没有列出要定的事（只有小事就不用停下来问，自己定）".into());
@@ -330,6 +349,80 @@ pub fn add(text: &str, more: &Decisions) -> String {
         out = insert(&out, &format!("### D{next} {}\n- 问题：{}\n{}\n- 影响：{}", item.title, item.question, choices.join("\n"), item.affects));
     }
     out
+}
+
+/// 记下一条落实在哪里（系统核对过之后）。
+pub fn settled(text: &str, id: &str, done: &str) -> String {
+    set_line(text, |t| id_of(t).is_some_and(|(i, _)| i == id), DONE, Some(&one_line(done)))
+}
+
+/// 回复里写某一条的那些行：`D1 已改：…`。前面的列表符号、加粗、反引号不算。
+fn lines_about(reply: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    reply.lines().filter_map(|line| {
+        let line = line.replace(['*', '`'], "");
+        let line = line.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '#' | '|' | '•')).to_string();
+        let digits = line.strip_prefix('D')?.chars().take_while(|c| c.is_ascii_digit()).count();
+        let (id, rest) = line.split_at(1 + digits);
+        (digits > 0).then(|| (id.to_string(), rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '：' | ':' | '|')).trim().to_string()))
+    })
+}
+
+/// 测试对一条决定的回报。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Report {
+    /// 改在哪几条用例、哪个用例文件（文件开头的公共说明）
+    Changed(Vec<String>),
+    /// 不用改用例，和原因
+    Same(String),
+}
+
+/// 测试怎么回报，见 [`reports`]。
+pub fn report_rule(ids: &[String]) -> String {
+    format!(
+        "回复里给 {} 每条单独写一行，两种写法选一种：`D1 已改：C-功能-001、C-功能-002`（改在哪几条用例，全部列出；改的是用例文件开头的公共说明就写文件名，如 `功能.md`），\
+         或 `D1 不用改：原因`（用例本来就符合）。系统会核对列出的地方确实改过。",
+        ids.join("、")
+    )
+}
+
+pub fn reports(reply: &str) -> BTreeMap<String, Report> {
+    let mut found = BTreeMap::new();
+    for (id, rest) in lines_about(reply) {
+        if let Some(what) = rest.strip_prefix("已改") {
+            let mut places = crate::flow::case_refs(what);
+            places.extend(what.split(|c: char| c.is_whitespace() || matches!(c, '、' | '，' | ',' | '；' | '：' | ':' | '（' | '）')).filter(|w| w.ends_with(".md")).map(|w| w.rsplit('/').next().unwrap_or(w).to_string()));
+            found.insert(id, Report::Changed(places));
+        } else if let Some(why) = rest.strip_prefix("不用改") {
+            found.insert(id, Report::Same(why.trim_start_matches(['：', ':', ' ']).trim().to_string()));
+        }
+    }
+    found
+}
+
+/// 核对时每个角色怎么逐条写结论，见 [`verdicts`]。
+pub fn verdict_rule(ids: &[String]) -> String {
+    format!(
+        "提出人定过的 {} 逐条核对：对照设计里“决定”的原文，看用例、设计、任务里写的是不是这个意思，有没有漏改的地方。“落实”那一行只说明改过哪里，不代表改对了，要自己看。\
+         每条单独写一行：`D1 已落实`，或 `D1 没落实：哪里不对`。一条都不能漏；有没落实的，第一行就写“有问题”。",
+        ids.join("、")
+    )
+}
+
+/// 每条的结论；没写的不在里面。同一条写了两次又不一致的，按没落实算。
+pub fn verdicts(reply: &str) -> BTreeMap<String, bool> {
+    let mut found: BTreeMap<String, bool> = BTreeMap::new();
+    for (id, rest) in lines_about(reply) {
+        let ok = rest.starts_with("已落实");
+        if ok || rest.starts_with("没落实") || rest.starts_with("未落实") {
+            found.entry(id).and_modify(|old| *old &= ok).or_insert(ok);
+        }
+    }
+    found
+}
+
+/// 用例里不该留下的“还没定”字样。
+pub fn leftover(line: &str) -> bool {
+    ["待提出人定", "待提出人决定", "待提出人确认", "待你决定", "待你定"].iter().any(|w| line.contains(w))
 }
 
 #[cfg(test)]
@@ -417,5 +510,28 @@ mod tests {
         assert_eq!(found.items.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["D1", "D2"]);
         assert!(out.contains("## 怎么验证"));
         assert_eq!(parse(&add("# 退款\n\n正文\n", &more)).0.items.len(), 1, "没有这一节就新建");
+    }
+
+    #[test]
+    fn reports_and_verdicts_are_read_line_by_line() {
+        let found = reports("改好了。\n- **D1 已改**：C-退款-001、C-退款-002 和 `退款.md`\nD2 不用改：本来就是\nD3 不用改\nD10：已改：docs/用例/订单.md\nD4 差不多了");
+        assert_eq!(found["D1"], Report::Changed(vec!["C-退款-001".into(), "C-退款-002".into(), "退款.md".into()]));
+        assert_eq!(found["D2"], Report::Same("本来就是".into()));
+        assert_eq!(found["D3"], Report::Same(String::new()));
+        assert_eq!(found["D10"], Report::Changed(vec!["订单.md".into()]));
+        assert!(!found.contains_key("D4"));
+        let found = verdicts("核对通过\n- D1：已落实\n| D2 | 没落实：漏了 003\nD3 已落实\nD3 没落实：再看不对\n数据 D5 已落实");
+        assert_eq!(found, BTreeMap::from([("D1".into(), true), ("D2".into(), false), ("D3".into(), false)]));
+    }
+
+    #[test]
+    fn where_it_was_done_is_recorded_and_protected() {
+        let (text, _) = decide(&design(ONE), &BTreeMap::from([("D1".to_string(), answer("A", ""))]), "", "2026-12-25").unwrap();
+        assert_eq!(parse(&text).0.unsettled(), ["D1"]);
+        let done = settled(&text, "D1", "C-退款-001");
+        let found = parse(&done).0;
+        assert!(found.unsettled().is_empty() && found.items[0].done == "C-退款-001" && found.items[0].decided.starts_with("选项A"));
+        let forged = text.replace("- 决定：", "- 落实：我说改了\n- 决定：");
+        assert_eq!(parse(&protect(&text, &forged).unwrap()).0.unsettled(), ["D1"], "角色自己写的落实不算");
     }
 }
