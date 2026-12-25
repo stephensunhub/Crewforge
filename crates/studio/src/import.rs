@@ -6,7 +6,7 @@
 //! 都在分支 `import` 自己的工作区里做，合并前不动主目录。走到哪一步存在 `imports/<项目编号>.json`。
 
 mod adopt;
-mod baseline;
+pub(crate) mod baseline;
 mod crosscheck;
 mod report;
 

@@ -313,6 +313,12 @@ pub(crate) struct LayerRun {
     pub command: String,
     /// 命令失败、输出里一条用例都认不出：没跑起来，原因和输出末尾
     pub not_run: Option<String>,
+    /// 整套命令通过了没有
+    pub ok: bool,
+    /// 整套跑了多少个测试；认不出是 None
+    pub total: Option<u64>,
+    /// 没通过时，输出里说明哪里失败的那些行
+    pub detail: String,
 }
 
 /// 在需求分支上跑单元测试，按测试名里的用例编号记下每条用例的结果。
@@ -327,7 +333,7 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
         bail!("这个需求还没有要跑单元测试的用例（集成用例在用例页由 AI 测）");
     }
     let _turn = turn::quietly(&project.id, Queue::Tests).await;
-    let run = run_unit(&dir, &mine).await?;
+    let run = run_unit(&project.id, id, &dir, &mine).await?;
     // 没跑起来时不记每条的结果，免得把上次的结果盖成“没有结果”，只记原因
     let results = if run.not_run.is_some() { Default::default() } else { run.results };
     app.append_event("case_results", Some(&project.id), json!({"requirement": id, "layer": "unit", "results": results, "commands": [run.command], "not_run": run.not_run}))?;
@@ -335,21 +341,50 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
     Ok(())
 }
 
-/// 在 `dir` 里跑单元测试（有 build_command 先编译），返回 `cases` 里每条用例的结果。
-pub(crate) async fn run_unit(dir: &Path, cases: &[Case]) -> Result<LayerRun> {
+/// 在 `dir` 里跑单元测试（有 build_command 先编译），返回 `cases` 里每条用例的结果，和整套的总结果。
+/// `cases` 可以是空的：项目自己的测试没有用例编号，只看总结果。`thread`：点停止时用的编号。
+pub(crate) async fn run_unit(project_id: &str, thread: &str, dir: &Path, cases: &[Case]) -> Result<LayerRun> {
     let gate = gate(dir)?.context("项目还没有接入单元测试命令（quality-gates.json 的 unit 门禁）")?;
     if !gate.build.is_empty() {
-        let (ok, output) = shell_full(dir, &gate.build).await?;
+        let (ok, output) = shell_full(project_id, thread, dir, &gate.build).await?;
         if !ok {
             bail!("编译没通过，没法运行测试。输出末尾：\n{}", tail(&output));
         }
     }
     let command = gate.command;
-    let (ok, output) = shell_full(dir, &command).await?;
+    let (ok, output) = shell_full(project_id, thread, dir, &command).await?;
     let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
     let results = crate::results::parse(&output, &ids);
-    let not_run = (!ok && results.values().all(|r| *r == crate::results::UNKNOWN)).then(|| format!("{command} 没跑起来（退出码不是 0，输出里认不出任何用例）。输出末尾：\n{}", tail(&output)));
-    Ok(LayerRun { results, command, not_run })
+    let total = count_tests(dir, &output).await?;
+    let none_seen = if cases.is_empty() { total.unwrap_or(0) == 0 } else { results.values().all(|r| *r == crate::results::UNKNOWN) };
+    let missing = crate::import::baseline::not_running(&output);
+    let not_run = if !ok && !missing.is_empty() {
+        Some(format!("{command} 没跑完：要先启动 {}。输出末尾：\n{}", missing.join("、"), tail(&output)))
+    } else if !ok && none_seen {
+        let seen = if cases.is_empty() { "测试" } else { "用例" };
+        Some(format!("{command} 没跑起来（退出码不是 0，输出里认不出任何{seen}）。输出末尾：\n{}", tail(&output)))
+    } else if ok && total == Some(0) && cases.is_empty() {
+        Some(format!("{command} 正常结束，但一个测试都没跑到"))
+    } else {
+        None
+    };
+    let detail = if ok { String::new() } else { failures(&output) };
+    Ok(LayerRun { results, command, not_run, ok, total, detail })
+}
+
+/// 输出里说明哪里失败的那些行；认不出来时给输出末尾。
+fn failures(output: &str) -> String {
+    const SIGNS: [&str; 7] = ["FAIL", "[ERROR]", "✗", "× ", "not ok", "Error:", "panicked"];
+    // Maven 每次失败都会带的帮助文字
+    const NOISE: [&str; 9] = ["-> [Help", "To see the full stack", "Re-run Maven", "For more information", "[Help 1]", "After correcting", "mvn <args>", "See dump files", "Please refer to"];
+    let mut found: Vec<String> = Vec::new();
+    for line in output.lines().map(str::trim).filter(|l| SIGNS.iter().any(|s| l.contains(s)) && !NOISE.iter().any(|n| l.contains(n)) && l.len() > "[ERROR]".len()) {
+        let line: String = line.chars().take(240).collect();
+        if !found.contains(&line) {
+            found.push(line);
+        }
+    }
+    if found.is_empty() { tail(output) } else { found.into_iter().take(20).collect::<Vec<_>>().join("\n") }
 }
 
 fn tail(text: &str) -> String {
@@ -357,12 +392,18 @@ fn tail(text: &str) -> String {
     lines[lines.len().saturating_sub(30)..].join("\n")
 }
 
-/// 返回 (是否成功, 完整输出)。
-async fn shell_full(dir: &Path, command: &str) -> Result<(bool, String)> {
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c").arg(command).current_dir(dir).env("PYTHONDONTWRITEBYTECODE", "1");
-    let out = cmd.output().await.with_context(|| format!("无法运行 {command}"))?;
-    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)))
+/// 返回 (是否成功, 完整输出)。能点停止：整组进程一起结束。
+async fn shell_full(project_id: &str, thread: &str, dir: &Path, command: &str) -> Result<(bool, String)> {
+    let (_stoppable, signal) = session::Stoppable::register(project_id, thread);
+    let out = tokio::select! {
+        biased;
+        _ = signal.notified() => bail!("{}", session::STOPPED),
+        out = crewforge_engine::command::run(dir, command, CHECK_LIMIT) => out?,
+    };
+    if out.timed_out {
+        bail!("{command} 跑了 {} 小时还没结束，已终止", CHECK_LIMIT.as_secs() / 3600);
+    }
+    Ok((out.code == Some(0), out.text))
 }
 
 /// 每次只做当前这一步：实现（全部或一个任务）→ 停在测试；测试 → 停在待审。
@@ -989,7 +1030,7 @@ pub(crate) async fn check_green(work: &Work<'_>, observer: &dyn Observer) -> Res
     if !ok {
         return Ok(Some(format!("scripts/verify 没通过：\n{}", tail(&output))));
     }
-    if covered && !counts_tests(&work.worktree, &output).await? {
+    if covered && count_tests(&work.worktree, &output).await?.unwrap_or(0) == 0 {
         let (ok, output) = check(work, "单元测试", &format!("{gates} --run unit"), observer).await?;
         if !ok {
             return Ok(Some(format!("单元测试没通过：\n{}", tail(&output))));
@@ -1009,14 +1050,14 @@ fn verify_covers_unit(worktree: &Path) -> Result<bool> {
     Ok(!gate.entry.is_empty() && has(&gate.entry, &gate.command) && (gate.entry == VERIFY || has(VERIFY, &gate.entry)))
 }
 
-/// 输出里数得到至少一个执行过的测试。count_pattern 是 Python 正则（可能用到 Rust 不支持的写法），所以交给 python 数。
-async fn counts_tests(worktree: &Path, output: &str) -> Result<bool> {
-    const CODE: &str = "import json,re,sys; p=json.load(open('quality-gates.json'))['gates']['unit'].get('count_pattern',''); t=open(sys.argv[1],encoding='utf-8').read(); sys.exit(0 if p and sum(int(n) for n in re.findall(p,t) if n.isdigit()) else 1)";
+/// 输出里执行过多少个测试；没写 count_pattern 是 None。它是 Python 正则（可能用到 Rust 不支持的写法），所以交给 python 数。
+async fn count_tests(worktree: &Path, output: &str) -> Result<Option<u64>> {
+    const CODE: &str = "import json,re,sys; p=json.load(open('quality-gates.json',encoding='utf-8'))['gates']['unit'].get('count_pattern',''); t=open(sys.argv[1],encoding='utf-8').read(); print(sum(int(n) for n in re.findall(p,t) if n.isdigit()) if p else '')";
     let file = std::env::temp_dir().join(format!("crewforge-{}.txt", uuid::Uuid::new_v4()));
     std::fs::write(&file, output)?;
-    let counted = tokio::process::Command::new("python3").args(["-B", "-c", CODE]).arg(&file).current_dir(worktree).stderr(std::process::Stdio::null()).status().await;
+    let counted = tokio::process::Command::new("python3").args(["-B", "-c", CODE]).arg(&file).current_dir(worktree).stderr(std::process::Stdio::null()).output().await;
     let _ = std::fs::remove_file(&file);
-    Ok(counted.context("无法运行 python3")?.success())
+    Ok(String::from_utf8_lossy(&counted.context("无法运行 python3")?.stdout).trim().parse().ok())
 }
 
 /// 检查没有合理的时间上限（真实项目要十几分钟），这里只防止永远挂着；嫌久可以点停止。

@@ -11,7 +11,7 @@ import type { AiVerdict, BugItem, CaseGroup, Cases, LastRun, LayerResult, Legacy
 export type Layer = "unit" | "ai";
 const LAYER_NAME: Record<Layer, string> = { unit: "单元", ai: "集成" };
 const LAYER_HINT: Record<Layer, string> = {
-  unit: "单元测试：程序跑单元门禁的命令，不开真实产品，不花额度",
+  unit: "单元测试：跑项目整套单元测试，不开真实产品，不花额度；大项目要十几分钟，和需求的测试一起排队",
   ai: "集成测试：AI 像用户一样操作真实的产品逐条测（浏览器、桌面应用、模拟器或命令行），和用例不一致就提 bug。要花额度，自动模式，不用你审批",
 };
 
@@ -91,7 +91,7 @@ function RunButtons({ running, last, none, onRun, what }: { /** 不能跑的原�
 }
 
 /** group：空是全部；业务功能名；或 BY_REQUIREMENT + 需求编号。 */
-export function CasesPage({ cases, group, running, onRun, onStop, onMigrate, onOpenRequirement }: { cases: Cases; group: string; running: Running; /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void; onRun: (layer: Layer, scope?: Scope) => void; onStop: () => void }) {
+export function CasesPage({ cases, group, running, onRun, onStop, onStopUnit, onMigrate, onOpenRequirement }: { cases: Cases; group: string; running: Running; /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void; onRun: (layer: Layer, scope?: Scope) => void; onStop: () => void; onStopUnit: () => void }) {
   const requirement = group.startsWith(BY_REQUIREMENT) ? group.slice(BY_REQUIREMENT.length) : "";
   const named = cases.requirements.find((r) => r.id === requirement);
   // 按需求看时，各业务功能里只留属于这个需求的用例
@@ -107,7 +107,9 @@ export function CasesPage({ cases, group, running, onRun, onStop, onMigrate, onO
   const last = { unit: current(cases.unit_last), ai: current(cases.ai_last) };
   const runnable = (kind: string) => auto.some((c) => c.kind === kind);
   const none: Record<Layer, string> = {
-    unit: runnable("单元") ? "" : all.length === 0 ? "这里还没有用例，没有可以跑的" : `这里没有“单元”用例，没有可以跑的${cases.unit_command ? `；项目自己的单元测试每个需求合并前都会运行（${cases.unit_command}）` : ""}`,
+    // 看全部时跑的是项目整套单元测试，不要求有带编号的用例
+    unit: requirement ? (runnable("单元") ? "" : "这个需求没有“单元”用例；项目整套单元测试在“全部用例”里跑")
+      : cases.unit_command || runnable("单元") ? "" : "项目还没有接入单元测试命令（“规范”标签的“门禁状态”）",
     ai: runnable("集成") ? "" : all.length === 0 ? "这里还没有用例，没有可以跑的" : "这里没有要 AI 测的“集成”用例",
   };
   return (
@@ -126,15 +128,15 @@ export function CasesPage({ cases, group, running, onRun, onStop, onMigrate, onO
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
         {running?.layer === "ai" && <div className="note">AI 正在跑集成测试，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止 AI 测试：这次不记结果，测试用的工作区还原" aria-label="停止 AI 测试"><StateIcon name="stop" /> 停止</button></div>}
-        {running?.layer === "unit" && <div className="note">正在跑单元测试，已用 <Elapsed since={running.since} />。跑完这里会显示结果。</div>}
-        {!running && all.length > 0 && (["unit", "ai"] as Layer[]).map((layer) => {
+        {running?.layer === "unit" && <div className="note">正在跑项目整套单元测试，已用 <Elapsed since={running.since} />。有需求正在跑测试时先排队。跑完这里会显示结果。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStopUnit} title="停止单元测试" aria-label="停止单元测试"><StateIcon name="stop" /> 停止</button></div>}
+        {!running && (["unit", "ai"] as Layer[]).map((layer) => {
           const l = last[layer];
-          return l && <div key={layer} className={`note ${l.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>{LAYER_NAME[layer]}测试（{when(l.at)}）：{l.summary}{l.cost_usd != null ? `，约 $${l.cost_usd.toFixed(2)}` : ""}</div>;
+          return l && (all.length > 0 || layer === "unit") && <div key={layer} className={`note ${l.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>{LAYER_NAME[layer]}测试（{when(l.at)}）：{l.summary}{l.cost_usd != null ? `，约 $${l.cost_usd.toFixed(2)}` : ""}{l.detail && <details className="chat-fold"><summary>查看哪里没过</summary><pre>{l.detail}</pre></details>}</div>;
         })}
         {!cases.error && all.length === 0 && <div className="note">
           <b>还没有业务用例。</b>这里只列 docs/用例/ 下带编号的业务规则，不列测试代码。
           {cases.unit_command
-            ? <>项目自己的单元测试已经接入，每个需求合并前都会运行 <code>{cases.unit_command}</code>；它们没有用例编号，所以不在这里显示，也不能从这一页单独运行。</>
+            ? <>项目自己的单元测试已经接入，每个需求合并前都会运行 <code>{cases.unit_command}</code>；它们没有用例编号，所以不逐条显示；点上面的“跑单元测试”可以随时再跑一遍整套。</>
             : <>单元测试也还没接入，可以在“规范”标签的“门禁状态”里看。</>}
           <br />做需求时测试角色会写用例，合并后出现在这里。{cases.legacy.length > 0 && "项目里已有的用例文档可以从下面迁过来。"}
         </div>}

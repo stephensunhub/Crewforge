@@ -8,6 +8,7 @@
 
 use crate::flow::Observer;
 use crate::implement;
+use crate::session::UNIT_TEST;
 use anyhow::{Result, bail};
 use crewforge_store::app::{AppData, Event, Project};
 use crewforge_store::repo::{CaseKind, Repo, Verify};
@@ -70,6 +71,8 @@ pub struct LastRun {
     pub summary: String,
     /// 花了多少（美元，AI 测试才有）
     pub cost_usd: Option<f64>,
+    /// 单元测试没通过时，哪里失败的输出；通过是空
+    pub detail: String,
 }
 
 /// 单元测试对一条用例最近一次的结果。
@@ -195,10 +198,21 @@ pub(crate) fn last_result(runs: &[Event], case: &str) -> LayerResult {
 pub(crate) fn unit_summary(runs: &[Event], units: &[String]) -> Option<LastRun> {
     let e = runs.last()?;
     let first_line = |s: &str| s.lines().next().unwrap_or_default().to_string();
+    let detail = e.data["not_run"].as_str().or(e.data["detail"].as_str()).unwrap_or_default().to_string();
     let (ok, summary) = if let Some(why) = e.data["error"].as_str() {
         (false, format!("没跑成：{}", first_line(why)))
     } else if let Some(why) = e.data["not_run"].as_str() {
         (false, first_line(why))
+    } else if units.is_empty() && e.data["ok"].is_boolean() {
+        // 没有带编号的单元用例：只有整套的总结果
+        let ok = e.data["ok"] == true;
+        let total = e.data["total"].as_u64();
+        (ok, match (ok, total) {
+            (true, Some(n)) => format!("全部通过，共 {n} 个测试"),
+            (true, None) => "全部通过".into(),
+            (false, Some(n)) => format!("没通过，停下前跑了 {n} 个测试"),
+            (false, None) => "没通过".into(),
+        })
     } else {
         let results: Vec<&str> = e.data["results"].as_object().map(|m| m.iter().filter(|(id, _)| units.is_empty() || units.contains(id)).filter_map(|(_, v)| v.as_str()).collect()).unwrap_or_default();
         let count = |r: &str| results.iter().filter(|x| **x == r).count();
@@ -207,19 +221,22 @@ pub(crate) fn unit_summary(runs: &[Event], units: &[String]) -> Option<LastRun> 
         if unknown > 0 {
             summary.push_str(&format!("，没有结果 {unknown}"));
         }
+        if let (Some(n), Some("all")) = (e.data["total"].as_u64(), e.data["scope"]["kind"].as_str()) {
+            summary.push_str(&format!("；整套共 {n} 个测试，{}", if e.data["ok"] == true { "全部通过" } else { "没通过" }));
+        }
         (failed == 0 && unknown == 0, summary)
     };
-    Some(LastRun { at: e.at, ok, summary: format!("{}{summary}", scope_label(e)), cost_usd: None })
+    Some(LastRun { at: e.at, ok, summary: format!("{}{summary}", scope_label(e)), cost_usd: None, detail })
 }
 
 fn ai_summary(e: &Event) -> LastRun {
     if let Some(why) = e.data["error"].as_str() {
-        return LastRun { at: e.at, ok: false, summary: format!("没测成：{}", why.lines().next().unwrap_or_default()), cost_usd: None };
+        return LastRun { at: e.at, ok: false, summary: format!("没测成：{}", why.lines().next().unwrap_or_default()), cost_usd: None, detail: String::new() };
     }
     let results: Vec<&str> = e.data["results"].as_object().map(|m| m.values().filter_map(|v| v["result"].as_str()).collect()).unwrap_or_default();
     let count = |r: &str| results.iter().filter(|x| **x == r).count();
     let (passed, failed, unsure) = (count(crate::ai_test::PASSED), count(crate::ai_test::FAILED), count(crate::ai_test::UNSURE));
-    LastRun { at: e.at, ok: failed == 0 && unsure == 0, summary: format!("{}通过 {passed}，失败 {failed}，判断不了 {unsure}", scope_label(e)), cost_usd: e.data["cost_usd"].as_f64() }
+    LastRun { at: e.at, ok: failed == 0 && unsure == 0, summary: format!("{}通过 {passed}，失败 {failed}，判断不了 {unsure}", scope_label(e)), cost_usd: e.data["cost_usd"].as_f64(), detail: String::new() }
 }
 
 /// `docs/用例` 下的 Markdown 文件（相对项目目录），按文件名排序。
@@ -240,22 +257,24 @@ fn case_files(root: &Path) -> Result<Vec<String>> {
 pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: &dyn Observer) -> Result<()> {
     let outcome = async {
         let auto: Vec<_> = Repo::open(&project.path)?.cases()?.into_iter().filter(|c| c.verify == Verify::Auto && c.kind == CaseKind::Unit && scope.includes(c)).collect();
-        if auto.is_empty() {
+        // 跑全部时不要求有带编号的单元用例：项目自己的测试照样跑，只记总结果
+        let whole = *scope == Scope::All && implement::unit_command(&project.path)?.is_some();
+        if auto.is_empty() && !whole {
             match scope {
                 Scope::All => bail!("主分支上还没有要跑单元测试的用例"),
                 Scope::Requirement(id) => bail!("主分支上需求 {id} 没有要跑单元测试的用例"),
                 Scope::Case(id) => bail!("用例 {id} 不在主分支上，或者不是自动验证的单元用例（集成用例由 AI 测）"),
             }
         }
-        let _turn = crate::turn::quietly(&project.id, crate::turn::Queue::Tests).await;
-        implement::run_unit(&project.path, &auto).await
+        let _turn = crate::turn::wait(app.root(), &project.id, UNIT_TEST, crate::turn::Queue::Tests, observer).await?;
+        implement::run_unit(&project.id, UNIT_TEST, &project.path, &auto).await
     }
     .await;
     let scope = scope.to_json();
     let data = match &outcome {
         // 没跑起来时不记每条的结果，免得把上次的结果盖成“没有结果”，只记原因
         Ok(run) if run.not_run.is_some() => json!({"layer": "unit", "results": {}, "commands": [run.command], "not_run": run.not_run, "scope": scope}),
-        Ok(run) => json!({"layer": "unit", "results": run.results, "commands": [run.command], "scope": scope}),
+        Ok(run) => json!({"layer": "unit", "results": run.results, "commands": [run.command], "ok": run.ok, "total": run.total, "detail": run.detail, "scope": scope}),
         Err(e) => json!({"layer": "unit", "error": format!("{e:#}"), "scope": scope}),
     };
     app.append_event(EVENT, Some(&project.id), data)?;

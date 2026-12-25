@@ -183,6 +183,8 @@ pub const ARCH: &str = "arch";
 
 /// 让 AI 测试主分支上的用例用的工作区和分支：每次测试前重置到主分支，测完清掉，不碰人的主目录。
 pub const AI_TEST: &str = "aitest";
+/// 用例页跑单元测试时，点停止用的编号
+pub const UNIT_TEST: &str = "unit-test";
 
 /// 让 AI 测试的临时目录（临时脚本、截图），按项目分开。
 pub fn ai_test_scratch(data_root: &Path, project_id: &str) -> PathBuf {

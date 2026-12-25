@@ -1586,3 +1586,46 @@ async fn old_revision_records_are_not_mistaken_for_open_questions() {
     assert_eq!(f.view().summary.status, "拆任务", "{}", f.view().error);
     assert_eq!(asked_for(&f, "tester").len(), 1, "一次就过");
 }
+
+/// 用例页的“跑单元测试”：项目自己的测试没有用例编号也能跑，显示整套的总结果；没过时说得出哪里没过，能停。
+#[tokio::test]
+async fn the_whole_unit_suite_runs_without_numbered_cases() {
+    use crewforge_studio::cases;
+    let mut f = fixture();
+    let quiet = Roles::default();
+    let wire = |command: &str| {
+        let gates = serde_json::json!({"gates": {"unit": {"status": "已接入", "command": command, "count_pattern": "Tests run: (\\d+)"}}});
+        std::fs::write(f.project.path.join("quality-gates.json"), gates.to_string()).unwrap();
+    };
+    let project = f.project.clone();
+    let last = |app: &AppData| cases::view(app, &project).unwrap().unit_last.unwrap();
+
+    wire("echo 'Tests run: 30'; echo 'Tests run: 12'");
+    cases::run(&mut f.app, &project, &cases::Scope::All, &quiet).await.unwrap();
+    let l = last(&f.app);
+    assert_eq!((l.ok, l.summary.as_str(), l.detail.as_str()), (true, "全部通过，共 42 个测试", ""));
+
+    wire("echo 'Tests run: 30'; echo '[ERROR]   BackupTest.keeps:12 expected 4 but was 2'; echo '[ERROR] Re-run Maven using the -X switch'; exit 1");
+    cases::run(&mut f.app, &project, &cases::Scope::All, &quiet).await.unwrap();
+    let l = last(&f.app);
+    assert_eq!((l.ok, l.summary.as_str(), l.detail.as_str()), (false, "没通过，停下前跑了 30 个测试", "[ERROR]   BackupTest.keeps:12 expected 4 but was 2"));
+
+    wire("echo 'Error response from daemon: No such container: mysql'; exit 1");
+    cases::run(&mut f.app, &project, &cases::Scope::All, &quiet).await.unwrap();
+    assert!(last(&f.app).summary.contains("要先启动 Docker 容器 mysql"), "{:?}", last(&f.app));
+    wire("true");
+    cases::run(&mut f.app, &project, &cases::Scope::All, &quiet).await.unwrap();
+    assert!(!last(&f.app).ok && last(&f.app).summary.contains("一个测试都没跑到"));
+
+    // 只看某个需求时仍要有带编号的用例
+    assert!(cases::run(&mut f.app, &project, &cases::Scope::Requirement("001".into()), &quiet).await.is_err());
+
+    wire("sleep 300");
+    let stopper = async {
+        while !crewforge_studio::session::stop(&project.id, crewforge_studio::session::UNIT_TEST) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    let (stopped, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async { tokio::join!(cases::run(&mut f.app, &project, &cases::Scope::All, &quiet), stopper) }).await.expect("停止后马上返回");
+    assert!(stopped.unwrap_err().to_string().contains("已由你停止"));
+}
