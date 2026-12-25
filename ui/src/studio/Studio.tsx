@@ -10,6 +10,7 @@ import { api } from "./api";
 import { DocsPage } from "./Docs";
 import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
+import { ProjectId } from "./Progress";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
 import { UnitTests } from "./UnitTests";
@@ -424,6 +425,7 @@ export default function Studio() {
   const workspaceLabel = workspace ? (workspace.startsWith("v") ? "对话分支" : `需求 ${workspace} 的分支`) : "项目主目录";
 
   return (
+    <ProjectId.Provider value={projectId ?? ""}>
     <RunInTerminal.Provider value={project ? (command: string) => { setPage(""); setTerminalOpen(true); setTermRun((old) => ({ key: old.key + 1, command })); } : null}>
     <div className="app">
       <header className="topbar">
@@ -800,6 +802,7 @@ export default function Studio() {
       )}
     </div>
     </RunInTerminal.Provider>
+    </ProjectId.Provider>
   );
 }
 

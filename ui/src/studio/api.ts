@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick } from "./types";
+import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -82,6 +82,7 @@ export const api = {
   unitView: (projectId: string) => invoke<UnitDetail>("studio_unit_view", { projectId }),
   unitDraft: (projectId: string, comment: string) => invoke<void>("studio_unit_draft", { projectId, comment }),
   unitEnable: (projectId: string) => invoke<void>("studio_unit_enable", { projectId }),
+  progress: (projectId: string) => invoke<Record<string, Progress>>("studio_progress", { projectId }),
   unitRun: (projectId: string, pick: UnitPick) => invoke<void>("studio_unit_run", { projectId, pick }),
   sessions: (projectId: string) => invoke<AgentSession[]>("studio_sessions", { projectId }),
   upgrade: (projectId: string) => invoke<UpgradeView>("studio_upgrade", { projectId }),

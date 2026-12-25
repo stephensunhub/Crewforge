@@ -1620,12 +1620,28 @@ async fn the_whole_unit_suite_runs_without_numbered_cases() {
     // 只看某个需求时仍要有带编号的用例
     assert!(cases::run(&mut f.app, &project, &cases::Scope::Requirement("001".into()), &quiet).await.is_err());
 
-    wire("sleep 300");
+    // 跑的过程中看得到跑到哪了
+    use crewforge_studio::{progress, session::UNIT_TEST};
+    let lines = "echo '== 后端'; echo '[INFO] Tests run: 7, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.1 s -- in a.B'";
+    wire(lines);
+    cases::run(&mut f.app, &project, &cases::Scope::All, &quiet).await.unwrap();
+    let slow = format!("{lines}; sleep 300");
+    wire(&slow);
     let stopper = async {
-        while !crewforge_studio::session::stop(&project.id, crewforge_studio::session::UNIT_TEST) {
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        let seen = loop {
+            match progress::of(&project.id).remove(UNIT_TEST) {
+                Some(p) if p.done > 0 => break p,
+                _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        };
+        assert_eq!((seen.phase.as_str(), seen.done, seen.failed), ("后端", 7, 1));
+        assert!(seen.last.is_none(), "换了命令，不拿以前的来比");
+        assert!(crewforge_studio::session::stop(&project.id, UNIT_TEST));
     };
     let (stopped, ()) = tokio::time::timeout(std::time::Duration::from_secs(60), async { tokio::join!(cases::run(&mut f.app, &project, &cases::Scope::All, &quiet), stopper) }).await.expect("停止后马上返回");
     assert!(stopped.unwrap_err().to_string().contains("已由你停止"));
+    assert!(progress::of(&project.id).is_empty(), "停下后不再显示进度");
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f.app.root().join("progress").join(format!("{}.json", project.id))).unwrap()).unwrap();
+    assert_eq!(saved[lines]["done"], 7);
+    assert!(saved.get(&slow).is_none(), "半路停下的不当成上次的结果");
 }

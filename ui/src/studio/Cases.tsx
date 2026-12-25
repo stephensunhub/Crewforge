@@ -5,6 +5,8 @@
 // 三级运行：一条用例、一个需求、全部。
 import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
+import { TestProgress } from "./Progress";
+import { duration } from "./Transcript";
 import type { AiVerdict, BugItem, CaseGroup, Cases, LastRun, LayerResult, LegacyCases, ProjectCase } from "./types";
 
 /** unit：单元测试（程序跑）；ai：集成测试（AI 跑） */
@@ -55,7 +57,7 @@ export function Elapsed({ since }: { since: number }) {
     const t = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(t);
   }, []);
-  return <>{Math.max(0, Math.round((now - since) / 1000))} 秒</>;
+  return <>{duration(now - since)}</>;
 }
 
 /** 按钮上的状态图标：正在跑转圈，跑过的按概况，没跑过是播放。 */
@@ -128,7 +130,7 @@ export function CasesPage({ cases, group, running, onRun, onStop, onStopUnit, on
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
         {running?.layer === "ai" && <div className="note">AI 正在跑集成测试，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止 AI 测试：这次不记结果，测试用的工作区还原" aria-label="停止 AI 测试"><StateIcon name="stop" /> 停止</button></div>}
-        {running?.layer === "unit" && <div className="note">正在跑项目整套单元测试，已用 <Elapsed since={running.since} />。有需求正在跑测试时先排队。跑完这里会显示结果。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStopUnit} title="停止单元测试" aria-label="停止单元测试"><StateIcon name="stop" /> 停止</button></div>}
+        {running?.layer === "unit" && <div className="note">正在跑项目整套单元测试。有别的测试在跑时先排队。跑完这里会显示结果。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStopUnit} title="停止单元测试" aria-label="停止单元测试"><StateIcon name="stop" /> 停止</button><TestProgress thread="unit-test" /></div>}
         {!running && (["unit", "ai"] as Layer[]).map((layer) => {
           const l = last[layer];
           return l && (all.length > 0 || layer === "unit") && <div key={layer} className={`note ${l.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>{LAYER_NAME[layer]}测试（{when(l.at)}）：{l.summary}{l.cost_usd != null ? `，约 $${l.cost_usd.toFixed(2)}` : ""}{l.detail && <details className="chat-fold"><summary>查看哪里没过</summary><pre>{l.detail}</pre></details>}</div>;

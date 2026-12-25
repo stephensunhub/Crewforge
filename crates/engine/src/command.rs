@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub struct Output {
     /// None：超时，已终止
@@ -28,13 +29,48 @@ impl Drop for Group {
     }
 }
 
+/// 读到结束，原样返回；期间每凑够一行就交出去。只用回车刷新同一行的进度也算一行。
+async fn read_lines(mut from: impl AsyncRead + Unpin, on_line: &(dyn Fn(&str) + Sync)) -> std::io::Result<Vec<u8>> {
+    let (mut all, mut start) = (Vec::new(), 0);
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = from.read(&mut chunk).await?;
+        let scanned = all.len();
+        all.extend_from_slice(&chunk[..n]);
+        for i in scanned..all.len() {
+            if matches!(all[i], b'\n' | b'\r') {
+                if i > start {
+                    on_line(&String::from_utf8_lossy(&all[start..i]));
+                }
+                start = i + 1;
+            }
+        }
+        if n == 0 {
+            if start < all.len() {
+                on_line(&String::from_utf8_lossy(&all[start..]));
+            }
+            return Ok(all);
+        }
+    }
+}
+
 /// 运行一段 shell 命令。
 pub async fn run(dir: &Path, command: &str, timeout: Duration) -> Result<Output> {
-    run_args(dir, &["sh".into(), "-c".into(), command.into()], &[], timeout).await
+    run_args(dir, &shell(command), &[], timeout).await
+}
+
+/// 交给 shell 运行这段命令的参数。
+pub fn shell(command: &str) -> [String; 3] {
+    ["sh".into(), "-c".into(), command.into()]
 }
 
 /// 直接启动程序，参数原样传，不经过 shell。`envs` 另加的环境变量（比如现取的密码）只给这个进程。
 pub async fn run_args(dir: &Path, argv: &[String], envs: &[(String, String)], timeout: Duration) -> Result<Output> {
+    run_watched(dir, argv, envs, timeout, &|_| {}).await
+}
+
+/// 同 [`run_args`]，另外每出来一行（标准输出或错误输出）就调用 `on_line`，用来看跑到哪了。
+pub async fn run_watched(dir: &Path, argv: &[String], envs: &[(String, String)], timeout: Duration, on_line: &(dyn Fn(&str) + Sync)) -> Result<Output> {
     let (program, args) = argv.split_first().context("没有要运行的命令")?;
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
@@ -48,15 +84,17 @@ pub async fn run_args(dir: &Path, argv: &[String], envs: &[(String, String)], ti
     #[cfg(unix)]
     cmd.process_group(0);
     let shown = if program == "sh" { args.last().cloned().unwrap_or_default() } else { program.clone() };
-    let child = cmd.spawn().with_context(|| format!("无法运行 {shown}"))?;
+    let mut child = cmd.spawn().with_context(|| format!("无法运行 {shown}"))?;
     let pid = child.id().context("进程一启动就结束了")?;
     let _group = Group(pid);
     let Some(_registered) = proc_registry::register(pid) else { bail!("应用正在退出") };
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+    let (stdout, stderr) = (child.stdout.take().context("读不到标准输出")?, child.stderr.take().context("读不到错误输出")?);
+    let all = async { tokio::try_join!(read_lines(stdout, on_line), read_lines(stderr, on_line), child.wait()) };
+    match tokio::time::timeout(timeout, all).await {
         Ok(out) => {
-            let out = out.with_context(|| format!("等待 {shown} 结束时出错"))?;
-            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
-            Ok(Output { code: out.status.code(), timed_out: false, text })
+            let (stdout, stderr, status) = out.with_context(|| format!("等待 {shown} 结束时出错"))?;
+            let text = String::from_utf8_lossy(&stdout).into_owned() + &String::from_utf8_lossy(&stderr);
+            Ok(Output { code: status.code(), timed_out: false, text })
         }
         Err(_) => Ok(Output { code: None, timed_out: true, text: String::new() }),
     }

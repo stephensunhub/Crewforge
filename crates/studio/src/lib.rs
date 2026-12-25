@@ -15,6 +15,7 @@ pub mod import;
 pub mod manage;
 pub mod legacy_cases;
 pub mod maps;
+pub mod progress;
 pub mod prompt;
 pub mod results;
 pub mod role;

@@ -1322,6 +1322,12 @@ pub async fn studio_unit_run(handle: AppHandle, studio: State<'_, Studio>, proje
     start(handle, studio.inner().clone(), project_id, UNIT_PICK.to_string(), Action::UnitRun(pick))
 }
 
+/// 正在跑的测试各跑到哪了，按需求号（或单元测试页、用例页的编号）。界面每两秒取一次。
+#[tauri::command]
+pub async fn studio_progress(project_id: String) -> Result<std::collections::BTreeMap<String, crewforge_studio::progress::Progress>> {
+    Ok(crewforge_studio::progress::of(&project_id))
+}
+
 /// 门禁建议：让架构师判断还没接入的门禁该接入、不适用还是保持待定（只看不改）。和整理需求共用只读工作区，不能同时跑。
 #[tauri::command]
 pub async fn studio_gates_review(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {

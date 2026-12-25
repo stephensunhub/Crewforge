@@ -2,6 +2,7 @@
 // 还没有测试清单时，让架构师读现有脚本整理一份，你确认后系统先验证再启用。
 import { useMemo, useState } from "react";
 import { StateIcon } from "../common";
+import { TestProgress } from "./Progress";
 import type { UnitDetail, UnitManifest, UnitPick, UnitTest } from "./types";
 
 const FAILED = "失败";
@@ -59,7 +60,7 @@ export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
         {view.ready && <div className="studio-actions"><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜文件或测试名" aria-label="搜文件或测试名" /></div>}
       </div>
       <div className="center-body unit-page">
-        {running && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> {view.ready ? "正在跑。有需求在跑测试时先排队。" : "正在验证清单：列出测试、单独跑一条、再跑一条不存在的看会不会误报。"}<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /> 停止</button></div>}
+        {running && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> {view.ready ? "正在跑。有别的测试在跑时先排队。" : "正在验证清单：列出测试、单独跑一条、再跑一条不存在的看会不会误报。"}<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /> 停止</button><TestProgress thread="unit-pick" /></div>}
         {drafting && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> 正在工作（架构师和测试各自整理清单并比对，或在整理需求、看门禁，同时只做一件）。</div>}
         {!running && view.last && view.ready && (
           <div className={`note ${view.last.ok ? "" : "warn"}`}>{time(view.last.at)}　{view.last.summary}

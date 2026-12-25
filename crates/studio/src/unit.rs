@@ -10,6 +10,7 @@ mod native;
 mod report;
 
 use crate::flow::{self, Observer};
+use crate::progress::Tracker;
 use crate::role::Role;
 use crate::session::{self, Approver, Mode, REVIEW, Request, UNIT_PICK, git, prepare_worktree};
 use crate::turn::{self, Queue};
@@ -364,6 +365,9 @@ async fn list(suite: &Suite, dir: &Path, envs: &[(String, String)]) -> Result<Ve
 
 // ---- 跑 ----
 
+/// 每出来一行输出就调用，用来看跑到哪了。
+type OnLine<'a> = &'a (dyn Fn(&str) + Sync);
+
 /// 一次运行看到的。
 struct Ran {
     seen: Vec<(String, String, String, Saved)>,
@@ -398,7 +402,7 @@ fn mask(text: &str, hidden: &[String]) -> String {
     hidden.iter().filter(|h| h.len() >= 3).fold(text.to_string(), |t, h| t.replace(h.as_str(), "***"))
 }
 
-async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifest, pick: &Pick) -> Result<Ran> {
+async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifest, pick: &Pick, on_line: OnLine<'_>) -> Result<Ran> {
     let suite = manifest.suites.iter().find(|s| s.name == pick.suite).with_context(|| format!("测试清单里没有“{}”", pick.suite))?;
     if !suite.supported() {
         bail!("“{}”现在还不能逐条跑", suite.name);
@@ -413,7 +417,7 @@ async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifes
                 bail!("准备步骤没成（{command}）：\n{}", mask(&crate::implement::tail(&out.text), &hidden));
             }
         }
-        if suite.framework == "maven" { run_maven(suite, &dir, pick, &envs, &hidden).await } else { run_native(suite, &dir, pick, &envs, &hidden).await }
+        if suite.framework == "maven" { run_maven(suite, &dir, pick, &envs, &hidden, on_line).await } else { run_native(suite, &dir, pick, &envs, &hidden, on_line).await }
     };
     tokio::select! {
         biased;
@@ -449,7 +453,7 @@ fn combine(all: &mut Vec<(String, String, String, Saved)>, group: String, module
     }
 }
 
-async fn run_maven(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, String)], hidden: &[String]) -> Result<Ran> {
+async fn run_maven(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, String)], hidden: &[String], on_line: OnLine<'_>) -> Result<Ran> {
     let listed = maven::list(dir);
     let batches = maven::batches(suite, dir, &listed, pick);
     if batches.is_empty() {
@@ -459,7 +463,7 @@ async fn run_maven(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Stri
     for batch in batches {
         let reports = maven::reports(dir, &pick.module);
         let before = report::existing(&reports);
-        let out = crewforge_engine::command::run_args(dir, &batch.argv, envs, LIMIT).await?;
+        let out = crewforge_engine::command::run_watched(dir, &batch.argv, envs, LIMIT, on_line).await?;
         let seen = report::junit(&reports, &before).await?;
         let mut any = false;
         for t in seen {
@@ -487,7 +491,7 @@ async fn run_maven(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Stri
     Ok(ran)
 }
 
-async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, String)], hidden: &[String]) -> Result<Ran> {
+async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, String)], hidden: &[String], on_line: OnLine<'_>) -> Result<Ran> {
     // 跑整个模块要知道它有哪些目标；没列过就现在列
     let known = if pick.group.is_empty() {
         match listed_now(suite, dir).await {
@@ -502,7 +506,7 @@ async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Str
         // 每一步一个报告文件，不会读到别的
         let report = native::report_file();
         let argv = native::command(suite, &step.module, &step.group, &step.name, &report)?;
-        let out = crewforge_engine::command::run_args(dir, &argv, envs, LIMIT).await?;
+        let out = crewforge_engine::command::run_watched(dir, &argv, envs, LIMIT, on_line).await?;
         let mut seen = native::read(suite, &step, &out.text, &report).await?;
         // 登记了可以重跑的：没过的那几条单独再跑，过了标出来
         let again = suite.retry.iter().find(|(g, _)| **g == step.group).map_or(0, |(_, n)| *n);
@@ -510,7 +514,7 @@ async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Str
             for _ in 0..again {
                 let one = native::Step { name: t.name.clone(), ..step.clone() };
                 let argv = native::command(suite, &one.module, &one.group, &one.name, &report)?;
-                let out = crewforge_engine::command::run_args(dir, &argv, envs, LIMIT).await?;
+                let out = crewforge_engine::command::run_watched(dir, &argv, envs, LIMIT, on_line).await?;
                 if native::read(suite, &one, &out.text, &report).await?.iter().any(|x| x.result == "passed") {
                     t.result = "flaky".into();
                     break;
@@ -560,7 +564,12 @@ pub async fn run(app: &mut AppData, project: &Project, pick: &Pick, observer: &d
     let outcome = async {
         let manifest = manifest::load(&project.path)?.context("项目还没有测试清单，先让架构师整理")?;
         let _turn = turn::wait(app.root(), &project.id, UNIT_PICK, Queue::Tests, observer).await?;
-        execute(&project.path, &project.id, UNIT_PICK, &manifest, pick).await
+        let tracker = Tracker::start(app.root(), &project.id, UNIT_PICK, &key(&pick.suite, &pick.module, &pick.group, &pick.name));
+        let ran = execute(&project.path, &project.id, UNIT_PICK, &manifest, pick, &|l| tracker.line(l)).await?;
+        if ran.not_run.is_empty() {
+            tracker.finished()?;
+        }
+        Ok(ran)
     }
     .await;
     let what = described(pick);
@@ -827,12 +836,12 @@ async fn verify(root: &Path, project_id: &str, thread: &str, manifest: &Manifest
     let excluded = |l: &Listed| l.tests.first().is_none_or(|t| is_excluded(suite, &l.group, t));
     let first = listed.iter().filter(|l| !l.tests.is_empty() && !excluded(l)).min_by_key(|l| depends.get(&l.module).map_or(0, |d| d.len())).context("一个测试都没列出来")?;
     let pick = Pick { suite: suite.name.clone(), module: first.module.clone(), group: first.group.clone(), name: first.tests[0].clone() };
-    let ran = execute(root, project_id, thread, manifest, &pick).await?;
+    let ran = execute(root, project_id, thread, manifest, &pick, &|_| {}).await?;
     if ran.seen.is_empty() {
         bail!("单独跑 {} 时认不出结果。{}\n{}", described(&pick), ran.not_run, ran.detail);
     }
     let ghost = Pick { name: "crewforgeNoSuchTest".into(), ..pick };
-    let ran = execute(root, project_id, thread, manifest, &ghost).await?;
+    let ran = execute(root, project_id, thread, manifest, &ghost, &|_| {}).await?;
     // 有的框架把“找不到这条”报成失败，那是对的；报成通过或跳过才说明认结果的办法不对
     if ran.seen.iter().any(|(_, _, _, s)| s.result != FAILED) {
         bail!("跑一条不存在的测试，结果却不是没跑到，说明认结果的办法不对");

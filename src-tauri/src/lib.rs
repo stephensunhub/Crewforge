@@ -127,6 +127,7 @@ pub fn run() {
             studio::studio_unit_draft,
             studio::studio_unit_enable,
             studio::studio_unit_run,
+            studio::studio_progress,
             studio::studio_gates_view,
             studio::studio_gates_apply,
             studio::studio_update_company,

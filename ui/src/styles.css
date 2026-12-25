@@ -308,6 +308,11 @@ body.resizing iframe, body.resizing .terminal-body { pointer-events: none; }
 .tool-pre.bad { color: var(--bad); }
 .run-end { padding-bottom: 8px; border-bottom: 1px dashed var(--line); }
 .running { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.test-progress { margin-top: 6px; font-size: 12px; line-height: 1.7; }
+.test-progress .bar { height: 5px; margin: 2px 0 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.test-progress .bar i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.test-progress .bad { color: var(--bad); }
+.test-progress .where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 终端 */
 .terminal { flex: none; height: 38%; min-height: 180px; display: flex; flex-direction: column; border-top: 1px solid var(--line); }

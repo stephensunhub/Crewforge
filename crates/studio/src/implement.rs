@@ -333,7 +333,7 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
         bail!("这个需求还没有要跑单元测试的用例（集成用例在用例页由 AI 测）");
     }
     let _turn = turn::quietly(&project.id, Queue::Tests).await;
-    let run = run_unit(&project.id, id, &dir, &mine).await?;
+    let run = run_unit(app.root(), &project.id, id, &dir, &mine).await?;
     // 没跑起来时不记每条的结果，免得把上次的结果盖成“没有结果”，只记原因
     let results = if run.not_run.is_some() { Default::default() } else { run.results };
     app.append_event("case_results", Some(&project.id), json!({"requirement": id, "layer": "unit", "results": results, "commands": [run.command], "not_run": run.not_run}))?;
@@ -343,16 +343,16 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
 
 /// 在 `dir` 里跑单元测试（有 build_command 先编译），返回 `cases` 里每条用例的结果，和整套的总结果。
 /// `cases` 可以是空的：项目自己的测试没有用例编号，只看总结果。`thread`：点停止时用的编号。
-pub(crate) async fn run_unit(project_id: &str, thread: &str, dir: &Path, cases: &[Case]) -> Result<LayerRun> {
+pub(crate) async fn run_unit(root: &Path, project_id: &str, thread: &str, dir: &Path, cases: &[Case]) -> Result<LayerRun> {
     let gate = gate(dir)?.context("项目还没有接入单元测试命令（quality-gates.json 的 unit 门禁）")?;
     if !gate.build.is_empty() {
-        let (ok, output) = shell_full(project_id, thread, dir, &gate.build).await?;
+        let (ok, output) = shell_full(root, project_id, thread, dir, &gate.build).await?;
         if !ok {
             bail!("编译没通过，没法运行测试。输出末尾：\n{}", tail(&output));
         }
     }
     let command = gate.command;
-    let (ok, output) = shell_full(project_id, thread, dir, &command).await?;
+    let (ok, output) = shell_full(root, project_id, thread, dir, &command).await?;
     let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
     let results = crate::results::parse(&output, &ids);
     let total = count_tests(dir, &output).await?;
@@ -392,13 +392,24 @@ pub(crate) fn tail(text: &str) -> String {
     lines[lines.len().saturating_sub(30)..].join("\n")
 }
 
+/// 跑一段命令，边跑边记跑到哪了。`what`：下次找上次用时的名字。
+async fn watched(root: &Path, project_id: &str, thread: &str, what: &str, dir: &Path, command: &str) -> Result<crewforge_engine::command::Output> {
+    use crewforge_engine::command::{run_watched, shell};
+    let tracker = crate::progress::Tracker::start(root, project_id, thread, what);
+    let out = run_watched(dir, &shell(command), &[], CHECK_LIMIT, &|l| tracker.line(l)).await?;
+    if out.code == Some(0) {
+        tracker.finished()?;
+    }
+    Ok(out)
+}
+
 /// 返回 (是否成功, 完整输出)。能点停止：整组进程一起结束。
-async fn shell_full(project_id: &str, thread: &str, dir: &Path, command: &str) -> Result<(bool, String)> {
+async fn shell_full(root: &Path, project_id: &str, thread: &str, dir: &Path, command: &str) -> Result<(bool, String)> {
     let (_stoppable, signal) = session::Stoppable::register(project_id, thread);
     let out = tokio::select! {
         biased;
         _ = signal.notified() => bail!("{}", session::STOPPED),
-        out = crewforge_engine::command::run(dir, command, CHECK_LIMIT) => out?,
+        out = watched(root, project_id, thread, command, dir, command) => out?,
     };
     if out.timed_out {
         bail!("{command} 跑了 {} 小时还没结束，已终止", CHECK_LIMIT.as_secs() / 3600);
@@ -1099,7 +1110,7 @@ async fn check(work: &Work<'_>, what: &str, command: &str, observer: &dyn Observ
     let result = tokio::select! {
         biased;
         _ = signal.notified() => Err(anyhow::anyhow!(session::STOPPED)),
-        out = crewforge_engine::command::run(&work.worktree, command, CHECK_LIMIT) => out,
+        out = watched(&work.data_root, &work.project.id, work.id, what, &work.worktree, command) => out,
     };
     let result = result.and_then(|out| if out.timed_out { bail!("{what}跑了 {} 小时还没结束，已终止", CHECK_LIMIT.as_secs() / 3600) } else { Ok((out.code == Some(0), out.text)) });
     log("check_end", json!({

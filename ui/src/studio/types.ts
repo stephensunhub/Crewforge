@@ -220,6 +220,14 @@ export interface UnitManifest {
   suites: { name: string; framework?: string; dir: string; args?: string[]; prepare?: string[]; exclude?: string[]; retry?: Record<string, number>; only_when_changed?: string[]; one?: string[] }[];
   checks?: { name: string; command: string }[];
 }
+/** 正在跑的测试跑到哪了；只有认得出的才有值 */
+export interface Progress {
+  phase: string; module: string; current: string;
+  done: number; failed: number; lines: number;
+  started: number; heard: number;
+  /** 上次完整跑完的条数和用时 */
+  last: { done: number; ms: number } | null;
+}
 export interface UnitDetail {
   view: { ready: boolean; suites: UnitSuite[]; draft: UnitManifest | null; /** 和测试独立写的那份比对的结果；旧草稿是 null */ compared: { left: string[]; explained: string; missing: string } | null; error: string; /** 项目接了单元测试 */ wired: boolean; script_changed: string; last: { at: number; ok: boolean; summary: string; detail: string } | null };
   running: boolean; drafting: boolean;
