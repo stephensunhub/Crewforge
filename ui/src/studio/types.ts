@@ -12,13 +12,13 @@ export interface Doc { path: string; content: string }
 export interface TaskItem { id: string; title: string; state: string; cases: string[]; depends: string[]; phase: string; blocked: string }
 /** 单元测试最近一次的结果；没跑过 result 是空、at 是 0 */
 export interface LayerResult { result: string; at: number }
-/** result：最近一次单元测试的结果（集成用例由 AI 在用例页测，这里是空） */
+/** result：最近一次单元测试的结果（集成用例由 AI 测，这里是空） */
 export interface CaseItem { id: string; title: string; kind: string; verify: string; path: string; body: string; result: string }
 /** 建议拆出或补的需求。existing：前置是已有的需求时它的编号（不新建，只登记依赖） */
 export interface Proposal { name: string; goal: string; existing?: string }
 /** 架构师对提案的评估。verdict：要改架构时是 改架构 | 改设计 | 换做法，测试有误时是 重跑测试 | 改测试 | 改用例 | 改实现 | 改设计；认不出来是空。error 非空表示评估没做成 */
 export interface Assessment { verdict: string; text: string; error: string }
-/** 用例页：整个项目的用例，按业务功能分组（读主分支） */
+/** 业务用例：整个项目的用例，按业务功能分组（读主分支） */
 export interface CaseBug { id: string; name: string; status: string }
 /** AI 集成测试的判断：result 是 通过 | 失败 | 判断不了，没测过是空 */
 export interface AiVerdict { result: string; note: string; at: number }

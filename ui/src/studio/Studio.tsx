@@ -14,7 +14,7 @@ import { ProjectId } from "./Progress";
 import { QuestionCard } from "./Question";
 import { SessionList, SessionPage } from "./Sessions";
 import { UnitTests } from "./UnitTests";
-import { BY_REQUIREMENT, BugsPage, CasesPage, migration, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
+import { BugsPage, CasesPage, migration, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
 import { TerminalPanel } from "./Terminal";
 import { TidyPage } from "./Tidy";
@@ -33,11 +33,11 @@ const REVIEW = "review";
 const ARCH = "arch";
 /** 导入在“正在执行”和待办里用的键 */
 const IMPORT = "import";
-/** 用例页“运行全部测试”在后端的键 */
+/** 跑整套单元测试、AI 测业务用例共用的“正在执行”键 */
 const ALL_CASES = "all-cases";
 /** AI 集成测试的会话登记在这个键下（后端 session::AI_TEST），停止用它 */
 const AI_TEST = "aitest";
-/** 用例页跑单元测试停止时用的编号（后端 session::UNIT_TEST） */
+/** 跑整套单元测试停止时用的编号（后端 session::UNIT_TEST） */
 const UNIT_TEST = "unit-test";
 /** 中间看什么："req"、"design"、"task:编号"、"case:编号" 是当前需求和它名下的内容；"doc:路径"（空路径是项目导图）；"file:路径"；"std:路径"（空路径是门禁状态）；"ovr:小节"（空是总体设计全文）；"cas:业务功能"（空是全部用例）。 */
 const DOC = "doc:";
@@ -48,15 +48,15 @@ const FLOW = "flow:";
 const OVR = "ovr:";
 const SES = "ses:";
 const CAS = "cas:";
-/** 用例标签里的“项目单元测试”页 */
+/** 测试标签里的“单元测试”页 */
 const UNIT_PAGE = "cas:#unit";
-/** 单元测试页跑测试时停止用的编号（后端 session::UNIT_PICK） */
+/** 单独跑一条、一个文件或模块时停止用的编号（后端 session::UNIT_PICK） */
 const UNIT_PICK = "unit-pick";
 const BUG = "bug:";
 /** 中间显示“整理需求”页 */
 const TIDY = "tidy:";
 
-type Tab = "总体设计" | "需求" | "用例" | "文档" | "目录" | "规范" | "会话";
+type Tab = "总体设计" | "需求" | "测试" | "文档" | "目录" | "规范" | "会话";
 type Mode = "spec" | "vibe";
 type Dialog =
   | { kind: "project"; company: Company }
@@ -88,7 +88,7 @@ const ICONS = {
 const Icon = ({ name }: { name: keyof typeof ICONS }) => (
   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={ICONS[name]} /></svg>
 );
-const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "总体设计", icon: "arch" }, { tab: "需求", icon: "spec" }, { tab: "用例", icon: "cases" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }, { tab: "会话", icon: "session" }];
+const TABS: { tab: Tab; icon: keyof typeof ICONS }[] = [{ tab: "总体设计", icon: "arch" }, { tab: "需求", icon: "spec" }, { tab: "测试", icon: "cases" }, { tab: "文档", icon: "doc" }, { tab: "目录", icon: "folder" }, { tab: "规范", icon: "rules" }, { tab: "会话", icon: "session" }];
 const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string }[] = [
   { page: "models", icon: "model", label: "模型" },
   { page: "usage", icon: "usage", label: "用量" },
@@ -109,7 +109,7 @@ export default function Studio() {
   const [requirement, setRequirement] = useState("");
   const [shown, setShown] = useState("req");
   const [composing, setComposing] = useState(false);
-  const [tab, setTab] = useState<Tab>(() => remembered("crewforge.tab", "需求") as Tab);
+  const [tab, setTab] = useState<Tab>(() => { const saved = remembered("crewforge.tab", "需求"); return TABS.find((t) => t.tab === saved)?.tab ?? "需求"; });
   const [mode, setMode] = useState<Mode>(() => remembered("crewforge.mode", "spec") as Mode);
   const [workspace, setWorkspace] = useState("");
   const [requirements, setRequirements] = useState<Summary[]>([]);
@@ -122,7 +122,7 @@ export default function Studio() {
   const [cases, setCases] = useState<Cases | null>(null);
   const [units, setUnits] = useState<UnitDetail | null>(null);
   const [bugs, setBugs] = useState<BugItem[] | null>(null);
-  /** 用例页正在跑单元还是集成测试（点的时候记下，用来只让那个按钮转圈、显示用时） */
+  /** 正在跑整套单元测试还是 AI 测业务用例（点的时候记下，用来显示在对应的页） */
   const [casesClicked, setCasesClicked] = useState<{ layer: CaseLayer; since: number } | null>(null);
   /** 导入进来的项目：当时的报告和核对记录 */
   const [importHistory, setImportHistory] = useState<ImportView | null>(null);
@@ -214,9 +214,9 @@ export default function Studio() {
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
       const history = rules ? await api.importHistory(at.projectId) : null;
       const upgrading = rules ? await api.upgrade(at.projectId) : null;
-      const caseView = at.tab === "用例" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
+      const caseView = at.tab === "测试" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
       const unitDetail = at.shown === UNIT_PAGE ? await api.unitView(at.projectId) : null;
-      const bugList = at.tab === "用例" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
+      const bugList = at.tab === "测试" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
       const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
       const sesId = agents ? (at.shown.startsWith(SES) ? at.shown.slice(SES.length) : agents[0]?.id ?? "") : "";
       const sesEntries = agents?.some((s) => s.id === sesId) ? await api.sessionTranscript(at.projectId, sesId) : [];
@@ -326,14 +326,14 @@ export default function Studio() {
     if (project !== projectId) openProject(project);
     if (item === IMPORT) setPage(""); else if (item === CHAT) openChat(); else { openRequirement(item); setRightOpen(true); }
   };
-  /** 新需求里预填的内容（从用例页点“迁移”来的）；key 变了输入框才会换成新内容 */
+  /** 新需求里预填的内容（从业务用例页点“迁移”来的）；key 变了输入框才会换成新内容 */
   const [prefill, setPrefill] = useState<{ key: number; name: string; goal: string }>({ key: 0, name: "", goal: "" });
   const draftRequirement = (name: string, goal: string) => { setPrefill((old) => ({ key: old.key + 1, name, goal })); setTab("需求"); setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const newRequirement = () => { if (prefill.goal) setPrefill((old) => ({ key: old.key + 1, name: "", goal: "" })); setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
     setPage("");
     if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(SES) || shown.startsWith(CAS))) setShown("req");
-    if (next === "用例" && !shown.startsWith(CAS)) setShown(CAS);
+    if (next === "测试" && !shown.startsWith(CAS)) setShown(CAS);
     if (next === tab) setLeftOpen((v) => !v);
     else { setTab(next); setLeftOpen(true); }
   };
@@ -351,7 +351,7 @@ export default function Studio() {
   const nameOf = (id: string) => overview.projects.find((p) => p.id === id)?.name ?? id;
   const waiting = overview.approvals.length + overview.attention.length;
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
-  // 用例页的“正在执行”：后端只知道在跑，跑的是单元还是集成由点的时候记下（不知道时按单元算）
+  // 整套单元测试或 AI 测试的“正在执行”：后端只知道在跑，跑的是单元还是集成由点的时候记下（不知道时按单元算）
   const casesRunning: CasesRunning = running(ALL_CASES) ? { layer: casesClicked?.layer ?? "unit", since: casesClicked?.since ?? Date.now() } : null;
   const runCasesLayer = (layer: CaseLayer, scope?: { requirement?: string; case?: string }) => {
     setCasesClicked({ layer, since: Date.now() });
@@ -550,36 +550,23 @@ export default function Studio() {
                     )}
                   </div>
                 ))}
-              </> : tab === "用例" ? (cases ? <>
-                {bugs && (() => {
-                  const open = bugs.filter((b) => b.status !== "已关闭").length;
-                  return (
-                    <button className={`nav-item ${!page && bugPicked !== null ? "on" : ""}`} onClick={() => show(BUG)} title="AI 集成测试提的 bug：点修复交给开发">
-                      <span className="scope-name">bug</span>
-                      <span className={`nav-state ${open ? "attention" : ""}`}>{open ? <><StateIcon name="alert" label={`没关闭的 ${open} 个`} />{open}</> : bugs.length}</span>
+              </> : tab === "测试" ? (cases ? <>
+                {(() => {
+                  const items = cases.groups.flatMap((g) => g.items);
+                  const { failed } = tally(items);
+                  const open = bugs?.filter((b) => b.status !== "已关闭").length ?? 0;
+                  const unit = cases.unit_last;
+                  const entry = (key: string, on: boolean, label: string, what: string, state: ReactNode, tone: string) => (
+                    <button className={`nav-item test-item ${!page && on ? "on" : ""}`} onClick={() => show(key)}>
+                      <span className="scope-name">{label}<span className="hint">{what}</span></span>
+                      <span className={`nav-state ${tone}`}>{state}</span>
                     </button>
                   );
-                })()}
-                <button className={`nav-item ${!page && shown === UNIT_PAGE ? "on" : ""}`} onClick={() => show(UNIT_PAGE)} title="项目自己的单元测试：看有哪些，单独跑一条、一个文件或一个模块"><span className="scope-name">项目单元测试</span><span className="nav-state">{running(UNIT_PICK) && <StateIcon name="spinner" label="正在跑" spin />}</span></button>
-                <button className={`nav-item ${!page && casPicked === "" ? "on" : ""}`} onClick={() => show(CAS)}><span className="scope-name">全部用例</span><span className="nav-state">{cases.groups.reduce((n, g) => n + g.items.length, 0)}</span></button>
-                {(() => {
-                  const entry = (key: string, label: string, items: typeof cases.groups[number]["items"], title: string) => {
-                    const { passed, failed } = tally(items);
-                    return (
-                      <button key={key} className={`nav-item ${!page && casPicked === key ? "on" : ""}`} onClick={() => show(CAS + key)} title={title}>
-                        <span className="scope-name">{label}</span>
-                        <span className={`nav-state ${failed ? "bad" : passed === items.length && passed > 0 ? "done" : ""}`}>{failed ? <><StateIcon name="x" label={`失败 ${failed} 条`} />{failed}</> : `${passed}/${items.length}`}</span>
-                      </button>
-                    );
-                  };
-                  const all = cases.groups.flatMap((g) => g.items);
+                  const spin = <StateIcon name="spinner" label="正在跑" spin />;
                   return <>
-                    <details className="nav-group" open><summary>按业务功能<span className="nav-state">{cases.groups.length}</span></summary>
-                      {cases.groups.map((g) => entry(g.name, g.name, g.items, g.path))}
-                    </details>
-                    {cases.requirements.length > 0 && <details className="nav-group" open><summary>按需求<span className="nav-state">{cases.requirements.length}</span></summary>
-                      {cases.requirements.map((r) => entry(BY_REQUIREMENT + r.id, `${r.id} ${r.name}`, all.filter((c) => c.requirements.includes(r.id)), `需求 ${r.id} 的用例`))}
-                    </details>}
+                    {entry(CAS, casPicked !== null && shown !== UNIT_PAGE, "业务用例", "产品该有什么表现，AI 来测", casesRunning?.layer === "ai" ? spin : failed ? <><StateIcon name="x" label={`失败 ${failed} 条`} />{failed}</> : items.length, failed ? "bad" : "")}
+                    {entry(UNIT_PAGE, shown === UNIT_PAGE, "单元测试", "项目的测试代码，程序来跑", running(UNIT_PICK) || casesRunning?.layer === "unit" ? spin : unit && <StateIcon name={unit.ok ? "check-circle" : "alert"} label={`上次整套：${unit.summary}`} />, unit ? (unit.ok ? "done" : "attention") : "")}
+                    {entry(BUG, bugPicked !== null, "bug", "测业务用例时发现的问题", open ? <><StateIcon name="alert" label={`没关闭的 ${open} 个`} />{open}</> : bugs?.length ?? "", open ? "attention" : "")}
                   </>;
                 })()}
               </> : <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>)
@@ -654,12 +641,14 @@ export default function Studio() {
             : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
             : shown === UNIT_PAGE ? (units ? <UnitTests key={project.id} detail={units}
+                suite={{ command: cases?.unit_command ?? "", last: cases?.unit_last ?? null, running: casesRunning?.layer === "unit", blocked: casesRunning?.layer === "ai" ? "AI 正在测业务用例，等它结束" : "" }}
+                onRunAll={() => runCasesLayer("unit")}
+                onStopAll={() => stop(UNIT_TEST)}
                 onRun={(pick) => act(() => api.unitRun(project.id, pick))}
                 onStop={() => stop(UNIT_PICK)}
                 onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
                 onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
-            : casPicked !== null ? cases && <CasesPage key={`${project.id}/${shown}`} cases={cases} group={casPicked} running={casesRunning} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onRun={(layer, scope) => runCasesLayer(layer, scope)}
-              onStopUnit={() => stop(UNIT_TEST)}
+            : casPicked !== null ? cases && <CasesPage key={project.id} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onRun={(scope) => runCasesLayer("ai", scope)}
               onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
             : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} projectId={project.id} onGatesApplied={openChat} onGoScaffold={() => { setTab("总体设计"); setPage(""); setRightOpen(true); }} onError={fail} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />

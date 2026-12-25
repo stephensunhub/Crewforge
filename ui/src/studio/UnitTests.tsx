@@ -1,9 +1,10 @@
-// 单元测试页：项目有哪些单元测试，按“模块 → 文件 → 测试”列出，每一级都能单独跑。和业务用例分开（见 docs/design-test-runner.md）。
+// 单元测试页：项目的测试代码。上面跑整套，下面按“模块 → 文件 → 测试”列出，每一级都能单独跑。
+// 跑单元测试只在这一页，业务用例页不再有（见 docs/design-test-runner.md 第 3.3 节）。
 // 还没有测试清单时，让架构师读现有脚本整理一份，你确认后系统先验证再启用。
 import { useMemo, useState } from "react";
 import { StateIcon } from "../common";
 import { TestProgress } from "./Progress";
-import type { UnitDetail, UnitManifest, UnitPick, UnitTest } from "./types";
+import type { LastRun, UnitDetail, UnitManifest, UnitPick, UnitTest } from "./types";
 
 const FAILED = "失败";
 const time = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -25,8 +26,14 @@ function count(tests: UnitTest[]) {
   return [`${tests.length} 条`, failed > 0 && `失败 ${failed}`, never > 0 && (never === tests.length ? "没跑过" : `${never} 条没跑过`), stale > 0 && `${stale} 条改过没再跑`].filter(Boolean).join(" · ");
 }
 
-export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
+/** 项目自己的整套测试命令：命令、上次的总结果、是不是正在跑 */
+export interface Suite { command: string; last: LastRun | null; running: boolean; /** 现在不能跑的原因 */ blocked: string }
+
+export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, onDraft, onEnable }: {
   detail: UnitDetail;
+  suite: Suite;
+  onRunAll: () => void;
+  onStopAll: () => void;
   onRun: (pick: UnitPick) => void;
   onStop: () => void;
   onDraft: (comment: string) => void;
@@ -39,7 +46,7 @@ export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
   const failed = flat.filter((x) => x.t.result === FAILED);
   const word = query.trim().toLowerCase();
   const hits = word ? flat.filter((x) => `${x.pick.group}#${x.pick.name}`.toLowerCase().includes(word)).slice(0, 200) : [];
-  const busy = running || drafting;
+  const busy = running || drafting || suite.running;
 
   const run = (pick: UnitPick, label: string) => <button className="link" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRun(pick); }} title={busy ? "正在执行，等它结束" : label} aria-label={label}><StateIcon name="play" /></button>;
   const row = (pick: UnitPick, t: UnitTest, full: boolean) => (
@@ -56,14 +63,21 @@ export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
   return (
     <>
       <div className="center-head">
-        <div className="center-title"><b>项目单元测试</b><span className="hint">{view.ready ? count(flat.map((x) => x.t)) : "还没有接入，先整理测试清单"}</span></div>
-        {view.ready && <div className="studio-actions"><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜文件或测试名" aria-label="搜文件或测试名" /></div>}
+        <div className="center-title"><b>单元测试</b><span className="hint">{view.ready ? count(flat.map((x) => x.t)) : "还没有接入，先整理测试清单"}</span></div>
+        <div className="studio-actions">
+          {view.ready && <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜文件或测试名" aria-label="搜文件或测试名" />}
+          {suite.command && <button className="btn primary" disabled={busy || !!suite.blocked} onClick={onRunAll} title={suite.blocked || (busy ? "正在执行，等它结束" : `跑项目的整套单元测试：${suite.command}。不花额度，大项目要十几分钟`)}><StateIcon name="play" /> 跑整套</button>}
+        </div>
       </div>
       <div className="center-body unit-page">
+        {suite.running && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> 正在跑整套。有别的测试在跑时先排队。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStopAll} title="停止" aria-label="停止整套单元测试"><StateIcon name="stop" /> 停止</button><TestProgress thread="unit-test" /></div>}
+        {!suite.running && suite.last && <div className={`note ${suite.last.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}><b>上次整套</b>（{time(suite.last.at)}）：{suite.last.summary}
+          {suite.last.detail && <details className="chat-fold"><summary>查看哪里没过</summary><pre>{suite.last.detail}</pre></details>}
+        </div>}
         {running && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> {view.ready ? "正在跑。有别的测试在跑时先排队。" : "正在验证清单：列出测试、单独跑一条、再跑一条不存在的看会不会误报。"}<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /> 停止</button><TestProgress thread="unit-pick" /></div>}
         {drafting && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> 正在工作（架构师和测试各自整理清单并比对，或在整理需求、看门禁，同时只做一件）。</div>}
         {!running && view.last && view.ready && (
-          <div className={`note ${view.last.ok ? "" : "warn"}`}>{time(view.last.at)}　{view.last.summary}
+          <div className={`note ${view.last.ok ? "" : "warn"}`}><b>上次单独跑</b>（{time(view.last.at)}）：{view.last.summary}
             {view.last.detail && <details className="chat-fold"><summary>查看输出</summary><pre>{view.last.detail}</pre></details>}
           </div>
         )}
@@ -103,7 +117,7 @@ export function UnitTests({ detail, onRun, onStop, onDraft, onEnable }: {
             </section>
           ))}
         </>}
-        {view.ready && <div className="hint">跑的是主目录现在的代码，含没提交的改动。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
+        {view.ready && <div className="hint">跑的是主目录现在的代码，含没提交的改动。整套由项目自己的脚本跑，只有总结果，不更新上面每条的状态。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
       </div>
     </>
   );

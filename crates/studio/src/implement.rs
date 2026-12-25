@@ -330,7 +330,7 @@ pub async fn run_cases(app: &mut AppData, project: &Project, id: &str, observer:
     let requirement = repo.requirement(id)?;
     let mine: Vec<_> = repo.cases()?.into_iter().filter(|c| needs_unit_test(c) && (c.requirements.iter().any(|r| r == id) || requirement.cases.contains(&c.id))).collect();
     if mine.is_empty() {
-        bail!("这个需求还没有要跑单元测试的用例（集成用例在用例页由 AI 测）");
+        bail!("这个需求还没有要跑单元测试的用例（集成用例在“测试”的“业务用例”里由 AI 测）");
     }
     let _turn = turn::quietly(&project.id, Queue::Tests).await;
     let run = run_unit(app.root(), &project.id, id, &dir, &mine).await?;

@@ -1,21 +1,14 @@
-// 用例页：整个项目的用例，按业务功能或按需求看，每条带单元测试和集成测试最近一次的结果、挂在它下面的 bug。读主分支。
-// 只有两种测试（见 docs/决策记录/集成测试只由AI驱动.md）：
-// - 单元测试：程序跑单元门禁的命令。命令是项目自己写的一整条，跑一条也是跑一遍全部，只记这一条的结果。
-// - 集成测试：AI 驱动，把选中的用例交给测试角色，像用户一样操作真实的产品逐条测；和用例不一致就提 bug。
-// 三级运行：一条用例、一个需求、全部。
+// 业务用例页：产品该有什么表现，按业务功能折叠，能按需求筛选、能搜。每条只显示一个结论和挂在它下面的 bug。读主分支。
+// 声明成“集成”的由 AI 像用户一样操作真实的产品来测，和用例不一致就提 bug（见 docs/决策记录/集成测试只由AI驱动.md）。
+// 声明成“单元”的由带编号的测试代码验证，跑整套单元测试时顺带记下结果；跑单元测试只在“单元测试”页（UnitTests.tsx）。
 import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
-import { TestProgress } from "./Progress";
 import { duration } from "./Transcript";
-import type { AiVerdict, BugItem, CaseGroup, Cases, LastRun, LayerResult, LegacyCases, ProjectCase } from "./types";
+import type { BugItem, CaseGroup, Cases, LegacyCases, ProjectCase } from "./types";
 
 /** unit：单元测试（程序跑）；ai：集成测试（AI 跑） */
 export type Layer = "unit" | "ai";
-const LAYER_NAME: Record<Layer, string> = { unit: "单元", ai: "集成" };
-const LAYER_HINT: Record<Layer, string> = {
-  unit: "单元测试：跑项目整套单元测试，不开真实产品，不花额度；大项目要十几分钟，和需求的测试一起排队",
-  ai: "集成测试：AI 像用户一样操作真实的产品逐条测（浏览器、桌面应用、模拟器或命令行），和用例不一致就提 bug。要花额度，自动模式，不用你审批",
-};
+const AI_HINT = "集成测试：AI 像用户一样操作真实的产品逐条测（浏览器、桌面应用、模拟器或命令行），和用例不一致就提 bug。要花额度，自动模式，不用你审批";
 
 /** 用例的状态图标和颜色：先看结论（单元用例看单元测试，集成用例看 AI），没有结果时看验证方式。 */
 export function caseState(c: { result: string; verify: string }) {
@@ -32,23 +25,12 @@ export function tally(items: { result: string }[]) {
   return { passed: items.filter((c) => c.result === "通过").length, failed: items.filter((c) => c.result === "失败").length };
 }
 
-/** 左栏“按需求”里一项的前缀（后面是需求编号） */
-export const BY_REQUIREMENT = "需求:";
-
 type Scope = { requirement?: string; case?: string };
 const when = (at: number) => new Date(at).toLocaleString("zh-CN");
-
-/** 单元测试的结果：图标加时间；没跑过写“没跑过”。 */
-export function UnitCell({ r }: { r: LayerResult }) {
-  const layer: Layer = "unit";
-  const tone = r.result === "通过" ? "done" : r.result === "失败" ? "bad" : r.result === "没有结果" ? "attention" : "";
-  const icon = r.result === "通过" ? "check-circle" : r.result === "失败" ? "x" : r.result === "没有结果" ? "alert" : "circle";
-  const label = r.at ? `${LAYER_NAME[layer]}：${r.result}（${when(r.at)}）` : `${LAYER_NAME[layer]}：没跑过`;
-  return <span className={`nav-state ${tone}`} title={label} style={{ whiteSpace: "nowrap" }}><StateIcon name={icon} label={label} /> {LAYER_NAME[layer]}{r.at ? ` ${new Date(r.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}` : " 没跑过"}</span>;
-}
+const short = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 /** 正在跑的是单元还是集成测试、从什么时候开始；没在跑是 null。共用一个“正在执行”，同时只跑一个。 */
-export type Running = { layer: Layer | "ai"; since: number } | null;
+export type Running = { layer: Layer; since: number } | null;
 
 /** 从 since 起过了多少秒，每秒刷新。 */
 export function Elapsed({ since }: { since: number }) {
@@ -60,94 +42,61 @@ export function Elapsed({ since }: { since: number }) {
   return <>{duration(now - since)}</>;
 }
 
-/** 按钮上的状态图标：正在跑转圈，跑过的按概况，没跑过是播放。 */
-function LayerStatus({ layer, running, last }: { layer: Layer; running: Running; last?: LastRun }) {
-  if (running && running.layer !== layer) return <StateIcon name={last ? (last.ok ? "check-circle" : "alert") : "play"} label={last ? `上次（${when(last.at)}）：${last.summary}` : `跑${LAYER_NAME[layer]}测试`} />;
-  if (running?.layer === layer) return <><StateIcon name="spinner" label={`正在跑${LAYER_NAME[layer]}测试`} spin /> <Elapsed since={running.since} /></>;
-  if (!last) return <StateIcon name={layer === "ai" ? "bot" : "play"} label={`跑${LAYER_NAME[layer]}测试（还没跑过）`} />;
-  return <StateIcon name={last.ok ? "check-circle" : "alert"} label={`上次（${when(last.at)}）：${last.summary}`} />;
-}
-
-/** 集成测试（AI）的判断：图标加时间，悬停看现象。 */
-function AiCell({ v }: { v: AiVerdict }) {
-  if (!v.at) return <span className="hint">没测过</span>;
-  const tone = v.result === "通过" ? "done" : v.result === "失败" ? "bad" : "attention";
-  const icon = v.result === "通过" ? "check-circle" : v.result === "失败" ? "x" : "alert";
-  const label = `集成（AI）：${v.result}（${when(v.at)}）${v.note ? `：${v.note}` : ""}`;
-  return <span className={`nav-state ${tone}`} title={label}><StateIcon name={icon} label={label} /> {v.result}</span>;
-}
-
-/** 两个按钮：跑单元测试（程序）、跑集成测试（AI）。 */
-function RunButtons({ running, last, none, onRun, what }: { /** 不能跑的原因（没有这一类自动验证的用例）；能跑是空 */ none: Record<Layer, string>; running: Running; last: Record<Layer, LastRun | null>; onRun: (layer: Layer) => void; what: string }) {
-  return <>
-    {(["unit", "ai"] as Layer[]).map((layer) => {
-      const l = last[layer];
-      return (
-        <button key={layer} className={`btn ${layer === "unit" ? "primary" : ""}`} disabled={!!running || !!none[layer]} onClick={() => onRun(layer)}
-          title={none[layer] ? none[layer] : `${LAYER_HINT[layer]}。记下${what}的结果${l ? `。上次（${when(l.at)}）：${l.summary}` : ""}`}>
-          <LayerStatus layer={layer} running={running} last={none[layer] ? undefined : l ?? undefined} /> {what}：跑{LAYER_NAME[layer]}测试
-        </button>
-      );
-    })}
-  </>;
-}
-
-/** group：空是全部；业务功能名；或 BY_REQUIREMENT + 需求编号。 */
-export function CasesPage({ cases, group, running, onRun, onStop, onStopUnit, onMigrate, onOpenRequirement }: { cases: Cases; group: string; running: Running; /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void; onRun: (layer: Layer, scope?: Scope) => void; onStop: () => void; onStopUnit: () => void }) {
-  const requirement = group.startsWith(BY_REQUIREMENT) ? group.slice(BY_REQUIREMENT.length) : "";
-  const named = cases.requirements.find((r) => r.id === requirement);
-  // 按需求看时，各业务功能里只留属于这个需求的用例
-  const shown = requirement
-    ? cases.groups.map((g) => ({ ...g, items: g.items.filter((c) => c.requirements.includes(requirement)) })).filter((g) => g.items.length > 0)
-    : group ? cases.groups.filter((g) => g.name === group) : cases.groups;
+export function CasesPage({ cases, running, onRun, onStop, onOpenUnit, onMigrate, onOpenRequirement }: {
+  cases: Cases; running: Running; onRun: (scope?: Scope) => void; onStop: () => void; onOpenUnit: () => void;
+  /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void;
+}) {
+  const [requirement, setRequirement] = useState("");
+  const [query, setQuery] = useState("");
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const word = query.trim().toLowerCase();
+  const total = cases.groups.flatMap((g) => g.items);
+  const shown = cases.groups
+    .map((g) => ({ ...g, items: g.items.filter((c) => (!requirement || c.requirements.includes(requirement)) && (!word || `${c.id} ${c.title}`.toLowerCase().includes(word))) }))
+    .filter((g) => g.items.length > 0);
   const all = shown.flatMap((g) => g.items);
   const { passed, failed } = tally(all);
-  const auto = all.filter((c) => c.verify === "自动");
-  const count = (kind: string) => all.filter((c) => c.kind === kind).length;
-  // 当时因为没有用例可跑而没跑成的：现在有了就过时了，还没有的按钮上写着原因，都不用再提
-  const current = (l: LastRun | null) => (l && /没有要(测|跑单元测试)的用例/.test(l.summary) ? null : l);
-  const last = { unit: current(cases.unit_last), ai: current(cases.ai_last) };
-  const runnable = (kind: string) => auto.some((c) => c.kind === kind);
-  const none: Record<Layer, string> = {
-    // 看全部时跑的是项目整套单元测试，不要求有带编号的用例
-    unit: requirement ? (runnable("单元") ? "" : "这个需求没有“单元”用例；项目整套单元测试在“全部用例”里跑")
-      : cases.unit_command || runnable("单元") ? "" : "项目还没有接入单元测试命令（“规范”标签的“门禁状态”）",
-    ai: runnable("集成") ? "" : all.length === 0 ? "这里还没有用例，没有可以跑的" : "这里没有要 AI 测的“集成”用例",
-  };
+  // 当时因为没有用例可跑而没跑成的：现在有了就过时了
+  const last = cases.ai_last && !/没有要测的用例/.test(cases.ai_last.summary) ? cases.ai_last : null;
+  const inScope = total.filter((c) => !requirement || c.requirements.includes(requirement));
+  const none = inScope.some((c) => c.kind === "集成" && c.verify === "自动") ? "" : "这里没有要 AI 测的用例";
+  const busy = running?.layer === "unit" ? "正在跑单元测试，等它结束" : running ? "正在跑集成测试" : "";
   return (
     <>
       <div className="center-head">
         <div className="center-title">
-          <b>{requirement ? `需求 ${requirement} ${named?.name ?? ""}` : group || "全部用例"}</b>
-          <span className="hint">
-            共 {all.length} 条（单元 {count("单元")}，集成 {count("集成")}，自动验证 {auto.length}）；通过 {passed}，失败 {failed}
-          </span>
+          <b>业务用例</b>
+          <span className="hint">{all.length === total.length ? `${all.length} 条` : `${all.length} / ${total.length} 条`} · 通过 {passed} · 失败 {failed} · 没有结论 {all.length - passed - failed}</span>
         </div>
         <div className="studio-actions">
-          <RunButtons none={none} running={running} last={last} onRun={(layer) => onRun(layer, requirement ? { requirement } : undefined)} what={requirement ? "这个需求" : "全部"} />
+          {total.length > 0 && <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜编号或规则" aria-label="搜编号或规则" />}
+          {cases.requirements.length > 0 && (
+            <select value={requirement} onChange={(e) => setRequirement(e.target.value)} aria-label="按需求筛选">
+              <option value="">全部需求</option>
+              {cases.requirements.map((r) => <option key={r.id} value={r.id}>{r.id} {r.name}</option>)}
+            </select>
+          )}
+          <button className="btn primary" disabled={!!busy || !!none} onClick={() => onRun(requirement ? { requirement } : undefined)} title={busy || none || AI_HINT}>
+            <StateIcon name="bot" /> {requirement ? "让 AI 测这个需求" : "让 AI 测全部"}
+          </button>
         </div>
       </div>
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
-        {running?.layer === "ai" && <div className="note">AI 正在跑集成测试，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止 AI 测试：这次不记结果，测试用的工作区还原" aria-label="停止 AI 测试"><StateIcon name="stop" /> 停止</button></div>}
-        {running?.layer === "unit" && <div className="note">正在跑项目整套单元测试。有别的测试在跑时先排队。跑完这里会显示结果。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStopUnit} title="停止单元测试" aria-label="停止单元测试"><StateIcon name="stop" /> 停止</button><TestProgress thread="unit-test" /></div>}
-        {!running && (["unit", "ai"] as Layer[]).map((layer) => {
-          const l = last[layer];
-          return l && (all.length > 0 || layer === "unit") && <div key={layer} className={`note ${l.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>{LAYER_NAME[layer]}测试（{when(l.at)}）：{l.summary}{l.cost_usd != null ? `，约 $${l.cost_usd.toFixed(2)}` : ""}{l.detail && <details className="chat-fold"><summary>查看哪里没过</summary><pre>{l.detail}</pre></details>}</div>;
-        })}
-        {!cases.error && all.length === 0 && <div className="note">
-          <b>还没有业务用例。</b>这里只列 docs/用例/ 下带编号的业务规则，不列测试代码。
-          {cases.unit_command
-            ? <>项目自己的单元测试已经接入，每个需求合并前都会运行 <code>{cases.unit_command}</code>；它们没有用例编号，所以不逐条显示；点上面的“跑单元测试”可以随时再跑一遍整套。</>
-            : <>单元测试也还没接入，可以在“规范”标签的“门禁状态”里看。</>}
-          <br />做需求时测试角色会写用例，合并后出现在这里。{cases.legacy.length > 0 && "项目里已有的用例文档可以从下面迁过来。"}
+        {running?.layer === "ai" && <div className="note">AI 正在测，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止 AI 测试：这次不记结果，测试用的工作区还原" aria-label="停止 AI 测试"><StateIcon name="stop" /> 停止</button></div>}
+        {!running && last && total.length > 0 && <div className={`note ${last.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>上次 AI 测试（{short(last.at)}）：{last.summary}{last.cost_usd != null ? `，约 $${last.cost_usd.toFixed(2)}` : ""}{last.detail && <details className="chat-fold"><summary>查看哪里没过</summary><pre>{last.detail}</pre></details>}</div>}
+        {!cases.error && total.length === 0 && <div className="note">
+          <b>还没有业务用例。</b>业务用例写的是产品该有什么表现，在 docs/用例/ 下。做需求时测试角色会写，合并后出现在这里。{cases.legacy.length > 0 && "项目里已有的用例文档可以从下面迁过来。"}
+          <br />项目的测试代码不在这里，在<button className="link" onClick={onOpenUnit}>单元测试</button>。
         </div>}
-        {!group && cases.legacy.length > 0 && <Legacy docs={cases.legacy} onMigrate={onMigrate} onOpen={onOpenRequirement} />}
-        {shown.map((g) => <Group key={g.name} group={g} titled={!group || !!requirement} running={running} onRun={(layer, id) => onRun(layer, { case: id })} />)}
-        <div className="hint">
-          单元测试由程序跑单元门禁的命令；集成测试由 AI 像用户一样操作真实的产品，和用例不一致就提 bug（在“bug”里点修复交给开发）。每条用例的图标看它的结论：单元用例看单元测试，集成用例看 AI。
-          这里读主分支；还没批准的用例在对应的需求里看。单元测试命令是项目自己写的一整条，单条运行也要跑一遍全部（耗时一样），只记这一条的结果。
-        </div>
+        {!requirement && !word && cases.legacy.length > 0 && <Legacy docs={cases.legacy} onMigrate={onMigrate} onOpen={onOpenRequirement} />}
+        {total.length > 0 && all.length === 0 && <div className="hint">没有找到。</div>}
+        {shown.map((g) => {
+          // 筛选后直接展开；没筛选时只有一组才展开，其余先看概况
+          const open = toggled[g.name] ?? (!!word || !!requirement || shown.length === 1);
+          return <Group key={g.name} group={g} open={open} busy={busy} onToggle={() => setToggled((t) => ({ ...t, [g.name]: !open }))} onRun={(id) => onRun({ case: id })} onOpenUnit={onOpenUnit} />;
+        })}
+        {total.length > 0 && <div className="hint" style={{ marginTop: 12 }}>这里读主分支；还没合并的用例在对应的需求里看。</div>}
       </div>
     </>
   );
@@ -190,37 +139,45 @@ function Legacy({ docs, onMigrate, onOpen }: { docs: LegacyCases[]; onMigrate: (
   );
 }
 
-function Group({ group, titled, running, onRun }: { group: CaseGroup; titled: boolean; running: Running; onRun: (layer: Layer, id: string) => void }) {
-  const [open, setOpen] = useState("");
+/** 这条用例靠什么得出结论 */
+const HOW = (c: ProjectCase) => (c.verify === "人工" ? "你来看" : c.kind === "单元" ? "单元测试" : "AI 操作产品");
+
+function Group({ group, open, busy, onToggle, onRun, onOpenUnit }: { group: CaseGroup; open: boolean; /** 现在不能跑的原因 */ busy: string; onToggle: () => void; onRun: (id: string) => void; onOpenUnit: () => void }) {
+  const [picked, setPicked] = useState("");
   const { passed, failed } = tally(group.items);
+  const bugs = group.items.flatMap((c) => c.bugs).filter((b) => b.status !== "已关闭").length;
   return (
     <section className="case-group">
-      {titled && <h3>{group.name} <span className="hint">{group.items.length} 条 · 通过 {passed}，失败 {failed} · {group.path}</span></h3>}
-      {!titled && <div className="hint">{group.path}</div>}
-      <table className="md-table case-table">
-        <thead><tr><th></th><th>编号</th><th>规则</th><th>声明</th><th>需求</th><th>bug</th><th title="程序跑的单元测试">单元</th><th title="AI 跑的集成测试">集成（AI）</th></tr></thead>
+      <button className="case-head" aria-expanded={open} onClick={onToggle} title={group.path}>
+        <b>{group.name}</b>
+        <span className="hint">{group.items.length} 条{passed > 0 && ` · 通过 ${passed}`}{passed + failed === 0 && " · 没测过"}</span>
+        {failed > 0 && <span className="nav-state bad">失败 {failed}</span>}
+        {bugs > 0 && <span className="nav-state attention">bug {bugs}</span>}
+      </button>
+      {open && <table className="md-table case-table">
+        <thead><tr><th>编号</th><th>规则</th><th>怎么验证</th><th style={{ whiteSpace: "nowrap" }}>需求</th><th>结果</th><th></th></tr></thead>
         <tbody>
-          {group.items.map((c: ProjectCase) => {
+          {group.items.map((c) => {
             const s = caseState(c);
-            const run = (layer: Layer) => (
-              <button className="link" disabled={!!running} onClick={(e) => { e.stopPropagation(); onRun(layer, c.id); }} title={`${LAYER_HINT[layer]}。${layer === "unit" ? "要跑一遍全部单元测试，只记这一条的结果" : "只测这一条"}`} aria-label={`跑 ${c.id} 的${LAYER_NAME[layer]}测试`}><StateIcon name={layer === "ai" ? "bot" : "play"} /></button>
-            );
+            const at = c.kind === "单元" ? c.unit.at : c.ai.at;
             return [
-              <tr key={c.id} className="clickable" onClick={() => setOpen(open === c.id ? "" : c.id)} title="点开看规则正文">
-                <td><span className={`nav-state ${s.tone}`}><StateIcon name={s.icon} label={s.label} /></span></td>
+              <tr key={c.id} className="clickable" onClick={() => setPicked(picked === c.id ? "" : c.id)} title="点开看规则正文">
                 <td style={{ whiteSpace: "nowrap" }}>{c.id}</td>
-                <td>{c.title}</td>
-                <td style={{ whiteSpace: "nowrap" }}>{c.kind} · {c.verify}</td>
-                <td>{c.requirements.join("、")}</td>
-                <td>{c.bugs.map((b) => <span key={b.id} className="badge" title={b.name}>{b.id} {b.status}</span>)}</td>
-                <td style={{ whiteSpace: "nowrap" }}>{c.kind !== "单元" ? <span className="hint">—</span> : c.verify === "人工" ? <span className="hint">人工验证</span> : <>{run("unit")} <UnitCell r={c.unit} /></>}</td>
-                <td style={{ whiteSpace: "nowrap" }}>{run("ai")} <AiCell v={c.ai} /></td>
+                <td>{c.title}{c.bugs.map((b) => <span key={b.id} className="badge" title={b.name}>{b.id} {b.status}</span>)}</td>
+                <td style={{ whiteSpace: "nowrap" }}>{HOW(c)}</td>
+                <td>{c.requirements.map((r) => <div key={r}>{r}</div>)}</td>
+                <td style={{ whiteSpace: "nowrap" }}>{c.result
+                  ? <span className={`nav-state ${s.tone}`} title={s.label}><StateIcon name={s.icon} label={s.label} /> {c.result}{at > 0 && ` ${short(at)}`}</span>
+                  : <span className="hint">{c.verify === "人工" ? "—" : "没测过"}</span>}</td>
+                <td style={{ whiteSpace: "nowrap" }}>{c.verify === "人工" ? null : c.kind === "单元"
+                  ? <button className="link" onClick={(e) => { e.stopPropagation(); onOpenUnit(); }} title="由带编号的测试代码验证：在“单元测试”里跑整套，会顺带更新这里" aria-label={`${c.id}：去单元测试`}><StateIcon name="forward" /></button>
+                  : <button className="link" disabled={!!busy} onClick={(e) => { e.stopPropagation(); onRun(c.id); }} title={busy || `只测这一条。${AI_HINT}`} aria-label={`让 AI 测 ${c.id}`}><StateIcon name="play" /></button>}</td>
               </tr>,
-              open === c.id && <tr key={`${c.id}-body`}><td colSpan={8}><Md text={c.body} compact />{c.ai.note && <div className="hint">AI 看到的（{when(c.ai.at)}）：{c.ai.note}</div>}</td></tr>,
+              picked === c.id && <tr key={`${c.id}-body`}><td colSpan={6}><Md text={c.body} compact />{c.ai.note && <div className="hint">AI 看到的（{when(c.ai.at)}）：{c.ai.note}</div>}</td></tr>,
             ];
           })}
         </tbody>
-      </table>
+      </table>}
     </section>
   );
 }
@@ -244,7 +201,7 @@ export function BugsPage({ bugs, fixing, onFix, onClose }: { bugs: BugItem[]; fi
       </div>
       <div className="center-body">
         {fixing && <div className="note">开发正在对话模式里干活（修 bug 或别的对话），这时不能再交一个；做完接受或关闭后再点。</div>}
-        {bugs.length === 0 && <div className="hint">还没有 bug。在用例页跑集成测试，AI 发现和用例不一致时会在这里提。</div>}
+        {bugs.length === 0 && <div className="hint">还没有 bug。在“业务用例”里让 AI 测，发现和用例不一致时会在这里提。</div>}
         {bugs.length > 0 && (
           <table className="md-table case-table">
             <thead><tr><th>编号</th><th>名称</th><th>用例</th><th>状态</th><th></th></tr></thead>

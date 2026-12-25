@@ -475,7 +475,17 @@ button.u-cell:hover { background: var(--panel-2); }
 .u-filter { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
 
 /* 用例页 */
-.case-group { margin-bottom: 22px; }
+.case-group { border-bottom: 1px solid var(--line); }
+.case-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 4px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.case-head:hover { background: var(--panel-2); }
+.case-head::before { content: "›"; width: 10px; color: var(--muted); transition: transform .1s; }
+.case-head[aria-expanded="true"]::before { transform: rotate(90deg); }
+.case-head > .hint { flex: 1; }
+.case-group .case-table { margin-bottom: 14px; }
+.center-head .studio-actions:has(> input) { flex-wrap: nowrap; flex: none; }
+.center-head .studio-actions > input { width: 150px; }
+.center-head .studio-actions > select { width: 130px; }
+.test-item .scope-name > .hint { display: block; overflow: hidden; text-overflow: ellipsis; }
 .case-group h3 { font-size: 14px; margin: 0 0 4px; }
 .case-table { width: 100%; }
 .case-table tr.clickable { cursor: pointer; }
