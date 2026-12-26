@@ -3,6 +3,7 @@
 // 还没有测试清单时，让架构师读现有脚本整理一份，你确认后系统先验证再启用。
 import { useMemo, useState } from "react";
 import { StateIcon } from "../common";
+import { OutcomeBar, OutcomeFilter, type Outcome } from "./Outcomes";
 import { TestProgress } from "./Progress";
 import type { LastRun, UnitDetail, UnitManifest, UnitPick, UnitTest } from "./types";
 
@@ -19,12 +20,19 @@ function Mark({ t }: { t: UnitTest }) {
   return <span className={`nav-state ${tone}`} title={label}><StateIcon name={icon} label={label} /></span>;
 }
 
-function count(tests: UnitTest[]) {
-  const failed = tests.filter((t) => t.result === FAILED).length;
-  const never = tests.filter((t) => !t.result && !t.excluded).length;
-  const stale = tests.filter((t) => t.stale).length;
-  return [`${tests.length} 条`, failed > 0 && `失败 ${failed}`, never > 0 && (never === tests.length ? "没跑过" : `${never} 条没跑过`), stale > 0 && `${stale} 条改过没再跑`].filter(Boolean).join(" · ");
-}
+const KINDS: (Omit<Outcome, "n"> & { of: (t: UnitTest) => boolean })[] = [
+  { key: "failed", label: "没通过", tone: "bad", of: (t) => t.result === FAILED },
+  { key: "stale", label: "改过没再跑", tone: "attention", of: (t) => t.stale },
+  { key: "flaky", label: "重跑后才通过", tone: "attention", of: (t) => t.result === "重跑后通过" },
+  { key: "passed", label: "通过", tone: "done", of: (t) => t.result === "通过" },
+  { key: "skipped", label: "跳过", tone: "idle", of: (t) => t.result === "跳过" || t.excluded },
+  { key: "never", label: "没跑过", tone: "idle", of: () => true },
+];
+/** 一条只算一类：从上往下第一个对得上的 */
+const kindOf = (t: UnitTest) => KINDS.find((k) => k.of(t))!.key;
+const outcomes = (tests: UnitTest[]): Outcome[] => KINDS.map(({ key, label, tone }) => ({ key, label, tone, n: tests.filter((t) => kindOf(t) === key).length }));
+/** 一次最多列这么多条，再多就先搜 */
+const MOST = 500;
 
 /** 项目自己的整套测试命令：命令、上次的总结果、是不是正在跑 */
 export interface Suite { command: string; last: LastRun | null; running: boolean; /** 现在不能跑的原因 */ blocked: string }
@@ -41,11 +49,14 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
 }) {
   const { view, running, drafting } = detail;
   const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("");
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const flat = useMemo(() => view.suites.flatMap((s) => s.modules.flatMap((m) => m.groups.flatMap((g) => g.tests.map((t) => ({ pick: { suite: s.name, module: m.module, group: g.group, name: t.name }, t }))))), [view.suites]);
   const failed = flat.filter((x) => x.t.result === FAILED);
   const word = query.trim().toLowerCase();
-  const hits = word ? flat.filter((x) => `${x.pick.group}#${x.pick.name}`.toLowerCase().includes(word)).slice(0, 200) : [];
+  const matched = word ? flat.filter((x) => `${x.pick.group}#${x.pick.name}`.toLowerCase().includes(word)) : flat;
+  const listing = !!word || !!kind;
+  const hits = listing ? matched.filter((x) => !kind || kindOf(x.t) === kind) : [];
   const busy = running || drafting || suite.running;
 
   const run = (pick: UnitPick, label: string) => <button className="link" disabled={busy} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onRun(pick); }} title={busy ? "正在执行，等它结束" : label} aria-label={label}><StateIcon name="play" /></button>;
@@ -63,7 +74,7 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
   return (
     <>
       <div className="center-head">
-        <div className="center-title"><b>单元测试</b><span className="hint">{view.ready ? count(flat.map((x) => x.t)) : "还没有接入，先整理测试清单"}</span></div>
+        <div className="center-title"><b>单元测试</b><span className="hint">{view.ready ? `${flat.length} 条` : "还没有接入，先整理测试清单"}</span></div>
         <div className="studio-actions">
           {view.ready && <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜文件或测试名" aria-label="搜文件或测试名" />}
           {suite.command && <button className="btn primary" disabled={busy || !!suite.blocked} onClick={onRunAll} title={suite.blocked || (busy ? "正在执行，等它结束" : `跑项目的整套单元测试：${suite.command}。不花额度，大项目要十几分钟`)}><StateIcon name="play" /> 跑整套</button>}
@@ -92,8 +103,16 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
               <div><button className="btn primary" disabled={busy} onClick={() => onDraft("")}><StateIcon name="arch" /> 让架构师整理测试清单</button></div>
             </div>
           )}
-        {word ? <section>{hits.length === 0 ? <div className="hint">没有找到。</div> : hits.map((x) => row(x.pick, x.t, true))}{hits.length === 200 && <div className="hint">只显示前 200 条，写得再具体些。</div>}</section> : <>
-          {failed.length > 0 && <section><h3 className="ses-h">没过的 {failed.length} 条</h3>{failed.map((x) => row(x.pick, x.t, true))}</section>}
+        {flat.length > 0 && <OutcomeFilter all={matched.length} items={outcomes(matched.map((x) => x.t))} picked={kind} onPick={setKind} />}
+        {listing ? <section>
+          {hits.length === 0 && <div className="hint">没有找到。</div>}
+          {hits.slice(0, MOST).map((x, i) => <div key={`${x.pick.suite}/${x.pick.module}/${x.pick.group}#${x.t.name}`}>
+            {(i === 0 || hits[i - 1].pick.group !== x.pick.group || hits[i - 1].pick.module !== x.pick.module) && <div className="unit-file" title={x.pick.group}><b>{short(x.pick.group)}</b><span className="hint">{x.pick.module}</span></div>}
+            {row(x.pick, x.t, false)}
+          </div>)}
+          {hits.length > MOST && <div className="hint">还有 {hits.length - MOST} 条没列出来，搜文件或测试名缩小范围。</div>}
+        </section> : <>
+          {failed.length > 0 && <section><h3 className="ses-h">没通过的 {failed.length} 条</h3>{failed.map((x) => row(x.pick, x.t, true))}</section>}
           {view.suites.map((s) => (
             <section key={s.name}>
               <h3 className="ses-h">{s.name}{s.framework && <span className="hint"> {s.framework}</span>}</h3>
@@ -104,10 +123,10 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
                 const id = `${s.name}/${m.module}`;
                 return (
                   <details key={id} className="unit-module" open={!!open[id]} onToggle={(e) => { const on = e.currentTarget.open; if (e.target === e.currentTarget) setOpen((o) => ({ ...o, [id]: on })); }}>
-                    <summary><b>{m.module || "全部文件"}</b><span className="hint">{count(m.groups.flatMap((g) => g.tests))}</span>{m.module && run({ suite: s.name, module: m.module, group: "", name: "" }, `跑整个模块 ${m.module}`)}</summary>
+                    <summary><b>{m.module || "全部文件"}</b><span className="hint">{m.groups.reduce((n, g) => n + g.tests.length, 0)} 条</span><OutcomeBar items={outcomes(m.groups.flatMap((g) => g.tests))} />{m.module && run({ suite: s.name, module: m.module, group: "", name: "" }, `跑整个模块 ${m.module}`)}</summary>
                     {open[id] && m.groups.map((g) => (
                       <details key={g.group} className="unit-group">
-                        <summary title={g.group}><span>{short(g.group)}</span><span className="hint">{g.tests.length === 0 ? "测试是继承来的，跑过才列得出" : count(g.tests)}</span>{run({ suite: s.name, module: m.module, group: g.group, name: "" }, `跑整个文件 ${short(g.group)}`)}</summary>
+                        <summary title={g.group}><span>{short(g.group)}</span><span className="hint">{g.tests.length === 0 ? "测试是继承来的，跑过才列得出" : `${g.tests.length} 条`}</span>{g.tests.length > 0 && <OutcomeBar items={outcomes(g.tests)} />}{run({ suite: s.name, module: m.module, group: g.group, name: "" }, `跑整个文件 ${short(g.group)}`)}</summary>
                         {g.tests.map((t) => row({ suite: s.name, module: m.module, group: g.group, name: t.name }, t, false))}
                       </details>
                     ))}
@@ -117,7 +136,7 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
             </section>
           ))}
         </>}
-        {view.ready && <div className="hint">跑的是主目录现在的代码，含没提交的改动。整套由项目自己的脚本跑，只有总结果，不更新上面每条的状态。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
+        {view.ready && <div className="hint">跑的是主目录现在的代码，含没提交的改动。“跑整套”用的是项目自己的脚本，跑完会更新 Maven 测试每一条的结果；别的框架只有总结果。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
       </div>
     </>
   );

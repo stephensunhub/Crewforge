@@ -343,3 +343,25 @@ async fn a_second_independent_draft_catches_what_the_architect_missed() {
     let compared = unit::view(&f.app, &f.project).await.unwrap().compared.unwrap();
     assert!(compared.missing.contains("测试写了 3 次"), "{compared:?}");
 }
+
+/// 用项目自己的命令跑整套：每条的结果也更新，不只有总数；半路停下、没跑到的不动。
+#[tokio::test]
+async fn a_whole_run_updates_every_test() {
+    use crewforge_studio::cases;
+    let mut f = Fixture::enabled(maven()).await;
+    f.run("common", "demo.MathTest", "add").await.unwrap();
+    let before = f.test("demo.MathTest", "add").await;
+    let wire = |command: &str| {
+        let path = f.project.path.join("quality-gates.json");
+        let mut gates: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        gates["gates"]["unit"] = serde_json::json!({"status": "已接入", "command": command, "count_pattern": "Tests run: (\\d+)"});
+        std::fs::write(path, gates.to_string()).unwrap();
+    };
+    wire("DB_PASSWORD=s3cret-pw ./mvnw -B -o test -pl order -am -Dtest=demo.OrderTest -Dsurefire.failIfNoSpecifiedTests=false");
+    cases::run(&mut f.app, &f.project, &cases::Scope::All, &Quiet).await.unwrap();
+    assert_eq!(f.test("demo.OrderTest", "ok").await.result, "通过");
+    let bad = f.test("demo.OrderTest", "bad").await;
+    assert!(bad.result == "失败" && bad.message.contains("pw ***") && !bad.message.contains("s3cret-pw"), "{bad:?}");
+    assert_eq!(f.test("demo.BackupTest", "flaky").await.result, "", "命令没跑到的不算");
+    assert_eq!(f.test("demo.MathTest", "add").await.at, before.at, "以前的报告不当成这次的");
+}

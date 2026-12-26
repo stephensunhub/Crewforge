@@ -3,8 +3,9 @@
 // 声明成“单元”的由带编号的测试代码验证，跑整套单元测试时顺带记下结果；跑单元测试只在“单元测试”页（UnitTests.tsx）。
 import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
+import { OutcomeBar, OutcomeFilter, type Outcome } from "./Outcomes";
 import { duration } from "./Transcript";
-import type { BugItem, CaseGroup, Cases, LegacyCases, ProjectCase } from "./types";
+import type { BugItem, Cases, LegacyCases, ProjectCase } from "./types";
 
 /** unit：单元测试（程序跑）；ai：集成测试（AI 跑） */
 export type Layer = "unit" | "ai";
@@ -42,31 +43,47 @@ export function Elapsed({ since }: { since: number }) {
   return <>{duration(now - since)}</>;
 }
 
+/** 一条用例算哪一类 */
+const KINDS: Omit<Outcome, "n">[] = [
+  { key: "失败", label: "没通过", tone: "bad" },
+  { key: "判断不了", label: "要你看", tone: "attention" },
+  { key: "通过", label: "通过", tone: "done" },
+  { key: "", label: "没测过", tone: "idle" },
+];
+const kindOf = (c: { result: string }) => (c.result === "失败" || c.result === "通过" || c.result === "" ? c.result : "判断不了");
+const NEVER = "没测过";
+/** 筛选用的键：空字符串留给“全部” */
+const outcomes = (items: { result: string }[]): Outcome[] => KINDS.map((k) => ({ ...k, key: k.key || NEVER, n: items.filter((c) => kindOf(c) === k.key).length }));
+
 export function CasesPage({ cases, running, onRun, onStop, onOpenUnit, onMigrate, onOpenRequirement }: {
   cases: Cases; running: Running; onRun: (scope?: Scope) => void; onStop: () => void; onOpenUnit: () => void;
   /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void;
 }) {
   const [requirement, setRequirement] = useState("");
   const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("");
+  /** 点开看正文的那一条 */
+  const [picked, setPicked] = useState("");
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
   const word = query.trim().toLowerCase();
   const total = cases.groups.flatMap((g) => g.items);
-  const shown = cases.groups
-    .map((g) => ({ ...g, items: g.items.filter((c) => (!requirement || c.requirements.includes(requirement)) && (!word || `${c.id} ${c.title}`.toLowerCase().includes(word))) }))
-    .filter((g) => g.items.length > 0);
-  const all = shown.flatMap((g) => g.items);
-  const { passed, failed } = tally(all);
+  const matched = cases.groups.map((g) => ({ ...g, items: g.items.filter((c) => (!requirement || c.requirements.includes(requirement)) && (!word || `${c.id} ${c.title}`.toLowerCase().includes(word))) }));
+  const all = matched.flatMap((g) => g.items);
+  const shown = matched.map((g) => ({ ...g, items: g.items.filter((c) => !kind || (kindOf(c) || NEVER) === kind) })).filter((g) => g.items.length > 0);
+  // 没通过的不用找：没筛选时直接列在最上面
+  const failed = kind ? [] : all.filter((c) => c.result === "失败");
   // 当时因为没有用例可跑而没跑成的：现在有了就过时了
   const last = cases.ai_last && !/没有要测的用例/.test(cases.ai_last.summary) ? cases.ai_last : null;
   const inScope = total.filter((c) => !requirement || c.requirements.includes(requirement));
   const none = inScope.some((c) => c.kind === "集成" && c.verify === "自动") ? "" : "这里没有要 AI 测的用例";
   const busy = running?.layer === "unit" ? "正在跑单元测试，等它结束" : running ? "正在跑集成测试" : "";
+  const table = { busy, picked, onPick: setPicked, onRun: (id: string) => onRun({ case: id }), onOpenUnit };
   return (
     <>
       <div className="center-head">
         <div className="center-title">
           <b>业务用例</b>
-          <span className="hint">{all.length === total.length ? `${all.length} 条` : `${all.length} / ${total.length} 条`} · 通过 {passed} · 失败 {failed} · 没有结论 {all.length - passed - failed}</span>
+          <span className="hint">{all.length === total.length ? `${all.length} 条` : `${all.length} / ${total.length} 条`}</span>
         </div>
         <div className="studio-actions">
           {total.length > 0 && <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜编号或规则" aria-label="搜编号或规则" />}
@@ -90,11 +107,26 @@ export function CasesPage({ cases, running, onRun, onStop, onOpenUnit, onMigrate
           <br />项目的测试代码不在这里，在<button className="link" onClick={onOpenUnit}>单元测试</button>。
         </div>}
         {!requirement && !word && cases.legacy.length > 0 && <Legacy docs={cases.legacy} onMigrate={onMigrate} onOpen={onOpenRequirement} />}
-        {total.length > 0 && all.length === 0 && <div className="hint">没有找到。</div>}
+        {all.length > 0 && <OutcomeFilter all={all.length} items={outcomes(all)} picked={kind} onPick={setKind} />}
+        {total.length > 0 && shown.length === 0 && <div className="hint">没有找到。</div>}
+        {failed.length > 0 && <section className="case-failed"><h3 className="ses-h">没通过的 {failed.length} 条</h3><CaseTable items={failed} {...table} /></section>}
         {shown.map((g) => {
-          // 筛选后直接展开；没筛选时只有一组才展开，其余先看概况
-          const open = toggled[g.name] ?? (!!word || !!requirement || shown.length === 1);
-          return <Group key={g.name} group={g} open={open} busy={busy} onToggle={() => setToggled((t) => ({ ...t, [g.name]: !open }))} onRun={(id) => onRun({ case: id })} onOpenUnit={onOpenUnit} />;
+          // 筛选后直接展开；没筛选时只有一组才展开，其余先看每条的编号和颜色
+          const open = toggled[g.name] ?? (!!word || !!requirement || !!kind || shown.length === 1);
+          const toggle = (to: boolean) => setToggled((t) => ({ ...t, [g.name]: to }));
+          return (
+            <section key={g.name} className="case-group">
+              <button className="case-head" aria-expanded={open} onClick={() => toggle(!open)} title={g.path}>
+                <b>{g.name}</b><span className="hint">{g.items.length} 条</span><OutcomeBar items={outcomes(g.items)} />
+              </button>
+              {open ? <CaseTable items={g.items} {...table} /> : (
+                <div className="case-cells">{g.items.map((c) => {
+                  const k = KINDS.find((x) => x.key === kindOf(c))!;
+                  return <button key={c.id} className={k.tone} title={`${c.id} ${c.title}\n${k.label}`} aria-label={`${c.id} ${k.label}`} onClick={() => { toggle(true); setPicked(c.id); }}>{c.id.split("-").pop()}</button>;
+                })}</div>
+              )}
+            </section>
+          );
         })}
         {total.length > 0 && <div className="hint" style={{ marginTop: 12 }}>这里读主分支；还没合并的用例在对应的需求里看。</div>}
       </div>
@@ -142,26 +174,16 @@ function Legacy({ docs, onMigrate, onOpen }: { docs: LegacyCases[]; onMigrate: (
 /** 这条用例靠什么得出结论 */
 const HOW = (c: ProjectCase) => (c.verify === "人工" ? "你来看" : c.kind === "单元" ? "单元测试" : "AI 操作产品");
 
-function Group({ group, open, busy, onToggle, onRun, onOpenUnit }: { group: CaseGroup; open: boolean; /** 现在不能跑的原因 */ busy: string; onToggle: () => void; onRun: (id: string) => void; onOpenUnit: () => void }) {
-  const [picked, setPicked] = useState("");
-  const { passed, failed } = tally(group.items);
-  const bugs = group.items.flatMap((c) => c.bugs).filter((b) => b.status !== "已关闭").length;
+function CaseTable({ items, busy, picked, onPick, onRun, onOpenUnit }: { items: ProjectCase[]; /** 现在不能跑的原因 */ busy: string; picked: string; onPick: (id: string) => void; onRun: (id: string) => void; onOpenUnit: () => void }) {
   return (
-    <section className="case-group">
-      <button className="case-head" aria-expanded={open} onClick={onToggle} title={group.path}>
-        <b>{group.name}</b>
-        <span className="hint">{group.items.length} 条{passed > 0 && ` · 通过 ${passed}`}{passed + failed === 0 && " · 没测过"}</span>
-        {failed > 0 && <span className="nav-state bad">失败 {failed}</span>}
-        {bugs > 0 && <span className="nav-state attention">bug {bugs}</span>}
-      </button>
-      {open && <table className="md-table case-table">
+      <table className="md-table case-table">
         <thead><tr><th>编号</th><th>规则</th><th>怎么验证</th><th style={{ whiteSpace: "nowrap" }}>需求</th><th>结果</th><th></th></tr></thead>
         <tbody>
-          {group.items.map((c) => {
+          {items.map((c) => {
             const s = caseState(c);
             const at = c.kind === "单元" ? c.unit.at : c.ai.at;
             return [
-              <tr key={c.id} className="clickable" onClick={() => setPicked(picked === c.id ? "" : c.id)} title="点开看规则正文">
+              <tr key={c.id} className="clickable" onClick={() => onPick(picked === c.id ? "" : c.id)} title="点开看规则正文">
                 <td style={{ whiteSpace: "nowrap" }}>{c.id}</td>
                 <td>{c.title}{c.bugs.map((b) => <span key={b.id} className="badge" title={b.name}>{b.id} {b.status}</span>)}</td>
                 <td style={{ whiteSpace: "nowrap" }}>{HOW(c)}</td>
@@ -177,8 +199,7 @@ function Group({ group, open, busy, onToggle, onRun, onOpenUnit }: { group: Case
             ];
           })}
         </tbody>
-      </table>}
-    </section>
+      </table>
   );
 }
 

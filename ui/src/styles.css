@@ -485,6 +485,28 @@ button.u-cell:hover { background: var(--panel-2); }
 .center-head .studio-actions:has(> input) { flex-wrap: nowrap; flex: none; }
 .center-head .studio-actions > input { width: 150px; }
 .center-head .studio-actions > select { width: 130px; }
+.case-failed .case-table { margin-bottom: 14px; }
+.outcomes { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.outcomes button { padding: 4px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; color: var(--text-2); font-size: 12.5px; cursor: pointer; }
+.outcomes button b { font-size: 14px; color: var(--text); }
+.outcomes .done b, .outcome-bar .counts .done { color: var(--ok); }
+.outcomes .bad b, .outcome-bar .counts .bad { color: var(--bad); }
+.outcomes .attention b, .outcome-bar .counts .attention { color: var(--warn); }
+.outcomes button.on { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+.outcome-bar { display: flex; align-items: center; gap: 10px; flex: none; font-size: 12px; color: var(--muted); }
+.outcome-bar .track { display: flex; gap: 1px; width: 110px; height: 6px; border-radius: 3px; overflow: hidden; }
+.outcome-bar .track i { min-width: 3px; flex-basis: 0; background: var(--line-strong); }
+.outcome-bar .track .done { background: var(--ok); }
+.outcome-bar .track .bad { background: var(--bad); }
+.outcome-bar .track .attention { background: var(--warn); }
+.outcome-bar .counts { display: flex; gap: 8px; width: 215px; white-space: nowrap; }
+.case-cells { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 4px 12px 24px; }
+.case-cells button { min-width: 36px; padding: 2px 6px; border: 1px solid var(--line-strong); border-radius: 5px; background: none; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.case-cells button:hover { border-color: var(--accent); color: var(--text); }
+.case-cells .done { border-color: transparent; color: var(--ok); background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.case-cells .bad { border-color: transparent; color: #fff; background: var(--bad); font-weight: 600; }
+.case-cells .attention { border-color: transparent; color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
+.unit-file { display: flex; gap: 10px; margin-top: 10px; }
 .test-item .scope-name > .hint { display: block; overflow: hidden; text-overflow: ellipsis; }
 .case-group h3 { font-size: 14px; margin: 0 0 4px; }
 .case-table { width: 100%; }

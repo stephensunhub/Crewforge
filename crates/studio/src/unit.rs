@@ -542,6 +542,77 @@ async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Str
     Ok(ran)
 }
 
+/// 用项目自己的命令跑整套时，顺带取回每条的结果。命令里跑了什么由项目定，只能事后看它新写了哪些报告；
+/// 现在只有 Maven 会固定留下报告，别的框架只有总结果。
+pub(crate) struct Whole {
+    manifest: Manifest,
+    /// 测试集、它的目录、模块、运行前就有的报告
+    before: Vec<(String, PathBuf, String, report::Before)>,
+    started: i64,
+}
+
+impl Whole {
+    /// 运行前调用。还没有测试清单，或清单有错（单元测试页会写明），是 None：不耽误跑整套。
+    pub(crate) fn before(project: &Project) -> Option<Self> {
+        let manifest = manifest::load(&project.path).ok().flatten()?;
+        let mut before = Vec::new();
+        for suite in manifest.suites.iter().filter(|s| s.framework == "maven") {
+            let dir = project.path.join(&suite.dir);
+            for module in maven::modules(&dir) {
+                let had = report::existing(&maven::reports(&dir, &module));
+                before.push((suite.name.clone(), dir.clone(), module, had));
+            }
+        }
+        Some(Self { manifest, before, started: millis(SystemTime::now()) })
+    }
+
+    /// 跑完后调用：记下新报告里每条的结果。
+    pub(crate) async fn save(self, app: &AppData, project: &Project) -> Result<()> {
+        let mut found = Vec::new();
+        let mut hidden: Option<Result<Vec<String>>> = None;
+        for (suite, dir, module, before) in &self.before {
+            let seen = report::junit(&maven::reports(dir, module), before).await?;
+            // 报错里可能带着密码：取得到才知道要遮什么，取不到就不留报错
+            if hidden.is_none() && seen.iter().any(|t| !t.message.is_empty()) {
+                hidden = Some(environment(&project.path, &self.manifest).await.map(|(_, h)| h));
+            }
+            let mut all = Vec::new();
+            for mut t in seen {
+                let hide: &[String] = match &hidden {
+                    Some(Ok(h)) => h,
+                    Some(Err(_)) => {
+                        t.message.clear();
+                        &[]
+                    }
+                    None => &[],
+                };
+                // 按开始的时间记：跑的过程中改了代码的，照样标成改过没再跑
+                let one = Saved { at: self.started, ..saved(&t, hide) };
+                combine(&mut all, t.group.clone(), module.clone(), report::base(&t.name).to_string(), one, &t.name);
+            }
+            found.push((suite, module, all));
+        }
+        // 读完报告再一次改好，期间单独跑的结果不会被盖掉
+        let mut results = read_results(app, project);
+        for (suite, module, all) in found {
+            replace(&mut results, suite, module, &all);
+        }
+        write_results(app, project, &results)
+    }
+}
+
+/// 整个文件重跑过：记下新结果，以前有、现在不在了的（改名、删掉）去掉。
+fn replace(results: &mut Results, suite: &str, module: &str, seen: &[(String, String, String, Saved)]) {
+    let done: BTreeSet<&str> = seen.iter().map(|(_, g, _, _)| g.as_str()).collect();
+    results.retain(|k, _| {
+        let p: Vec<&str> = k.split('\u{1f}').collect();
+        !(p.len() == 4 && p[0] == suite && p[1] == module && done.contains(p[2]))
+    });
+    for (module, group, name, one) in seen {
+        results.insert(key(suite, module, group, name), one.clone());
+    }
+}
+
 /// 给人看的短名字：类名不带包名；路径只留文件名。
 fn label(group: &str) -> &str {
     let file = group.rsplit('/').next().unwrap_or(group);
@@ -577,16 +648,12 @@ pub async fn run(app: &mut AppData, project: &Project, pick: &Pick, observer: &d
         Err(e) => (false, format!("{what} 没跑成：{e:#}"), String::new()),
         Ok(ran) => {
             let mut results = read_results(app, project);
-            // 整个文件或模块重跑过：以前有、现在不在了的（改名、删掉）去掉
             if pick.name.is_empty() && ran.not_run.is_empty() {
-                let done: BTreeSet<&String> = ran.seen.iter().map(|(_, g, _, _)| g).collect();
-                results.retain(|k, _| {
-                    let p: Vec<&str> = k.split('\u{1f}').collect();
-                    !(p.len() == 4 && p[0] == pick.suite && p[1] == pick.module && done.iter().any(|g| g.as_str() == p[2]))
-                });
-            }
-            for (module, group, name, one) in &ran.seen {
-                results.insert(key(&pick.suite, module, group, name), one.clone());
+                replace(&mut results, &pick.suite, &pick.module, &ran.seen);
+            } else {
+                for (module, group, name, one) in &ran.seen {
+                    results.insert(key(&pick.suite, module, group, name), one.clone());
+                }
             }
             write_results(app, project, &results)?;
             let count = |r: &str| ran.seen.iter().filter(|(_, _, _, s)| s.result == r).count();

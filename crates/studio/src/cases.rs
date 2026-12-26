@@ -255,6 +255,7 @@ fn case_files(root: &Path) -> Result<Vec<String>> {
 /// 在项目主目录跑单元测试，记下范围内自动用例的结果。不改任何文件、不改状态；测试失败不算出错。
 /// 没跑成时原因也记进事件（用例页从那里读），再把错误交给调用方。
 pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: &dyn Observer) -> Result<()> {
+    let mut whole_run = None;
     let outcome = async {
         let auto: Vec<_> = Repo::open(&project.path)?.cases()?.into_iter().filter(|c| c.verify == Verify::Auto && c.kind == CaseKind::Unit && scope.includes(c)).collect();
         // 跑全部时不要求有带编号的单元用例：项目自己的测试照样跑，只记总结果
@@ -267,6 +268,7 @@ pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: 
             }
         }
         let _turn = crate::turn::wait(app.root(), &project.id, UNIT_TEST, crate::turn::Queue::Tests, observer).await?;
+        whole_run = crate::unit::Whole::before(project);
         implement::run_unit(app.root(), &project.id, UNIT_TEST, &project.path, &auto).await
     }
     .await;
@@ -278,6 +280,12 @@ pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: 
         Err(e) => json!({"layer": "unit", "error": format!("{e:#}"), "scope": scope}),
     };
     app.append_event(EVENT, Some(&project.id), data)?;
+    // 跑完了（过没过都算）才取每条的结果；半路停下的报告不全
+    let saved = match (&outcome, whole_run) {
+        (Ok(_), Some(run)) => run.save(app, project).await,
+        _ => Ok(()),
+    };
     observer.changed();
-    outcome.map(|_| ())
+    outcome?;
+    saved
 }
