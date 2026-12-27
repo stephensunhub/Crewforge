@@ -505,17 +505,17 @@ async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Str
     for step in native::plan(suite, &known, pick).with_context(|| described(pick))? {
         // 每一步一个报告文件，不会读到别的
         let report = native::report_file();
-        let argv = native::command(suite, &step.module, &step.group, &step.name, &report)?;
+        let argv = native::command(suite, dir, &step.module, &step.group, &step.name, &report)?;
         let out = crewforge_engine::command::run_watched(dir, &argv, envs, LIMIT, on_line).await?;
-        let mut seen = native::read(suite, &step, &out.text, &report).await?;
+        let mut seen = native::read(suite, dir, &step, &out.text, &report).await?;
         // 登记了可以重跑的：没过的那几条单独再跑，过了标出来
-        let again = suite.retry.iter().find(|(g, _)| **g == step.group).map_or(0, |(_, n)| *n);
         for t in seen.iter_mut().filter(|t| t.result == "failed") {
+            let again = suite.retry.get(&t.group).copied().unwrap_or(0);
             for _ in 0..again {
-                let one = native::Step { name: t.name.clone(), ..step.clone() };
-                let argv = native::command(suite, &one.module, &one.group, &one.name, &report)?;
+                let one = native::Step { module: step.module.clone(), group: t.group.clone(), name: t.name.clone() };
+                let argv = native::command(suite, dir, &one.module, &one.group, &one.name, &report)?;
                 let out = crewforge_engine::command::run_watched(dir, &argv, envs, LIMIT, on_line).await?;
-                if native::read(suite, &one, &out.text, &report).await?.iter().any(|x| x.result == "passed") {
+                if native::read(suite, dir, &one, &out.text, &report).await?.iter().any(|x| x.result == "passed") {
                     t.result = "flaky".into();
                     break;
                 }
@@ -524,7 +524,7 @@ async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Str
         let failed = seen.iter().any(|t| t.result == "failed");
         let (none, settled) = (seen.is_empty(), !failed && seen.iter().any(|t| t.result == "flaky"));
         for t in seen {
-            combine(&mut ran.seen, step.group.clone(), step.module.clone(), t.name.clone(), saved(&t, hidden), &t.name);
+            combine(&mut ran.seen, t.group.clone(), step.module.clone(), t.name.clone(), saved(&t, hidden), &t.name);
         }
         if out.code != Some(0) && !settled {
             let why = mask(&crate::implement::failures(&out.text), hidden);
@@ -533,7 +533,7 @@ async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Str
             if !missing.is_empty() {
                 ran.not_run = format!("要先启动 {}", missing.join("、"));
             } else if none {
-                ran.not_run = format!("{} 没跑起来，多半是编译没通过", label(&step.group));
+                ran.not_run = format!("{} 没跑起来，多半是编译没通过", if step.group.is_empty() { &suite.name } else { label(&step.group) });
             } else if !failed {
                 ran.not_run = "看到的测试都过了，但命令没有正常结束".into();
             }
@@ -542,13 +542,14 @@ async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Str
     Ok(ran)
 }
 
-/// 用项目自己的命令跑整套时，顺带取回每条的结果。命令里跑了什么由项目定，只能事后看它新写了哪些报告；
-/// 现在只有 Maven 会固定留下报告，别的框架只有总结果。
+/// 用项目自己的命令跑整套时，顺带取回每条的结果。命令里跑了什么由项目定，只能事后看它新写了哪些报告：
+/// Maven 会固定留下。Vitest 不留，但跑一遍只要几秒，由系统按清单再跑一次。别的框架只有总结果。
 pub(crate) struct Whole {
     manifest: Manifest,
     /// 测试集、它的目录、模块、运行前就有的报告
     before: Vec<(String, PathBuf, String, report::Before)>,
     started: i64,
+    again: Vec<(String, Result<Ran>)>,
 }
 
 impl Whole {
@@ -563,7 +564,16 @@ impl Whole {
                 before.push((suite.name.clone(), dir.clone(), module, had));
             }
         }
-        Some(Self { manifest, before, started: millis(SystemTime::now()) })
+        Some(Self { manifest, before, started: millis(SystemTime::now()), again: Vec::new() })
+    }
+
+    /// 整套跑完、还占着队时调用：不留报告的再跑一次。能停；没跑成不影响整套的结果，存结果时再说。
+    pub(crate) async fn again(&mut self, project: &Project, thread: &str) {
+        for suite in self.manifest.suites.iter().filter(|s| s.framework == "vitest") {
+            let pick = Pick { suite: suite.name.clone(), ..Default::default() };
+            let ran = execute(&project.path, &project.id, thread, &self.manifest, &pick, &|_| {}).await;
+            self.again.push((suite.name.clone(), ran));
+        }
     }
 
     /// 跑完后调用：记下新报告里每条的结果。
@@ -597,7 +607,23 @@ impl Whole {
         for (suite, module, all) in found {
             replace(&mut results, suite, module, &all);
         }
-        write_results(app, project, &results)
+        let mut wrong = Vec::new();
+        for (suite, ran) in &self.again {
+            match ran {
+                Ok(ran) => {
+                    replace(&mut results, suite, "", &ran.seen);
+                    if !ran.not_run.is_empty() {
+                        wrong.push(format!("{suite}：{}\n{}", ran.not_run, ran.detail));
+                    }
+                }
+                Err(e) => wrong.push(format!("{suite}：{e:#}")),
+            }
+        }
+        write_results(app, project, &results)?;
+        if !wrong.is_empty() {
+            bail!("整套跑完了，但有的测试没取到每条的结果。{}", wrong.join("\n"));
+        }
+        Ok(())
     }
 }
 
@@ -616,7 +642,7 @@ fn replace(results: &mut Results, suite: &str, module: &str, seen: &[(String, St
 /// 给人看的短名字：类名不带包名；路径只留文件名。
 fn label(group: &str) -> &str {
     let file = group.rsplit('/').next().unwrap_or(group);
-    let is_file = group.contains('/') || [".py", ".js", ".ts", ".tsx", ".dart", ".rb", ".php"].iter().any(|x| group.ends_with(x));
+    let is_file = group.contains('/') || [".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".tsx", ".dart", ".rb", ".php"].iter().any(|x| group.ends_with(x));
     if is_file { file } else { manifest::class_of(group) }
 }
 
@@ -809,8 +835,8 @@ fn fields() -> String {
          - suites：每种测试框架、每个目录写一套：\n\
          · name：给人看的短名字，如“后端”。dir：在哪个目录运行，根目录写 \".\"。\n\
          · framework：{built} 有内置支持，直接写名字；{later} 也写名字（系统之后支持）；别的框架不写这一项，改写 list、one、group、results。\n\
-         · program：启动框架的程序，和默认的（mvn、cargo、go、python3 -m pytest）不同才写，数组，如 [\"uv\", \"run\", \"pytest\"]。args：每次都要带的参数（如 maven 的 \"-o\"、cargo 的 \"--all-features\"）。prepare：运行前要做的命令（装依赖）。\n\
-         · exclude：脚本里跳过的测试。maven 写“类”或“类#测试”；go 写“包#测试”，pytest 写“文件#测试”，cargo 写“lib#测试”或“test:目标#测试”。retry：失败可以重跑的类（或包、文件）和次数，如 {{\"类\": 2}}。这两项只能写 quality-gates.json 的 skips 里登记过的。\n\
+         · program：启动框架的程序，和默认的（mvn、cargo、go、python3 -m pytest、项目装的 vitest）不同才写，数组，如 [\"uv\", \"run\", \"pytest\"]。args：每次都要带的参数（如 maven 的 \"-o\"、cargo 的 \"--all-features\"）。prepare：运行前要做的命令（装依赖）。\n\
+         · exclude：脚本里跳过的测试。maven 写“类”或“类#测试”；go 写“包#测试”，pytest 写“文件#测试”，vitest 写“文件#外层 > 测试”，cargo 写“lib#测试”或“test:目标#测试”。retry：失败可以重跑的类（或包、文件）和次数，如 {{\"类\": 2}}。这两项只能写 quality-gates.json 的 skips 里登记过的。\n\
          · only_when_changed：只在改到这些路径时才跑的，写路径通配。\n\
          · 没有内置支持的框架：list 写 command（数组，程序和参数各一项）和 pattern（Python 正则，用 (?P<group>…) 认文件或类、(?P<name>…) 认测试名，按行匹配列出测试的输出）；\
          one（跑一条）和 group（跑一个文件）是命令数组，用 {{group}}、{{name}} 占位，框架按正则匹配名字的用 {{name_re}}；能出 JUnit XML 报告的用 {{report}} 指出写到哪，不能出的写 results：pattern（多一个 (?P<result>…)）、passed（哪些字样算通过）、skipped。\n\

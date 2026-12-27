@@ -11,7 +11,7 @@ const FAILED = "失败";
 const time = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const took = (ms: number) => (ms < 1000 ? `${ms} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`);
 /** 类名不带包名；路径只留文件名 */
-const short = (group: string) => (group.includes("/") || /\.(py|js|ts|tsx|dart|rb|php)$/.test(group) ? group.split("/").pop() : group.split(".").pop()) || group;
+const short = (group: string) => (group.includes("/") || /\.(py|[mc]?js|jsx|[mc]?ts|tsx|dart|rb|php)$/.test(group) ? group.split("/").pop() : group.split(".").pop()) || group;
 
 function Mark({ t }: { t: UnitTest }) {
   const tone = t.result === FAILED ? "bad" : !t.result || t.result === "跳过" ? "" : t.stale || t.result === "重跑后通过" ? "attention" : "done";
@@ -123,7 +123,7 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
                 const id = `${s.name}/${m.module}`;
                 return (
                   <details key={id} className="unit-module" open={!!open[id]} onToggle={(e) => { const on = e.currentTarget.open; if (e.target === e.currentTarget) setOpen((o) => ({ ...o, [id]: on })); }}>
-                    <summary><b>{m.module || "全部文件"}</b><span className="hint">{m.groups.reduce((n, g) => n + g.tests.length, 0)} 条</span><OutcomeBar items={outcomes(m.groups.flatMap((g) => g.tests))} />{m.module && run({ suite: s.name, module: m.module, group: "", name: "" }, `跑整个模块 ${m.module}`)}</summary>
+                    <summary><b>{m.module || "全部文件"}</b><span className="hint">{m.groups.reduce((n, g) => n + g.tests.length, 0)} 条</span><OutcomeBar items={outcomes(m.groups.flatMap((g) => g.tests))} />{(m.module || s.framework === "vitest") && run({ suite: s.name, module: m.module, group: "", name: "" }, m.module ? `跑整个模块 ${m.module}` : `跑${s.name}的全部测试`)}</summary>
                     {open[id] && m.groups.map((g) => (
                       <details key={g.group} className="unit-group">
                         <summary title={g.group}><span>{short(g.group)}</span><span className="hint">{g.tests.length === 0 ? "测试是继承来的，跑过才列得出" : `${g.tests.length} 条`}</span>{g.tests.length > 0 && <OutcomeBar items={outcomes(g.tests)} />}{run({ suite: s.name, module: m.module, group: g.group, name: "" }, `跑整个文件 ${short(g.group)}`)}</summary>
@@ -136,7 +136,7 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
             </section>
           ))}
         </>}
-        {view.ready && <div className="hint">跑的是主目录现在的代码，含没提交的改动。“跑整套”用的是项目自己的脚本，跑完会更新 Maven 测试每一条的结果；别的框架只有总结果。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
+        {view.ready && <div className="hint">跑的是主目录现在的代码，含没提交的改动。“跑整套”用的是项目自己的脚本，跑完会更新 Maven 和 Vitest 测试每一条的结果（Vitest 由系统再跑一遍，只要几秒）；别的框架只有总结果。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
       </div>
     </>
   );
@@ -145,7 +145,7 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
 /** 等你确认的清单：用白话列出会做什么，原文收起来。 */
 function Draft({ draft, compared, busy, onEnable, onDraft }: { draft: UnitManifest; compared: UnitDetail["view"]["compared"]; busy: boolean; onEnable: () => void; onDraft: (comment: string) => void }) {
   const [comment, setComment] = useState("");
-  const later = (f?: string) => f === "vitest" || f === "flutter";
+  const later = (f?: string) => f === "flutter";
   return (
     <div className="ask">
       <div className="ask-head"><b>架构师整理好了测试清单，请确认</b>{draft.from && <span className="hint">整理自 {draft.from.script}</span>}</div>

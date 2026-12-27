@@ -1,4 +1,4 @@
-//! Rust（cargo）、Go、pytest 的内置配方，和清单里自己写的配方。它们都是“拼命令、读输出”，只有细节不同。
+//! Rust（cargo）、Go、pytest、Vitest 的内置配方，和清单里自己写的配方。它们都是“拼命令、读输出”，只有细节不同。
 //! Maven 要扫源码、读固定位置的报告，单独在 `maven.rs`。
 
 use super::manifest::{Reading, Suite};
@@ -28,15 +28,20 @@ fn words(list: &[&str]) -> Vec<String> {
 }
 
 /// 启动用的程序；清单里写了 program（如 `uv run pytest`）就用它。
-fn program(suite: &Suite) -> Vec<String> {
+fn program(suite: &Suite, dir: &Path) -> Result<Vec<String>> {
     if !suite.program.is_empty() {
-        return suite.program.clone();
+        return Ok(suite.program.clone());
     }
-    match suite.framework.as_str() {
+    Ok(match suite.framework.as_str() {
         "cargo" => words(&["cargo"]),
         "go" => words(&["go"]),
+        // 用项目自己装的那个版本；依赖可能装在上级目录
+        "vitest" => {
+            let found = dir.ancestors().map(|d| d.join("node_modules/.bin/vitest")).find(|p| p.is_file());
+            vec![found.context("还没有装 vitest，先装这个目录的依赖")?.to_string_lossy().into_owned()]
+        }
         _ => words(&["python3", "-m", "pytest"]),
-    }
+    })
 }
 
 /// 正则里的特殊字符加反斜杠。
@@ -58,6 +63,7 @@ pub async fn list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>>
         "cargo" => cargo_list(suite, dir, envs).await?,
         "go" => go_list(suite, dir, envs).await?,
         "pytest" => pytest_list(suite, dir, envs).await?,
+        "vitest" => vitest_list(suite, dir, envs).await?,
         _ => declared_list(suite, dir, envs).await?,
     };
     if found.is_empty() {
@@ -80,7 +86,7 @@ fn listed(groups: BTreeMap<(String, String), Vec<String>>) -> Vec<Listed> {
 
 /// 编译出每个测试程序，再问它有哪些测试。模块是包名，“文件”是目标：lib、bin:名字、test:名字。
 async fn cargo_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
-    let mut argv = program(suite);
+    let mut argv = program(suite, dir)?;
     let mut meta = argv.clone();
     meta.extend(words(&["metadata", "--no-deps", "--format-version", "1"]));
     let (ok, text) = output(dir, &meta, envs).await?;
@@ -113,7 +119,7 @@ async fn cargo_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed
 }
 
 async fn go_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
-    let mut argv = program(suite);
+    let mut argv = program(suite, dir)?;
     argv.extend(words(&["test", "-list", "^(Test|Example|Fuzz)", "-json"]));
     argv.extend(suite.args.iter().cloned());
     argv.push("./...".into());
@@ -133,7 +139,7 @@ async fn go_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> 
 }
 
 async fn pytest_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
-    let mut argv = program(suite);
+    let mut argv = program(suite, dir)?;
     argv.extend(words(&["--collect-only", "-q"]));
     argv.extend(suite.args.iter().cloned());
     let (_, text) = output(dir, &argv, envs).await?;
@@ -151,6 +157,45 @@ async fn pytest_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Liste
         bail!("一个测试都没列出来。输出末尾：\n{}", crate::implement::tail(&text));
     }
     Ok(listed(groups))
+}
+
+async fn vitest_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
+    let mut argv = program(suite, dir)?;
+    argv.push("list".into());
+    let mut help = argv.clone();
+    help.push("--help".into());
+    // 新版默认只看源码，一条测试带几组参数的列不全；旧版没有这个选项，写了会报错
+    if output(dir, &help, envs).await?.1.contains("--staticParse") {
+        argv.push("--no-static-parse".into());
+    }
+    let report = report_file();
+    argv.push(format!("--json={}", report.display()));
+    argv.extend(suite.args.iter().cloned());
+    let (_, text) = output(dir, &argv, envs).await?;
+    let found: Option<Vec<Value>> = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str(&t).ok());
+    let _ = std::fs::remove_file(&report);
+    let found = found.with_context(|| format!("列不出测试。输出末尾：\n{}", crate::implement::tail(&text)))?;
+    let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for t in &found {
+        let (Some(file), Some(name)) = (t["file"].as_str(), t["name"].as_str()) else { continue };
+        let tests = groups.entry((String::new(), inside(dir, file))).or_default();
+        if !tests.iter().any(|t| t == name) {
+            tests.push(name.into());
+        }
+    }
+    Ok(listed(groups))
+}
+
+/// 报告里是绝对路径，换成相对测试目录的。
+fn inside(dir: &Path, file: &str) -> String {
+    let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let path = Path::new(file);
+    path.strip_prefix(&real).or_else(|_| path.strip_prefix(dir)).unwrap_or(path).to_string_lossy().into_owned()
+}
+
+/// 名字是“外层 > 里层 > 测试”。不同版本用空格或 > 连起来再匹配，两种都认。
+fn vitest_pattern(name: &str) -> String {
+    name.split(" > ").map(escaped).collect::<Vec<_>>().join("( > | )")
 }
 
 async fn declared_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
@@ -174,6 +219,9 @@ pub fn plan(suite: &Suite, known: &[Listed], pick: &Pick) -> Result<Vec<Step>> {
         vec![&pick.group]
     } else if !pick.module.is_empty() {
         known.iter().filter(|l| l.module == pick.module && !whole_group_excluded(suite, &l.group)).map(|l| l.group.as_str()).collect()
+    } else if suite.framework == "vitest" {
+        // 启动一次就能跑完全部文件；有要跳过的才一个文件一个文件地跑
+        if suite.exclude.is_empty() { vec![""] } else { known.iter().filter(|l| !whole_group_excluded(suite, &l.group)).map(|l| l.group.as_str()).collect() }
     } else {
         Vec::new()
     };
@@ -183,8 +231,8 @@ pub fn plan(suite: &Suite, known: &[Listed], pick: &Pick) -> Result<Vec<Step>> {
     Ok(groups.into_iter().map(|g| Step { module: pick.module.clone(), group: g.into(), name: pick.name.clone() }).collect())
 }
 
-pub fn command(suite: &Suite, module: &str, group: &str, name: &str, report: &Path) -> Result<Vec<String>> {
-    let mut argv = if suite.framework.is_empty() { Vec::new() } else { program(suite) };
+pub fn command(suite: &Suite, dir: &Path, module: &str, group: &str, name: &str, report: &Path) -> Result<Vec<String>> {
+    let mut argv = if suite.framework.is_empty() { Vec::new() } else { program(suite, dir)? };
     let skip = if name.is_empty() { excluded(suite, group) } else { Vec::new() };
     match suite.framework.as_str() {
         "cargo" => {
@@ -221,6 +269,20 @@ pub fn command(suite: &Suite, module: &str, group: &str, name: &str, report: &Pa
             argv.push(format!("--junitxml={}", report.display()));
             argv.extend(suite.args.iter().cloned());
         }
+        "vitest" => {
+            // 默认的输出留着：文件加载不了时，原因只在那里
+            argv.extend(words(&["run", "--reporter=default", "--reporter=json"]));
+            argv.push(format!("--outputFile.json={}", report.display()));
+            argv.extend(suite.args.iter().cloned());
+            if !group.is_empty() {
+                argv.push(group.into());
+            }
+            if !name.is_empty() {
+                argv.extend(["-t".into(), format!("^{}$", vitest_pattern(name))]);
+            } else if !skip.is_empty() {
+                argv.extend(["-t".into(), format!("^(?!({})$)", skip.iter().map(|n| vitest_pattern(n)).collect::<Vec<_>>().join("|"))]);
+            }
+        }
         _ => {
             let template = if name.is_empty() { &suite.group } else { &suite.one };
             if template.is_empty() {
@@ -235,12 +297,13 @@ pub fn command(suite: &Suite, module: &str, group: &str, name: &str, report: &Pa
     Ok(argv)
 }
 
-/// 从输出或报告里认结果；名字和列出来的写法一致。
-pub async fn read(suite: &Suite, step: &Step, text: &str, report: &Path) -> Result<Vec<Seen>> {
+/// 从输出或报告里认结果；文件和名字与列出来的写法一致。
+pub async fn read(suite: &Suite, dir: &Path, step: &Step, text: &str, report: &Path) -> Result<Vec<Seen>> {
     let mut seen = match suite.framework.as_str() {
         "cargo" => cargo_read(text),
         "go" => go_read(text),
         "pytest" => report::junit(report, &Default::default()).await?.into_iter().map(|t| pytest_name(t, &step.group)).collect(),
+        "vitest" => vitest_read(dir, report),
         _ => match &suite.results {
             Some(reading) => report::text(reading, text).await?,
             None => report::junit(report, &Default::default()).await?,
@@ -249,7 +312,13 @@ pub async fn read(suite: &Suite, step: &Step, text: &str, report: &Path) -> Resu
     let _ = std::fs::remove_file(report);
     // 指名跑一条时别的不是这次要的
     seen.retain(|t| step.name.is_empty() || t.name == step.name);
-    seen.iter_mut().for_each(|t| t.group = step.group.clone());
+    if suite.framework == "vitest" {
+        // 文件参数只要求路径里包含它，别的文件也可能被带上；没选中的、要跳过的会报成“跳过”
+        seen.retain(|t| step.group.is_empty() || t.group == step.group);
+        seen.retain(|t| !step.name.is_empty() || !excluded(suite, &t.group).contains(&t.name.as_str()));
+    } else {
+        seen.iter_mut().for_each(|t| t.group = step.group.clone());
+    }
     Ok(seen)
 }
 
@@ -297,6 +366,24 @@ fn go_read(text: &str) -> Vec<Seen> {
     found
 }
 
+/// Vitest 的 JSON 报告。没写出来（启动不了）就是一条都没有。
+fn vitest_read(dir: &Path, report: &Path) -> Vec<Seen> {
+    let found: Value = std::fs::read_to_string(report).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut seen = Vec::new();
+    for file in found["testResults"].as_array().into_iter().flatten() {
+        let group = inside(dir, file["name"].as_str().unwrap_or_default());
+        for t in file["assertionResults"].as_array().into_iter().flatten() {
+            let texts = |k: &str| t[k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>();
+            let mut name = texts("ancestorTitles");
+            name.push(t["title"].as_str().unwrap_or_default().into());
+            let result = match t["status"].as_str() { Some("passed") => "passed", Some("failed") => "failed", _ => "skipped" };
+            let message = texts("failureMessages").join("\n").chars().take(4000).collect();
+            seen.push(Seen { group: group.clone(), name: name.join(" > "), result: result.into(), ms: t["duration"].as_f64().unwrap_or(0.0) as u64, message });
+        }
+    }
+    seen
+}
+
 /// 报告里是 `tests.test_a.TestK` + `test_many[1]`，列出来的是 `TestK::test_many`。
 fn pytest_name(mut t: Seen, file: &str) -> Seen {
     let module = file.trim_end_matches(".py").replace('/', ".");
@@ -339,7 +426,7 @@ mod tests {
     fn commands_carry_names_as_single_arguments() {
         let suite = |framework: &str| Suite { name: "s".into(), framework: framework.into(), dir: ".".into(), exclude: vec!["test:it#slow one".into(), "demo/x#TestSlow".into(), "t/a.py#TestK::x".into()], ..Default::default() };
         let r = Path::new("/r.xml");
-        let c = |f: &str, m: &str, g: &str, n: &str| command(&suite(f), m, g, n, r).unwrap().join(" ");
+        let c = |f: &str, m: &str, g: &str, n: &str| command(&suite(f), Path::new("/p"), m, g, n, r).unwrap().join(" ");
         assert_eq!(c("cargo", "a", "lib", "tests::ok"), "cargo test -p a --lib -- --exact tests::ok --include-ignored");
         assert_eq!(c("cargo", "a", "test:it", ""), "cargo test -p a --test it -- --exact --skip slow one");
         assert_eq!(c("go", "", "demo/x", "TestA"), "go test -json -count=1 -run ^TestA$ demo/x");
@@ -347,8 +434,8 @@ mod tests {
         assert_eq!(c("pytest", "", "t/a.py", "TestK::x"), "python3 -m pytest t/a.py::TestK::x --junitxml=/r.xml");
         assert_eq!(c("pytest", "", "t/a.py", ""), "python3 -m pytest t/a.py --deselect t/a.py::TestK::x --junitxml=/r.xml");
         let own = Suite { program: words(&["uv", "run", "pytest"]), ..suite("pytest") };
-        assert!(command(&own, "", "t/a.py", "x", r).unwrap().join(" ").starts_with("uv run pytest t/a.py::x"));
+        assert!(command(&own, Path::new("/p"), "", "t/a.py", "x", r).unwrap().join(" ").starts_with("uv run pytest t/a.py::x"));
         let node = Suite { one: words(&["node", "--test-name-pattern=^{name_re}$", "{group}", "{name}"]), ..Default::default() };
-        assert_eq!(command(&node, "", "a.js", "adds (a + b)?", r).unwrap(), ["node", r"--test-name-pattern=^adds \(a \+ b\)\?$", "a.js", "adds (a + b)?"]);
+        assert_eq!(command(&node, Path::new("/p"), "", "a.js", "adds (a + b)?", r).unwrap(), ["node", r"--test-name-pattern=^adds \(a \+ b\)\?$", "a.js", "adds (a + b)?"]);
     }
 }

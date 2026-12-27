@@ -269,7 +269,11 @@ pub async fn run(app: &mut AppData, project: &Project, scope: &Scope, observer: 
         }
         let _turn = crate::turn::wait(app.root(), &project.id, UNIT_TEST, crate::turn::Queue::Tests, observer).await?;
         whole_run = crate::unit::Whole::before(project);
-        implement::run_unit(app.root(), &project.id, UNIT_TEST, &project.path, &auto).await
+        let run = implement::run_unit(app.root(), &project.id, UNIT_TEST, &project.path, &auto).await?;
+        if let Some(whole) = &mut whole_run {
+            whole.again(project, UNIT_TEST).await;
+        }
+        Ok(run)
     }
     .await;
     let scope = scope.to_json();

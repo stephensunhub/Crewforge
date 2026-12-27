@@ -113,7 +113,7 @@ fn maven() -> serde_json::Value {
     serde_json::json!({
         "from": {"script": "scripts/unit"},
         "env": [{"name": "DB_PASSWORD", "command": "echo s3cret-pw", "secret": true}],
-        "suites": [{"name": "后端", "framework": "maven", "args": ["-o"], "exclude": ["OrderTest#known"], "retry": {"BackupTest": 2}}, {"name": "网页", "framework": "vitest"}]
+        "suites": [{"name": "后端", "framework": "maven", "args": ["-o"], "exclude": ["OrderTest#known"], "retry": {"BackupTest": 2}}, {"name": "手机", "framework": "flutter"}]
     })
 }
 
@@ -328,7 +328,7 @@ async fn a_second_independent_draft_catches_what_the_architect_missed() {
     assert_eq!(asked.len(), 3);
     let task = asked[1].split("# 这次要做的").nth(1).unwrap();
     assert!(!task.contains("架构师") && !task.contains("另一份"), "不告诉测试已经有一份：{task}");
-    assert!(asked[2].contains("“网页”（vitest，目录 .）：只有测试写了") && asked[2].contains("守卫自测"), "{}", asked[2]);
+    assert!(asked[2].contains("“手机”（flutter，目录 .）：只有测试写了") && asked[2].contains("守卫自测"), "{}", asked[2]);
     let roles: Vec<String> = f.app.events().unwrap().events.into_iter().filter(|e| e.kind == "run_started").map(|e| e.data["role"].as_str().unwrap().to_string()).collect();
     assert_eq!(roles, ["architect", "tester", "architect"]);
     let view = unit::view(&f.app, &f.project).await.unwrap();
@@ -364,4 +364,99 @@ async fn a_whole_run_updates_every_test() {
     assert!(bad.result == "失败" && bad.message.contains("pw ***") && !bad.message.contains("s3cret-pw"), "{bad:?}");
     assert_eq!(f.test("demo.BackupTest", "flaky").await.result, "", "命令没跑到的不算");
     assert_eq!(f.test("demo.MathTest", "add").await.at, before.at, "以前的报告不当成这次的");
+}
+
+/// 假的 vitest：测试写在 `*.test.ts` 里，一行一条 `外层 > 测试 = 结果`。JSON 的样子照 4.1 和 5.1 的真实输出。
+const VITEST: &str = r##"#!/usr/bin/env python3
+import json, os, re, sys, glob
+args = sys.argv[1:]
+open('vitest.log', 'a').write(json.dumps(args, ensure_ascii=False) + '\n')
+opt = lambda k: next((a.split('=', 1)[1] for a in args if a.startswith(k + '=')), None)
+tests = []
+for f in sorted(glob.glob('src/**/*.test.ts', recursive=True)):
+    for l in open(f):
+        name, _, result = l.strip().rpartition(' = ')
+        tests.append((os.path.realpath(f), name, result))
+if args[0] == 'list':
+    if '--help' in args:
+        print('  --staticParse   Parse files statically (default: true)'); sys.exit(0)
+    if '--no-static-parse' not in args: tests = tests[:1]
+    json.dump([dict(name=n, file=f) for f, n, _ in tests], open(opt('--json'), 'w')); sys.exit(0)
+want = args[args.index('-t') + 1] if '-t' in args else ''
+files = [a for a in args[1:] if a.endswith('.test.ts')]
+out, code = {}, 0
+for f, name, result in tests:
+    if files and not any(x in f for x in files): continue
+    if result == 'load-error':
+        print(f'FAIL  {f}\nError: Cannot find module x'); code = 1; out[f] = []; continue
+    if not re.search(want, name.replace(' > ', ' ')): result = 'skipped'
+    if result == 'failed': code = 1
+    parts = name.split(' > ')
+    out.setdefault(f, []).append(dict(ancestorTitles=parts[:-1], title=parts[-1], status=result, duration=3.7, failureMessages=['AssertionError: expected 1 to be 2'] if result == 'failed' else []))
+json.dump(dict(testResults=[dict(name=f, assertionResults=a) for f, a in out.items()]), open(opt('--outputFile.json'), 'w'))
+sys.exit(code)
+"##;
+
+/// 网页测试：列得全，单独跑一条、一个文件、全部；没选中的不算跳过；跑整套后每条也更新。
+#[tokio::test]
+async fn vitest_tests_can_be_seen_and_run_one_by_one() {
+    use crewforge_studio::cases;
+    let mut f = fixture();
+    let web = f.project.path.join("web/app");
+    write(&f.project.path, ".gitignore", "target/\n*.log\nnode_modules/\nbroken\n");
+    // 依赖装在上级目录
+    write(&f.project.path, "web/node_modules/.bin/vitest", VITEST);
+    write(&web, "src/a.test.ts", "金额 > 加法 (a + b)? = passed\n金额 > 减法 1/2 = failed\n顶层 = passed\n");
+    write(&web, "src/lib/src/a.test.ts", "金额 > 加法 (a + b)? = passed\n");
+    let manifest = serde_json::json!({"from": {"script": "scripts/unit"}, "suites": [{"name": "网页", "framework": "vitest", "dir": "web/app"}]}).to_string();
+    write(&f.project.path, "unit-tests.json", &manifest);
+    commit(&f.project.path);
+    unit::refresh(&f.project).await.unwrap();
+    let all = |v: &unit::View| v.suites[0].modules.iter().flat_map(|m| &m.groups).flat_map(|g| g.tests.iter().map(|t| (g.group.clone(), t.name.clone(), t.result.clone()))).collect::<Vec<_>>();
+    let row = |g: &str, n: &str, r: &str| (g.to_string(), n.to_string(), r.to_string());
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    assert_eq!(all(&view), [row("src/a.test.ts", "金额 > 加法 (a + b)?", ""), row("src/a.test.ts", "金额 > 减法 1/2", ""), row("src/a.test.ts", "顶层", ""), row("src/lib/src/a.test.ts", "金额 > 加法 (a + b)?", "")], "{}", view.suites[0].error);
+
+    let pick = |group: &str, name: &str| Pick { suite: "网页".into(), module: String::new(), group: group.into(), name: name.into() };
+    unit::run(&mut f.app, &f.project, &pick("src/a.test.ts", "金额 > 加法 (a + b)?"), &Quiet).await.unwrap();
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    assert_eq!(all(&view).iter().map(|t| t.2.as_str()).collect::<Vec<_>>(), ["通过", "", "", ""], "没选中的、路径相近的别的文件都不算");
+    assert_eq!(view.last.unwrap().summary, "a.test.ts#金额 > 加法 (a + b)?：通过 1，失败 0");
+
+    unit::run(&mut f.app, &f.project, &pick("src/a.test.ts", ""), &Quiet).await.unwrap();
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    assert_eq!(all(&view).iter().map(|t| t.2.as_str()).collect::<Vec<_>>(), ["通过", "失败", "通过", ""]);
+    assert!(view.suites[0].modules[0].groups[0].tests[1].message.contains("expected 1 to be 2"));
+
+    // 有的文件加载不了：别的照记，写明原因，不能算通过
+    write(&web, "src/z.test.ts", "x = load-error\n");
+    unit::run(&mut f.app, &f.project, &pick("", ""), &Quiet).await.unwrap();
+    let last = f.last().await;
+    assert!(!last.ok && last.detail.contains("Cannot find module x"), "{last:?}");
+    std::fs::remove_file(web.join("src/z.test.ts")).unwrap();
+    write(&web, "src/z.test.ts", "x = load-error\n");
+    write(&web, "src/a.test.ts", "顶层 = passed\n");
+    let gates = f.project.path.join("quality-gates.json");
+    let mut g: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&gates).unwrap()).unwrap();
+    g["gates"]["unit"] = serde_json::json!({"status": "已接入", "command": "echo 'Tests run: 2'", "count_pattern": "Tests run: (\\d+)"});
+    std::fs::write(gates, g.to_string()).unwrap();
+    let error = format!("{:#}", cases::run(&mut f.app, &f.project, &cases::Scope::All, &Quiet).await.unwrap_err());
+    assert!(error.contains("网页") && error.contains("Cannot find module x"), "没取全要说：{error}");
+    assert!(cases::view(&f.app, &f.project).unwrap().unit_last.unwrap().ok, "整套自己的结果不受影响");
+    std::fs::remove_file(web.join("src/z.test.ts")).unwrap();
+    cases::run(&mut f.app, &f.project, &cases::Scope::All, &Quiet).await.unwrap();
+    unit::refresh(&f.project).await.unwrap();
+    assert_eq!(all(&unit::view(&f.app, &f.project).await.unwrap()), [row("src/a.test.ts", "顶层", "通过"), row("src/lib/src/a.test.ts", "金额 > 加法 (a + b)?", "通过")], "删掉的不留");
+
+    // 直接放在测试目录下的文件，名字不能只剩后缀
+    write(&web, "src/a.test.ts", "顶层 = passed\n");
+    let _ = unit::run(&mut f.app, &f.project, &pick("top.test.mjs", ""), &Quiet).await;
+    assert!(f.last().await.summary.starts_with("top.test.mjs"), "{:?}", f.last().await);
+
+    // 登记过跳过的
+    let suite = serde_json::json!({"suites": [{"name": "网页", "framework": "vitest", "dir": "web/app", "exclude": ["src/a.test.ts#金额 > 慢"]}]}).to_string();
+    write(&f.project.path, "unit-tests.json", &suite);
+    write(&web, "src/a.test.ts", "金额 > 慢 = failed\n金额 > 快 = passed\n");
+    unit::run(&mut f.app, &f.project, &pick("", ""), &Quiet).await.unwrap();
+    assert_eq!(f.last().await.summary, "网页：通过 2，失败 0");
 }

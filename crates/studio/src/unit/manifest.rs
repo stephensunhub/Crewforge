@@ -9,9 +9,9 @@ use std::path::Path;
 
 pub const FILE: &str = "unit-tests.json";
 /// 有内置配方的框架
-pub const BUILT_IN: &[&str] = &["maven", "cargo", "go", "pytest"];
+pub const BUILT_IN: &[&str] = &["maven", "cargo", "go", "pytest", "vitest"];
 /// 准备内置、现在还不能逐条跑的：清单里可以先写上
-pub const LATER: &[&str] = &["vitest", "flutter"];
+pub const LATER: &[&str] = &["flutter"];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -145,6 +145,10 @@ pub fn same_group(framework: &str, a: &str, b: &str) -> bool {
 fn last_of<'a>(framework: &str, entry: &'a str) -> &'a str {
     if framework == "maven" {
         return class_of(entry);
+    }
+    if framework == "vitest" {
+        // 测试名里常有斜杠和冒号，只按 # 分
+        return entry.split_once('#').map_or(entry, |(_, name)| name.rsplit(" > ").next().unwrap_or(name));
     }
     let tail = entry.rsplit(['#', '/', ':']).next().unwrap_or(entry);
     if tail.is_empty() { entry } else { tail }
