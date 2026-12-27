@@ -3,7 +3,7 @@
 
 use super::manifest::{Reading, Suite};
 use super::report::{self, Seen, base};
-use super::{Listed, Pick};
+use super::{Job, Listed};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -15,12 +15,12 @@ const LISTING: Duration = Duration::from_secs(30 * 60);
 
 type Envs = [(String, String)];
 
-/// 一次命令：跑哪个文件（或包、目标），一条还是全部。
+/// 一次命令：跑哪个文件（或包、目标），其中几条还是全部（names 空）。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Step {
     pub module: String,
     pub group: String,
-    pub name: String,
+    pub names: Vec<String>,
 }
 
 fn words(list: &[&str]) -> Vec<String> {
@@ -213,27 +213,29 @@ async fn declared_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Lis
 }
 
 /// 要跑哪几次。跑整个模块时每个目标一次，这样才知道同名的测试各是哪个目标的。
-pub fn plan(suite: &Suite, known: &[Listed], pick: &Pick) -> Result<Vec<Step>> {
-    // 清单里没写 group 的框架没有“文件”，直接按名字跑
-    let groups: Vec<&str> = if !pick.group.is_empty() || !pick.name.is_empty() {
-        vec![&pick.group]
-    } else if !pick.module.is_empty() {
-        known.iter().filter(|l| l.module == pick.module && !whole_group_excluded(suite, &l.group)).map(|l| l.group.as_str()).collect()
-    } else if suite.framework == "vitest" {
+pub fn plan(suite: &Suite, known: &[Listed], job: &Job) -> Result<Vec<Step>> {
+    let step = |group: &str, names: &[String]| Step { module: job.module.clone(), group: group.into(), names: names.to_vec() };
+    let steps: Vec<Step> = if !job.groups.is_empty() {
+        // 清单里写的命令一次只能指一条；内置的可以一次带几条
+        let single = suite.framework.is_empty();
+        job.groups.iter().flat_map(|(g, names)| if single && !names.is_empty() { names.chunks(1).map(|n| step(g, n)).collect() } else { vec![step(g, names)] }).collect()
+    } else if suite.framework == "vitest" && suite.exclude.is_empty() {
         // 启动一次就能跑完全部文件；有要跳过的才一个文件一个文件地跑
-        if suite.exclude.is_empty() { vec![""] } else { known.iter().filter(|l| !whole_group_excluded(suite, &l.group)).map(|l| l.group.as_str()).collect() }
+        vec![step("", &[])]
     } else {
-        Vec::new()
+        known.iter().filter(|l| l.module == job.module && !whole_group_excluded(suite, &l.group)).map(|l| step(&l.group, &[])).collect()
     };
-    if groups.is_empty() {
+    if steps.is_empty() {
         bail!("没有找到要跑的测试");
     }
-    Ok(groups.into_iter().map(|g| Step { module: pick.module.clone(), group: g.into(), name: pick.name.clone() }).collect())
+    Ok(steps)
 }
 
-pub fn command(suite: &Suite, dir: &Path, module: &str, group: &str, name: &str, report: &Path) -> Result<Vec<String>> {
+pub fn command(suite: &Suite, dir: &Path, step: &Step, report: &Path) -> Result<Vec<String>> {
     let mut argv = if suite.framework.is_empty() { Vec::new() } else { program(suite, dir)? };
-    let skip = if name.is_empty() { excluded(suite, group) } else { Vec::new() };
+    let Step { module, group, names } = step;
+    let any = |f: fn(&str) -> String| names.iter().map(|n| f(n)).collect::<Vec<_>>().join("|");
+    let skip = if names.is_empty() { excluded(suite, group) } else { Vec::new() };
     match suite.framework.as_str() {
         "cargo" => {
             argv.extend(words(&["test", "-p", module]));
@@ -244,9 +246,11 @@ pub fn command(suite: &Suite, dir: &Path, module: &str, group: &str, name: &str,
             }
             argv.extend(suite.args.iter().cloned());
             argv.push("--".into());
-            if !name.is_empty() {
+            if !names.is_empty() {
                 // 指名跑标了 ignore 的，也照跑
-                argv.extend(words(&["--exact", name, "--include-ignored"]));
+                argv.push("--exact".into());
+                argv.extend(names.iter().cloned());
+                argv.push("--include-ignored".into());
             } else if !skip.is_empty() {
                 argv.push("--exact".into());
                 argv.extend(skip.iter().flat_map(|n| words(&["--skip", n])));
@@ -255,16 +259,19 @@ pub fn command(suite: &Suite, dir: &Path, module: &str, group: &str, name: &str,
         "go" => {
             // -count=1：不用上次的缓存结果
             argv.extend(words(&["test", "-json", "-count=1"]));
-            if !name.is_empty() {
-                argv.extend(["-run".into(), format!("^{}$", escaped(name))]);
+            if !names.is_empty() {
+                argv.extend(["-run".into(), format!("^({})$", any(escaped))]);
             } else if !skip.is_empty() {
                 argv.extend(["-skip".into(), format!("^({})$", skip.iter().map(|n| escaped(n)).collect::<Vec<_>>().join("|"))]);
             }
             argv.extend(suite.args.iter().cloned());
-            argv.push(group.into());
+            argv.push(group.clone());
         }
         "pytest" => {
-            argv.push(if name.is_empty() { group.into() } else { format!("{group}::{name}") });
+            if names.is_empty() {
+                argv.push(group.clone());
+            }
+            argv.extend(names.iter().map(|n| format!("{group}::{n}")));
             argv.extend(skip.iter().flat_map(|n| ["--deselect".to_string(), format!("{group}::{n}")]));
             argv.push(format!("--junitxml={}", report.display()));
             argv.extend(suite.args.iter().cloned());
@@ -275,15 +282,16 @@ pub fn command(suite: &Suite, dir: &Path, module: &str, group: &str, name: &str,
             argv.push(format!("--outputFile.json={}", report.display()));
             argv.extend(suite.args.iter().cloned());
             if !group.is_empty() {
-                argv.push(group.into());
+                argv.push(group.clone());
             }
-            if !name.is_empty() {
-                argv.extend(["-t".into(), format!("^{}$", vitest_pattern(name))]);
+            if !names.is_empty() {
+                argv.extend(["-t".into(), format!("^({})$", any(vitest_pattern))]);
             } else if !skip.is_empty() {
                 argv.extend(["-t".into(), format!("^(?!({})$)", skip.iter().map(|n| vitest_pattern(n)).collect::<Vec<_>>().join("|"))]);
             }
         }
         _ => {
+            let name = names.first().map_or("", |n| n.as_str());
             let template = if name.is_empty() { &suite.group } else { &suite.one };
             if template.is_empty() {
                 bail!("“{}”的清单里没有写怎么跑整个文件", suite.name);
@@ -311,11 +319,11 @@ pub async fn read(suite: &Suite, dir: &Path, step: &Step, text: &str, report: &P
     };
     let _ = std::fs::remove_file(report);
     // 指名跑一条时别的不是这次要的
-    seen.retain(|t| step.name.is_empty() || t.name == step.name);
+    seen.retain(|t| step.names.is_empty() || step.names.contains(&t.name));
     if suite.framework == "vitest" {
         // 文件参数只要求路径里包含它，别的文件也可能被带上；没选中的、要跳过的会报成“跳过”
         seen.retain(|t| step.group.is_empty() || t.group == step.group);
-        seen.retain(|t| !step.name.is_empty() || !excluded(suite, &t.group).contains(&t.name.as_str()));
+        seen.retain(|t| !step.names.is_empty() || !excluded(suite, &t.group).contains(&t.name.as_str()));
     } else {
         seen.iter_mut().for_each(|t| t.group = step.group.clone());
     }
@@ -426,16 +434,21 @@ mod tests {
     fn commands_carry_names_as_single_arguments() {
         let suite = |framework: &str| Suite { name: "s".into(), framework: framework.into(), dir: ".".into(), exclude: vec!["test:it#slow one".into(), "demo/x#TestSlow".into(), "t/a.py#TestK::x".into()], ..Default::default() };
         let r = Path::new("/r.xml");
-        let c = |f: &str, m: &str, g: &str, n: &str| command(&suite(f), Path::new("/p"), m, g, n, r).unwrap().join(" ");
+        let step = |m: &str, g: &str, n: &str| Step { module: m.into(), group: g.into(), names: n.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect() };
+        let c = |f: &str, m: &str, g: &str, n: &str| command(&suite(f), Path::new("/p"), &step(m, g, n), r).unwrap().join(" ");
         assert_eq!(c("cargo", "a", "lib", "tests::ok"), "cargo test -p a --lib -- --exact tests::ok --include-ignored");
         assert_eq!(c("cargo", "a", "test:it", ""), "cargo test -p a --test it -- --exact --skip slow one");
-        assert_eq!(c("go", "", "demo/x", "TestA"), "go test -json -count=1 -run ^TestA$ demo/x");
+        assert_eq!(c("go", "", "demo/x", "TestA"), "go test -json -count=1 -run ^(TestA)$ demo/x");
+        // 一次带几条
+        assert_eq!(c("go", "", "demo/x", "TestA,TestB"), "go test -json -count=1 -run ^(TestA|TestB)$ demo/x");
+        assert_eq!(c("cargo", "a", "lib", "a,b"), "cargo test -p a --lib -- --exact a b --include-ignored");
+        assert_eq!(c("pytest", "", "t/a.py", "x,y"), "python3 -m pytest t/a.py::x t/a.py::y --junitxml=/r.xml");
         assert_eq!(c("go", "", "demo/x", ""), "go test -json -count=1 -skip ^(TestSlow)$ demo/x");
         assert_eq!(c("pytest", "", "t/a.py", "TestK::x"), "python3 -m pytest t/a.py::TestK::x --junitxml=/r.xml");
         assert_eq!(c("pytest", "", "t/a.py", ""), "python3 -m pytest t/a.py --deselect t/a.py::TestK::x --junitxml=/r.xml");
         let own = Suite { program: words(&["uv", "run", "pytest"]), ..suite("pytest") };
-        assert!(command(&own, Path::new("/p"), "", "t/a.py", "x", r).unwrap().join(" ").starts_with("uv run pytest t/a.py::x"));
+        assert!(command(&own, Path::new("/p"), &step("", "t/a.py", "x"), r).unwrap().join(" ").starts_with("uv run pytest t/a.py::x"));
         let node = Suite { one: words(&["node", "--test-name-pattern=^{name_re}$", "{group}", "{name}"]), ..Default::default() };
-        assert_eq!(command(&node, Path::new("/p"), "", "a.js", "adds (a + b)?", r).unwrap(), ["node", r"--test-name-pattern=^adds \(a \+ b\)\?$", "a.js", "adds (a + b)?"]);
+        assert_eq!(command(&node, Path::new("/p"), &step("", "a.js", "adds (a + b)?"), r).unwrap(), ["node", r"--test-name-pattern=^adds \(a \+ b\)\?$", "a.js", "adds (a + b)?"]);
     }
 }

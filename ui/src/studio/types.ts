@@ -209,7 +209,8 @@ export interface ImportDetail { view: ImportView; running: boolean; entries: Ent
 export interface ImportConfirmation { commands: ImportCommand[]; answers: Record<string, string>; corrections: string; timeout_minutes: number }
 
 /** 跑什么：name 空是整个文件，group 也空是整个模块 */
-export interface UnitPick { suite: string; module: string; group: string; name: string }
+/** only：不指哪一处，由系统挑没通过的，或改动影响到的和没跑过的 */
+export interface UnitPick { suite: string; module: string; group: string; name: string; only?: "failed" | "changed" }
 export interface UnitTest { name: string; /** 通过 | 失败 | 跳过 | 重跑后通过；没跑过是空 */ result: string; at: number; ms: number; message: string; /** 跑过之后代码又改了 */ stale: boolean; /** 登记过，跑整个文件时跳过 */ excluded: boolean }
 export interface UnitGroup { group: string; tests: UnitTest[] }
 export interface UnitModule { module: string; groups: UnitGroup[] }
@@ -227,6 +228,8 @@ export interface Progress {
   started: number; heard: number;
   /** 上次完整跑完的条数和用时 */
   last: { done: number; ms: number } | null;
+  /** 这次一共要跑多少条；事先不知道是 0 */
+  expected: number;
 }
 export interface UnitDetail {
   view: { ready: boolean; suites: UnitSuite[]; draft: UnitManifest | null; /** 和测试独立写的那份比对的结果；旧草稿是 null */ compared: { left: string[]; explained: string; missing: string } | null; error: string; /** 项目接了单元测试 */ wired: boolean; script_changed: string; last: { at: number; ok: boolean; summary: string; detail: string } | null };

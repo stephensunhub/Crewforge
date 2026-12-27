@@ -27,7 +27,7 @@ export function TestProgress({ thread }: { thread: string }) {
 }
 
 export function ProgressView({ p, now }: { p: Progress; now: number }) {
-  const total = p.last && p.last.done > 0 && p.done <= p.last.done ? p.last.done : 0;
+  const total = p.expected >= p.done && p.expected > 0 ? p.expected : p.last && p.last.done > 0 && p.done <= p.last.done ? p.last.done : 0;
   const where = [p.phase, p.module, p.current].filter(Boolean).join(" › ");
   const quiet = now - p.heard;
   return (
@@ -35,7 +35,7 @@ export function ProgressView({ p, now }: { p: Progress; now: number }) {
       {total > 0 && <div className="bar" role="progressbar" aria-label="测试进度" aria-valuemin={0} aria-valuemax={total} aria-valuenow={p.done}><i style={{ width: `${(p.done / total) * 100}%` }} /></div>}
       <div>
         <b>{p.done > 0 ? `已跑完 ${p.done.toLocaleString()} 条` : p.lines > 0 ? "还没有测试跑完" : "还没有输出"}</b>
-        {total > 0 && `，上次共 ${total.toLocaleString()} 条`}
+        {total > 0 && `，${p.expected > 0 ? "" : "上次"}共 ${total.toLocaleString()} 条`}
         {p.failed > 0 && <b className="bad">，失败 {p.failed} 条</b>}
         <span className="hint">　已用 {duration(now - p.started)}{p.last && `，上次用了 ${duration(p.last.ms)}`}</span>
       </div>

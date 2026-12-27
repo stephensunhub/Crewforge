@@ -53,6 +53,8 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const flat = useMemo(() => view.suites.flatMap((s) => s.modules.flatMap((m) => m.groups.flatMap((g) => g.tests.map((t) => ({ pick: { suite: s.name, module: m.module, group: g.group, name: t.name }, t }))))), [view.suites]);
   const failed = flat.filter((x) => x.t.result === FAILED);
+  // 和后端挑的一样：登记过跳过的不算
+  const affected = flat.filter((x) => !x.t.excluded && (x.t.stale || !x.t.result));
   const word = query.trim().toLowerCase();
   const matched = word ? flat.filter((x) => `${x.pick.group}#${x.pick.name}`.toLowerCase().includes(word)) : flat;
   const listing = !!word || !!kind;
@@ -104,6 +106,10 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
             </div>
           )}
         {flat.length > 0 && <OutcomeFilter all={matched.length} items={outcomes(matched.map((x) => x.t))} picked={kind} onPick={setKind} />}
+        {(failed.length > 0 || affected.length > 0) && <div className="unit-quick">
+          {failed.length > 0 && <button className="btn" disabled={busy} onClick={() => onRun({ suite: "", module: "", group: "", name: "", only: "failed" })} title={busy ? "正在执行，等它结束" : "只跑上次没通过的，改完先确认它们过了"}><StateIcon name="play" /> 只跑没通过的 {failed.length} 条</button>}
+          {affected.length > 0 && affected.length < flat.length && <button className="btn" disabled={busy} onClick={() => onRun({ suite: "", module: "", group: "", name: "", only: "changed" })} title={busy ? "正在执行，等它结束" : "上次跑过之后，自己或用到的模块改过的，加上还没跑过的。改了公共模块时会比较多"}><StateIcon name="play" /> 只跑受影响的 {affected.length} 条</button>}
+        </div>}
         {listing ? <section>
           {hits.length === 0 && <div className="hint">没有找到。</div>}
           {hits.slice(0, MOST).map((x, i) => <div key={`${x.pick.suite}/${x.pick.module}/${x.pick.group}#${x.t.name}`}>

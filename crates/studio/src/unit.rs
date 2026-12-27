@@ -55,6 +55,34 @@ pub struct Pick {
     pub group: String,
     #[serde(default)]
     pub name: String,
+    /// 不指哪一处，由系统在全部测试里挑；这时上面几项都不用写
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<Only>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Only {
+    /// 没通过的
+    Failed,
+    /// 改动影响到的，和还没跑过的
+    Changed,
+}
+
+/// 一个模块里要跑的：文件和其中的几条（空是整个文件）；一个文件都没写是整个模块。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Job {
+    pub module: String,
+    pub groups: Vec<(String, Vec<String>)>,
+}
+
+impl Job {
+    fn of(pick: &Pick) -> Self {
+        let names = if pick.name.is_empty() { Vec::new() } else { vec![pick.name.clone()] };
+        // 没有“文件”的框架，指名的测试 group 是空的
+        let groups = if pick.group.is_empty() && names.is_empty() { Vec::new() } else { vec![(pick.group.clone(), names)] };
+        Self { module: pick.module.clone(), groups }
+    }
 }
 
 pub struct Batch {
@@ -402,8 +430,8 @@ fn mask(text: &str, hidden: &[String]) -> String {
     hidden.iter().filter(|h| h.len() >= 3).fold(text.to_string(), |t, h| t.replace(h.as_str(), "***"))
 }
 
-async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifest, pick: &Pick, on_line: OnLine<'_>) -> Result<Ran> {
-    let suite = manifest.suites.iter().find(|s| s.name == pick.suite).with_context(|| format!("测试清单里没有“{}”", pick.suite))?;
+async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifest, suite: &str, jobs: &[Job], on_line: OnLine<'_>) -> Result<Ran> {
+    let suite = manifest.suites.iter().find(|s| s.name == suite).with_context(|| format!("测试清单里没有“{suite}”"))?;
     if !suite.supported() {
         bail!("“{}”现在还不能逐条跑", suite.name);
     }
@@ -417,7 +445,17 @@ async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifes
                 bail!("准备步骤没成（{command}）：\n{}", mask(&crate::implement::tail(&out.text), &hidden));
             }
         }
-        if suite.framework == "maven" { run_maven(suite, &dir, pick, &envs, &hidden, on_line).await } else { run_native(suite, &dir, pick, &envs, &hidden, on_line).await }
+        let mut all = Ran { seen: Vec::new(), not_run: String::new(), detail: String::new() };
+        for job in jobs {
+            let ran = if suite.framework == "maven" { run_maven(suite, &dir, job, &envs, &hidden, on_line).await? } else { run_native(suite, &dir, job, &envs, &hidden, on_line).await? };
+            all.seen.extend(ran.seen);
+            for (to, from) in [(&mut all.not_run, ran.not_run), (&mut all.detail, ran.detail)] {
+                if !from.is_empty() {
+                    *to = if to.is_empty() { from } else { format!("{to}\n{from}") };
+                }
+            }
+        }
+        Ok(all)
     };
     tokio::select! {
         biased;
@@ -453,27 +491,28 @@ fn combine(all: &mut Vec<(String, String, String, Saved)>, group: String, module
     }
 }
 
-async fn run_maven(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, String)], hidden: &[String], on_line: OnLine<'_>) -> Result<Ran> {
+async fn run_maven(suite: &Suite, dir: &Path, job: &Job, envs: &[(String, String)], hidden: &[String], on_line: OnLine<'_>) -> Result<Ran> {
     let listed = maven::list(dir);
-    let batches = maven::batches(suite, dir, &listed, pick);
+    let batches = maven::batches(suite, dir, &listed, job);
     if batches.is_empty() {
-        bail!("没有找到要跑的测试：{}", described(pick));
+        bail!("没有找到要跑的测试：{} {}", suite.name, job.module);
     }
     let mut ran = Ran { seen: Vec::new(), not_run: String::new(), detail: String::new() };
     for batch in batches {
-        let reports = maven::reports(dir, &pick.module);
+        let reports = maven::reports(dir, &job.module);
         let before = report::existing(&reports);
         let out = crewforge_engine::command::run_watched(dir, &batch.argv, envs, LIMIT, on_line).await?;
         let seen = report::junit(&reports, &before).await?;
         let mut any = false;
         for t in seen {
             let name = report::base(&t.name).to_string();
-            // 指名跑一条时，报告里只该有它；别的不是这次要的
-            if !pick.name.is_empty() && name != pick.name {
+            // 指名跑几条时，报告里只该有它们；别的不是这次要的
+            let named = job.groups.iter().find(|(g, _)| *g == t.group).map_or(job.groups.iter().all(|(_, n)| !n.is_empty()) && !job.groups.is_empty(), |(_, n)| !n.is_empty());
+            if named && !job.groups.iter().any(|(_, n)| n.contains(&name)) {
                 continue;
             }
             any = true;
-            combine(&mut ran.seen, t.group.clone(), pick.module.clone(), name, saved(&t, hidden), &t.name);
+            combine(&mut ran.seen, t.group.clone(), job.module.clone(), name, saved(&t, hidden), &t.name);
         }
         if out.code != Some(0) {
             let why = mask(&crate::implement::failures(&out.text), hidden);
@@ -491,9 +530,9 @@ async fn run_maven(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Stri
     Ok(ran)
 }
 
-async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, String)], hidden: &[String], on_line: OnLine<'_>) -> Result<Ran> {
+async fn run_native(suite: &Suite, dir: &Path, job: &Job, envs: &[(String, String)], hidden: &[String], on_line: OnLine<'_>) -> Result<Ran> {
     // 跑整个模块要知道它有哪些目标；没列过就现在列
-    let known = if pick.group.is_empty() {
+    let known = if job.groups.is_empty() {
         match listed_now(suite, dir).await {
             (l, _, false) if !l.is_empty() => l,
             _ => list(suite, dir, envs).await?,
@@ -502,18 +541,18 @@ async fn run_native(suite: &Suite, dir: &Path, pick: &Pick, envs: &[(String, Str
         Vec::new()
     };
     let mut ran = Ran { seen: Vec::new(), not_run: String::new(), detail: String::new() };
-    for step in native::plan(suite, &known, pick).with_context(|| described(pick))? {
+    for step in native::plan(suite, &known, job).with_context(|| format!("{} {}", suite.name, job.module))? {
         // 每一步一个报告文件，不会读到别的
         let report = native::report_file();
-        let argv = native::command(suite, dir, &step.module, &step.group, &step.name, &report)?;
+        let argv = native::command(suite, dir, &step, &report)?;
         let out = crewforge_engine::command::run_watched(dir, &argv, envs, LIMIT, on_line).await?;
         let mut seen = native::read(suite, dir, &step, &out.text, &report).await?;
         // 登记了可以重跑的：没过的那几条单独再跑，过了标出来
         for t in seen.iter_mut().filter(|t| t.result == "failed") {
             let again = suite.retry.get(&t.group).copied().unwrap_or(0);
             for _ in 0..again {
-                let one = native::Step { module: step.module.clone(), group: t.group.clone(), name: t.name.clone() };
-                let argv = native::command(suite, dir, &one.module, &one.group, &one.name, &report)?;
+                let one = native::Step { module: step.module.clone(), group: t.group.clone(), names: vec![t.name.clone()] };
+                let argv = native::command(suite, dir, &one, &report)?;
                 let out = crewforge_engine::command::run_watched(dir, &argv, envs, LIMIT, on_line).await?;
                 if native::read(suite, dir, &one, &out.text, &report).await?.iter().any(|x| x.result == "passed") {
                     t.result = "flaky".into();
@@ -570,8 +609,7 @@ impl Whole {
     /// 整套跑完、还占着队时调用：不留报告的再跑一次。能停；没跑成不影响整套的结果，存结果时再说。
     pub(crate) async fn again(&mut self, project: &Project, thread: &str) {
         for suite in self.manifest.suites.iter().filter(|s| s.framework == "vitest") {
-            let pick = Pick { suite: suite.name.clone(), ..Default::default() };
-            let ran = execute(&project.path, &project.id, thread, &self.manifest, &pick, &|_| {}).await;
+            let ran = execute(&project.path, &project.id, thread, &self.manifest, &suite.name, &[Job::default()], &|_| {}).await;
             self.again.push((suite.name.clone(), ran));
         }
     }
@@ -647,6 +685,11 @@ fn label(group: &str) -> &str {
 }
 
 fn described(pick: &Pick) -> String {
+    match pick.only {
+        Some(Only::Failed) => return "没通过的".into(),
+        Some(Only::Changed) => return "改动影响到的和没跑过的".into(),
+        None => {}
+    }
     let class = label(&pick.group);
     match (pick.group.is_empty(), pick.name.is_empty()) {
         (_, false) => format!("{class}#{}", pick.name),
@@ -656,52 +699,136 @@ fn described(pick: &Pick) -> String {
     }
 }
 
-/// 跑一条、一个文件或一个模块，记下结果。测试没过不算出错；没跑成时原因记进事件，再交给调用方。
+/// 没通过的，或改动影响到的（连同还没跑过的）有哪些，按测试集和模块归好。登记过跳过的不算改动影响到的。
+fn selected(view: &View, only: Only) -> (usize, Vec<(String, Vec<Job>)>) {
+    let want = |t: &TestView| match only {
+        Only::Failed => t.result == FAILED,
+        Only::Changed => !t.excluded && (t.stale || t.result.is_empty()),
+    };
+    let (mut total, mut found) = (0, Vec::new());
+    for suite in view.suites.iter().filter(|s| s.supported) {
+        let mut jobs = Vec::new();
+        for module in &suite.modules {
+            let (mut groups, mut all) = (Vec::new(), true);
+            for g in &module.groups {
+                let names: Vec<String> = g.tests.iter().filter(|t| want(t)).map(|t| t.name.clone()).collect();
+                let whole = names.len() == g.tests.iter().filter(|t| !t.excluded || want(t)).count();
+                total += names.len();
+                if !names.is_empty() {
+                    // 整个文件都要跑就不逐条列名字
+                    groups.push((g.group.clone(), if whole { Vec::new() } else { names }));
+                    all &= whole;
+                } else if g.tests.is_empty() && only == Only::Changed {
+                    // 测试是继承来的，跑过才知道有哪些
+                    groups.push((g.group.clone(), Vec::new()));
+                } else if !whole || g.tests.is_empty() {
+                    all = false;
+                }
+            }
+            if !groups.is_empty() {
+                jobs.push(Job { module: module.module.clone(), groups: if all { Vec::new() } else { groups } });
+            }
+        }
+        // 从没列出来过（多半是依赖没装）：不能悄悄漏掉，整套跑，准备步骤会装好
+        if only == Only::Changed && suite.modules.is_empty() && !suite.error.is_empty() {
+            jobs.push(Job::default());
+        }
+        if !jobs.is_empty() {
+            found.push((suite.name.clone(), jobs));
+        }
+    }
+    (total, found)
+}
+
+/// 跑一条、一个文件、一个模块，或没通过的、改动影响到的，记下结果。测试没过不算出错；没跑成时原因记进事件，再交给调用方。
 pub async fn run(app: &mut AppData, project: &Project, pick: &Pick, observer: &dyn Observer) -> Result<()> {
-    let outcome = async {
+    let mut what = described(pick);
+    // 中途没跑成的，前面已经跑完的照记
+    let mut done: Vec<(String, Vec<Job>, Ran)> = Vec::new();
+    let outcome: Result<()> = async {
         let manifest = manifest::load(&project.path)?.context("项目还没有测试清单，先让架构师整理")?;
         let _turn = turn::wait(app.root(), &project.id, UNIT_PICK, Queue::Tests, observer).await?;
-        let tracker = Tracker::start(app.root(), &project.id, UNIT_PICK, &key(&pick.suite, &pick.module, &pick.group, &pick.name));
-        let ran = execute(&project.path, &project.id, UNIT_PICK, &manifest, pick, &|l| tracker.line(l)).await?;
-        if ran.not_run.is_empty() {
+        let (expected, jobs) = match pick.only {
+            None => (0, vec![(pick.suite.clone(), vec![Job::of(pick)])]),
+            Some(only) => {
+                // 刚写的测试也要算进去；列不出来的（编译不过）照上次的列表跑，跑的时候会报出来
+                refresh(project).await?;
+                let (n, jobs) = selected(&view(app, project).await?, only);
+                if jobs.is_empty() {
+                    bail!("现在没有要跑的");
+                }
+                if n > 0 {
+                    what = format!("{what} {n} 条");
+                }
+                (n, jobs)
+            }
+        };
+        let tracker = match pick.only {
+            // 每次挑出来的不一样，不和上次比
+            Some(_) => Tracker::expecting(app.root(), &project.id, UNIT_PICK, expected as u64),
+            None => Tracker::start(app.root(), &project.id, UNIT_PICK, &key(&pick.suite, &pick.module, &pick.group, &pick.name)),
+        };
+        for (suite, jobs) in jobs {
+            let ran = execute(&project.path, &project.id, UNIT_PICK, &manifest, &suite, &jobs, &|l| tracker.line(l)).await?;
+            done.push((suite, jobs, ran));
+        }
+        if pick.only.is_none() && done.iter().all(|(_, _, ran)| ran.not_run.is_empty()) {
             tracker.finished()?;
         }
-        Ok(ran)
+        Ok(())
     }
     .await;
-    let what = described(pick);
-    let (ok, summary, detail) = match &outcome {
-        Err(e) => (false, format!("{what} 没跑成：{e:#}"), String::new()),
-        Ok(ran) => {
-            let mut results = read_results(app, project);
-            if pick.name.is_empty() && ran.not_run.is_empty() {
-                replace(&mut results, &pick.suite, &pick.module, &ran.seen);
-            } else {
-                for (module, group, name, one) in &ran.seen {
-                    results.insert(key(&pick.suite, module, group, name), one.clone());
-                }
-            }
-            write_results(app, project, &results)?;
-            let count = |r: &str| ran.seen.iter().filter(|(_, _, _, s)| s.result == r).count();
-            let mut parts = vec![format!("通过 {}", count(PASSED) + count(FLAKY)), format!("失败 {}", count(FAILED))];
-            for (label, n) in [("跳过", count(SKIPPED)), ("其中重跑后才通过", count(FLAKY))] {
-                if n > 0 {
-                    parts.push(format!("{label} {n}"));
-                }
-            }
-            if !ran.not_run.is_empty() {
-                (false, format!("{what}：{}", ran.not_run), ran.detail.clone())
-            } else if ran.seen.is_empty() {
-                // 命令正常结束也不能算通过
-                (false, format!("{what}：一条都没跑到"), ran.detail.clone())
-            } else {
-                (count(FAILED) == 0, format!("{what}：{}", parts.join("，")), if count(FAILED) > 0 { ran.detail.clone() } else { String::new() })
-            }
+    if !done.is_empty() {
+        let mut results = read_results(app, project);
+        for (suite, jobs, ran) in &done {
+            record(&mut results, suite, jobs, ran);
         }
+        write_results(app, project, &results)?;
+    }
+    let count = |r: &str| done.iter().flat_map(|(_, _, ran)| &ran.seen).filter(|(_, _, _, s)| s.result == r).count();
+    let mut parts = vec![format!("通过 {}", count(PASSED) + count(FLAKY)), format!("失败 {}", count(FAILED))];
+    for (label, n) in [("跳过", count(SKIPPED)), ("其中重跑后才通过", count(FLAKY))] {
+        if n > 0 {
+            parts.push(format!("{label} {n}"));
+        }
+    }
+    let parts = parts.join("，");
+    let some = done.iter().any(|(_, _, ran)| !ran.seen.is_empty());
+    let join = |f: fn(&Ran) -> &String, by: &str| done.iter().map(|(_, _, ran)| f(ran).as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(by);
+    let (not_run, detail) = (join(|r| &r.not_run, "；"), join(|r| &r.detail, "\n"));
+    let (ok, summary, detail) = match &outcome {
+        Err(e) if some => (false, format!("{what} 没跑完：{e:#}。已经跑到的：{parts}"), detail),
+        Err(e) => (false, format!("{what} 没跑成：{e:#}"), detail),
+        // 挑出来的可能分好几处，有的没跑成，别的结果也要说
+        Ok(()) if !not_run.is_empty() && some && pick.only.is_some() => (false, format!("{what}：{not_run}。已经跑到的：{parts}"), detail),
+        Ok(()) if !not_run.is_empty() => (false, format!("{what}：{not_run}"), detail),
+        // 命令正常结束也不能算通过
+        Ok(()) if !some => (false, format!("{what}：一条都没跑到"), detail),
+        Ok(()) => (count(FAILED) == 0, format!("{what}：{parts}"), if count(FAILED) > 0 { detail } else { String::new() }),
     };
     app.append_event(RAN, Some(&project.id), json!({"pick": pick, "ok": ok, "summary": summary, "detail": detail}))?;
     observer.changed();
-    outcome.map(|_| ())
+    outcome
+}
+
+/// 整个文件或模块跑过的整份换掉；指名的只改那几条，其中已经不在了的（改名、删掉）去掉。
+fn record(results: &mut Results, suite: &str, jobs: &[Job], ran: &Ran) {
+    for job in jobs {
+        let seen: Vec<_> = ran.seen.iter().filter(|(m, _, _, _)| *m == job.module).cloned().collect();
+        let named = |g: &str| job.groups.iter().find(|(x, _)| x == g).map_or(&[][..], |(_, names)| names);
+        let (some, whole): (Vec<_>, Vec<_>) = seen.into_iter().partition(|(_, g, _, _)| !ran.not_run.is_empty() || !named(g).is_empty());
+        replace(results, suite, &job.module, &whole);
+        if ran.not_run.is_empty() {
+            for (group, names) in job.groups.iter().filter(|(g, _)| some.iter().any(|(_, x, _, _)| x == g)) {
+                for name in names {
+                    results.remove(&key(suite, &job.module, group, name));
+                }
+            }
+        }
+        for (module, group, name, one) in some {
+            results.insert(key(suite, &module, &group, &name), one);
+        }
+    }
 }
 
 // ---- 起草和启用 ----
@@ -928,13 +1055,13 @@ async fn verify(root: &Path, project_id: &str, thread: &str, manifest: &Manifest
     // 挑依赖最少的模块里的一条，快一些
     let excluded = |l: &Listed| l.tests.first().is_none_or(|t| is_excluded(suite, &l.group, t));
     let first = listed.iter().filter(|l| !l.tests.is_empty() && !excluded(l)).min_by_key(|l| depends.get(&l.module).map_or(0, |d| d.len())).context("一个测试都没列出来")?;
-    let pick = Pick { suite: suite.name.clone(), module: first.module.clone(), group: first.group.clone(), name: first.tests[0].clone() };
-    let ran = execute(root, project_id, thread, manifest, &pick, &|_| {}).await?;
+    let pick = Pick { suite: suite.name.clone(), module: first.module.clone(), group: first.group.clone(), name: first.tests[0].clone(), only: None };
+    let ran = execute(root, project_id, thread, manifest, &suite.name, &[Job::of(&pick)], &|_| {}).await?;
     if ran.seen.is_empty() {
         bail!("单独跑 {} 时认不出结果。{}\n{}", described(&pick), ran.not_run, ran.detail);
     }
     let ghost = Pick { name: "crewforgeNoSuchTest".into(), ..pick };
-    let ran = execute(root, project_id, thread, manifest, &ghost, &|_| {}).await?;
+    let ran = execute(root, project_id, thread, manifest, &suite.name, &[Job::of(&ghost)], &|_| {}).await?;
     // 有的框架把“找不到这条”报成失败，那是对的；报成通过或跳过才说明认结果的办法不对
     if ran.seen.iter().any(|(_, _, _, s)| s.result != FAILED) {
         bail!("跑一条不存在的测试，结果却不是没跑到，说明认结果的办法不对");

@@ -1,7 +1,7 @@
 //! Maven（JUnit 5 + surefire）的内置配方。
 
 use super::manifest::{Suite, class_of};
-use super::{Batch, Listed, Pick};
+use super::{Batch, Job, Listed};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -176,22 +176,26 @@ fn method(line: &str) -> Option<String> {
 }
 
 /// 跑哪几次。登记了重跑的类单独跑，不让重跑影响别的测试。
-pub fn batches(suite: &Suite, dir: &Path, listed: &[Listed], pick: &Pick) -> Vec<Batch> {
-    let classes: Vec<&str> = listed.iter().filter(|l| l.module == pick.module && (pick.group.is_empty() || l.group == pick.group)).map(|l| l.group.as_str()).collect();
-    let (again, plain): (Vec<&str>, Vec<&str>) = classes.into_iter().partition(|c| suite.retry.contains_key(class_of(c)));
-    let whole = |c: &&str| suite.exclude.iter().any(|e| !e.contains('#') && class_of(e) == class_of(c));
-    let batch = |classes: &[&str], retry: Option<u32>| {
-        let mut select: Vec<String> = if pick.name.is_empty() { classes.iter().map(|c| c.to_string()).collect() } else { vec![format!("{}#{}", classes[0], pick.name)] };
-        // 指名要跑的那条照跑；跑一个文件或模块时去掉登记过的
-        if pick.name.is_empty() {
-            select.extend(suite.exclude.iter().filter(|e| e.contains('#') && classes.iter().any(|c| class_of(c) == class_of(e))).map(|e| format!("!{e}")));
-        }
+pub fn batches(suite: &Suite, dir: &Path, listed: &[Listed], job: &Job) -> Vec<Batch> {
+    // 整个模块：登记过整个不跑的类去掉；指名的照跑
+    let whole = |c: &str| suite.exclude.iter().any(|e| !e.contains('#') && class_of(e) == class_of(c));
+    let of_module: Vec<(String, Vec<String>)>;
+    let classes = if job.groups.is_empty() {
+        of_module = listed.iter().filter(|l| l.module == job.module && !whole(&l.group)).map(|l| (l.group.clone(), Vec::new())).collect();
+        &of_module
+    } else {
+        &job.groups
+    };
+    let batch = |classes: &[&(String, Vec<String>)], retry: Option<u32>| {
+        let mut select: Vec<String> = classes.iter().map(|(c, names)| if names.is_empty() { c.clone() } else { format!("{c}#{}", names.join("+")) }).collect();
+        // 指名要跑的那条照跑；跑整个文件时去掉登记过的
+        select.extend(suite.exclude.iter().filter(|e| e.contains('#') && classes.iter().any(|(c, names)| names.is_empty() && class_of(c) == class_of(e))).map(|e| format!("!{e}")));
         let mut argv = if !suite.program.is_empty() { suite.program.clone() } else { vec![if dir.join("mvnw").is_file() { "./mvnw" } else { "mvn" }.to_string()] };
         argv.push("-B".into());
         argv.extend(suite.args.iter().cloned());
         argv.push("test".into());
-        if !pick.module.is_empty() {
-            argv.extend(["-pl".into(), pick.module.clone(), "-am".into()]);
+        if !job.module.is_empty() {
+            argv.extend(["-pl".into(), job.module.clone(), "-am".into()]);
         }
         argv.push(format!("-Dtest={}", select.join(",")));
         argv.push("-Dsurefire.failIfNoSpecifiedTests=false".into());
@@ -200,13 +204,13 @@ pub fn batches(suite: &Suite, dir: &Path, listed: &[Listed], pick: &Pick) -> Vec
         }
         Batch { argv }
     };
+    let (again, plain): (Vec<_>, Vec<_>) = classes.iter().partition(|(c, _)| suite.retry.contains_key(class_of(c)));
     let mut found = Vec::new();
-    let plain: Vec<&str> = plain.into_iter().filter(|c| !pick.group.is_empty() || !whole(c)).collect();
     if !plain.is_empty() {
         found.push(batch(&plain, None));
     }
     for class in again {
-        found.push(batch(&[class], suite.retry.get(class_of(class)).copied()));
+        found.push(batch(&[class], suite.retry.get(class_of(&class.0)).copied()));
     }
     found
 }

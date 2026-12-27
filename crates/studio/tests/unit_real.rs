@@ -62,7 +62,7 @@ impl Fixture {
     }
 
     async fn run(&mut self, module: &str, group: &str, name: &str) -> String {
-        let pick = Pick { suite: "测".into(), module: module.into(), group: group.into(), name: name.into() };
+        let pick = Pick { suite: "测".into(), module: module.into(), group: group.into(), name: name.into(), only: None };
         let _ = unit::run(&mut self.app, &self.project, &pick, &Quiet).await;
         unit::view(&self.app, &self.project).await.unwrap().last.unwrap().summary
     }

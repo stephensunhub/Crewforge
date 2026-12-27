@@ -67,7 +67,7 @@ for p in picks:
     if not os.path.exists(path): continue
     out = ''
     for m in re.findall(r'@Test\s+void (\w+)', open(path).read()):
-        if only and m != only or f"{cls.split('.')[-1]}#{m}" in skip: continue
+        if only and m not in only.split('+') or f"{cls.split('.')[-1]}#{m}" in skip: continue
         inner = ''
         if 'bad' in m: inner = '<failure message="expected 4 but was 2, pw ' + os.environ.get('DB_PASSWORD', '') + '">at line 12</failure>'; code = 1
         if 'flaky' in m: inner = '<flakyFailure message="first try"/>' if 'surefire.rerunFailingTestsCount' in args else '<failure message="first try"/>'
@@ -142,7 +142,7 @@ impl Fixture {
     }
 
     async fn run(&mut self, module: &str, group: &str, name: &str) -> anyhow::Result<()> {
-        let pick = Pick { suite: "后端".into(), module: module.into(), group: group.into(), name: name.into() };
+        let pick = Pick { suite: "后端".into(), module: module.into(), group: group.into(), name: name.into(), only: None };
         unit::run(&mut self.app, &self.project, &pick, &Quiet).await
     }
 
@@ -417,7 +417,7 @@ async fn vitest_tests_can_be_seen_and_run_one_by_one() {
     let view = unit::view(&f.app, &f.project).await.unwrap();
     assert_eq!(all(&view), [row("src/a.test.ts", "金额 > 加法 (a + b)?", ""), row("src/a.test.ts", "金额 > 减法 1/2", ""), row("src/a.test.ts", "顶层", ""), row("src/lib/src/a.test.ts", "金额 > 加法 (a + b)?", "")], "{}", view.suites[0].error);
 
-    let pick = |group: &str, name: &str| Pick { suite: "网页".into(), module: String::new(), group: group.into(), name: name.into() };
+    let pick = |group: &str, name: &str| Pick { suite: "网页".into(), module: String::new(), group: group.into(), name: name.into(), only: None };
     unit::run(&mut f.app, &f.project, &pick("src/a.test.ts", "金额 > 加法 (a + b)?"), &Quiet).await.unwrap();
     let view = unit::view(&f.app, &f.project).await.unwrap();
     assert_eq!(all(&view).iter().map(|t| t.2.as_str()).collect::<Vec<_>>(), ["通过", "", "", ""], "没选中的、路径相近的别的文件都不算");
@@ -459,4 +459,81 @@ async fn vitest_tests_can_be_seen_and_run_one_by_one() {
     write(&web, "src/a.test.ts", "金额 > 慢 = failed\n金额 > 快 = passed\n");
     unit::run(&mut f.app, &f.project, &pick("", ""), &Quiet).await.unwrap();
     assert_eq!(f.last().await.summary, "网页：通过 2，失败 0");
+}
+
+/// 只跑没通过的、只跑改动影响到的：几处合在一次点击里，命令尽量少，没挑中的不跑。
+#[tokio::test]
+async fn only_failed_or_only_affected_tests_can_be_run() {
+    use unit::Only;
+    let mut manifest = maven();
+    manifest["suites"][1] = serde_json::json!({"name": "网页", "framework": "vitest", "dir": "web"});
+    let mut f = fixture();
+    let web = f.project.path.join("web");
+    write(&f.project.path, ".gitignore", "target/\n*.log\nnode_modules/\nbroken\n");
+    write(&web, "node_modules/.bin/vitest", VITEST);
+    write(&web, "src/a.test.ts", "甲 = passed\n乙 = failed\n丙 = failed\n");
+    write(&web, "src/b.test.ts", "丁 = passed\n");
+    write(&f.project.path, "order/src/test/java/demo/MoreTest.java", &class("MoreTest", &["bad1", "bad2", "fine"]));
+    write(&f.project.path, "unit-tests.json", &manifest.to_string());
+    commit(&f.project.path);
+    let only = |o: Only| Pick { only: Some(o), ..Default::default() };
+    let web_calls = |f: &Fixture| std::fs::read_to_string(f.project.path.join("web/vitest.log")).unwrap_or_default().lines().filter(|l| l.starts_with("[\"run")).map(str::to_string).collect::<Vec<_>>();
+    let reset = |f: &Fixture| for x in ["calls.log", "web/vitest.log"] { let _ = std::fs::remove_file(f.project.path.join(x)); };
+
+    // 都没跑过：等于跑全部，每个模块一次（登记了重跑的类另算）
+    unit::run(&mut f.app, &f.project, &only(Only::Changed), &Quiet).await.unwrap();
+    assert_eq!(f.last().await.summary, "改动影响到的和没跑过的 11 条：通过 6，失败 5，其中重跑后才通过 1");
+    assert_eq!((f.calls().len(), web_calls(&f).len()), (3, 1), "{:?}", f.calls());
+    assert!(unit::run(&mut f.app, &f.project, &only(Only::Changed), &Quiet).await.unwrap_err().to_string().contains("现在没有要跑的"));
+
+    reset(&f);
+    unit::run(&mut f.app, &f.project, &only(Only::Failed), &Quiet).await.unwrap();
+    assert_eq!(f.last().await.summary, "没通过的 5 条：通过 0，失败 5");
+    let calls = f.calls();
+    assert!(calls.len() == 1 && calls[0].contains("-Dtest=demo.MoreTest#bad1+bad2,demo.OrderTest#bad "), "{calls:?}");
+    assert!(web_calls(&f).len() == 1 && web_calls(&f)[0].contains("^(乙|丙)$"), "{:?}", web_calls(&f));
+
+    // 改好一条、删掉一条：结果跟着变，删掉的不再列
+    write(&f.project.path, "order/src/test/java/demo/MoreTest.java", &class("MoreTest", &["bad1", "fine"]));
+    write(&web, "src/a.test.ts", "甲 = passed\n乙 = passed\n丙 = failed\n");
+    unit::run(&mut f.app, &f.project, &only(Only::Failed), &Quiet).await.unwrap();
+    assert_eq!(f.last().await.summary, "没通过的 5 条：通过 1，失败 3");
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    let more = view.suites[0].modules[1].groups.iter().find(|g| g.group == "demo.MoreTest").unwrap();
+    assert_eq!(more.tests.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["bad1", "fine"]);
+
+    // 改了 common：common 和用到它的 order 都要跑，网页不用；登记过跳过的 known 不算
+    unit::run(&mut f.app, &f.project, &only(Only::Changed), &Quiet).await.unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    write(&f.project.path, "common/src/main/java/demo/Math.java", "class Math { int y; }\n");
+    reset(&f);
+    unit::run(&mut f.app, &f.project, &only(Only::Changed), &Quiet).await.unwrap();
+    assert_eq!(f.last().await.summary, "改动影响到的和没跑过的 6 条：通过 4，失败 2，其中重跑后才通过 1");
+    assert!(web_calls(&f).is_empty() && f.calls().iter().any(|c| c.contains("-pl common")) && f.calls().iter().any(|c| c.contains("-pl order")));
+
+    // 编译不过：写明，已有的结果不动
+    write(&f.project.path, "broken", "");
+    unit::run(&mut f.app, &f.project, &only(Only::Failed), &Quiet).await.unwrap();
+    let last = f.last().await;
+    assert!(!last.ok && last.summary.contains("编译没通过"), "{last:?}");
+    assert_eq!(f.test("demo.OrderTest", "bad").await.result, "失败");
+}
+
+/// 依赖没装、列不出来的那一套不能悄悄漏掉：装好再跑。
+#[tokio::test]
+async fn a_suite_that_could_not_be_listed_is_not_left_out() {
+    let mut f = fixture();
+    let web = f.project.path.join("web");
+    write(&f.project.path, ".gitignore", "*.log\nnode_modules/\n");
+    write(&web, "tool", VITEST);
+    write(&web, "src/a.test.ts", "甲 = passed\n乙 = failed\n");
+    let prepare = "mkdir -p node_modules/.bin && cp tool node_modules/.bin/vitest";
+    write(&f.project.path, "unit-tests.json", &serde_json::json!({"suites": [{"name": "网页", "framework": "vitest", "dir": "web", "prepare": [prepare]}]}).to_string());
+    commit(&f.project.path);
+    unit::refresh(&f.project).await.unwrap();
+    assert!(unit::view(&f.app, &f.project).await.unwrap().suites[0].error.contains("还没有装 vitest"));
+    unit::run(&mut f.app, &f.project, &Pick { only: Some(unit::Only::Changed), ..Default::default() }, &Quiet).await.unwrap();
+    assert_eq!(f.last().await.summary, "改动影响到的和没跑过的：通过 1，失败 1");
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    assert!(view.suites[0].error.is_empty() && view.suites[0].modules[0].groups[0].tests.len() == 2, "{}", view.suites[0].error);
 }

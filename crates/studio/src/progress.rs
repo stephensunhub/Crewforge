@@ -26,6 +26,8 @@ pub struct Progress {
     pub heard: i64,
     /// 上次完整跑完的
     pub last: Option<Last>,
+    /// 这次一共要跑多少条；事先不知道是 0
+    pub expected: u64,
     /// 当前这一段由汇总或累计数给出的条数，避免重复算
     #[serde(skip)]
     part: (u64, u64),
@@ -60,6 +62,15 @@ impl Tracker {
         let last = read(&file).remove(what);
         RUNNING.lock().unwrap().insert(key.clone(), Progress { started: at, heard: at, last, ..Default::default() });
         Self { key, file, what: what.into() }
+    }
+
+    /// 事先知道要跑多少条，不和上次比，也不留给下次。
+    pub(crate) fn expecting(root: &Path, project_id: &str, thread: &str, expected: u64) -> Self {
+        let tracker = Self::start(root, project_id, thread, "");
+        if let Some(p) = RUNNING.lock().unwrap().get_mut(&tracker.key) {
+            p.expected = expected;
+        }
+        tracker
     }
 
     pub(crate) fn line(&self, line: &str) {
