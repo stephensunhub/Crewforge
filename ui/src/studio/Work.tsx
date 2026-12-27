@@ -72,7 +72,7 @@ export function itemName(view: Detail["view"], item: string): string {
 }
 
 /** item："req" 需求本身；"design"；"task:编号"；"case:编号"。 */
-export function RequirementView({ detail, item, onPick, onImplementTask }: { detail: Detail; item: string; onPick: (item: string) => void; /** 只做这一个任务 */ onImplementTask: (task: string) => void }) {
+export function RequirementView({ detail, item, onPick, onOpenUnit, onImplementTask }: { detail: Detail; item: string; onPick: (item: string) => void; /** 打开单元测试页，看这个需求的工作区 */ onOpenUnit: () => void; /** 只做这一个任务 */ onImplementTask: (task: string) => void }) {
   const { view, maps } = detail;
   const [tab, setTab] = useState<Tab>("需求");
   const [mode, setMode] = useState<"text" | "map">("text");
@@ -147,6 +147,7 @@ export function RequirementView({ detail, item, onPick, onImplementTask }: { det
           <b>{item === "req" ? `${view.summary.id} ${view.summary.name}` : itemName(view, item)}</b>
           <span className="hint">{item === "req" ? <><StateIcon name={{ M: "level-m", L: "level-l", 高风险: "alert", 架构: "arch" }[view.summary.level] ?? "dot"} label={`级别：${view.summary.level}`} /> · 分支 {view.branch}</> : `需求 ${view.summary.id} ${view.summary.name}`}</span>
         </div>
+        {["实施中", "测试", "待审"].includes(view.summary.status) && <button className="btn" onClick={onOpenUnit} title="在这个需求自己的工作区里，只跑它影响到的单元测试"><StateIcon name="bolt" /> 跑它的单元测试</button>}
         {docs && <ViewToggle mode={mode} onChange={setMode} />}
       </div>
       {item === "req" && view.summary.status !== "已拆分" && view.summary.status !== "已撤掉" && <Progress status={view.summary.status} level={view.summary.level} />}

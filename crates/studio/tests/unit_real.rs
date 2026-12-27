@@ -54,7 +54,7 @@ impl Fixture {
     async fn listed(&self) -> Vec<String> {
         let first = unit::view(&self.app, &self.project).await.unwrap();
         assert!(first.suites[0].listing && first.suites[0].modules.is_empty(), "第一次先不等，后台列");
-        assert!(unit::refresh(&self.project).await.unwrap());
+        assert!(unit::refresh(&self.app, &self.project, "").await.unwrap());
         let view = unit::view(&self.app, &self.project).await.unwrap();
         let s = &view.suites[0];
         assert!(!s.listing && s.error.is_empty(), "{}", s.error);
@@ -62,7 +62,7 @@ impl Fixture {
     }
 
     async fn run(&mut self, module: &str, group: &str, name: &str) -> String {
-        let pick = Pick { suite: "测".into(), module: module.into(), group: group.into(), name: name.into(), only: None };
+        let pick = Pick { suite: "测".into(), module: module.into(), group: group.into(), name: name.into(), ..Default::default() };
         let _ = unit::run(&mut self.app, &self.project, &pick, &Quiet).await;
         unit::view(&self.app, &self.project).await.unwrap().last.unwrap().summary
     }
@@ -95,7 +95,7 @@ async fn cargo_workspaces_keep_same_named_tests_apart() {
 
     // 改到一半编译不过：列表留着上次的，写明没更新成；跑起来说清楚，不算通过
     std::fs::write(f.project.path.join("b/src/lib.rs"), "fn broken( {\n").unwrap();
-    unit::refresh(&f.project).await.unwrap();
+    unit::refresh(&f.app, &f.project, "").await.unwrap();
     let view = unit::view(&f.app, &f.project).await.unwrap();
     assert!(view.suites[0].modules.len() == 2 && view.suites[0].error.contains("列表没更新成"), "{}", view.suites[0].error);
     assert!(f.run("b", "lib", "tests::same").await.contains("编译没通过"));

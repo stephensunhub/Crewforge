@@ -1383,7 +1383,7 @@ async fn a_scaffold_comes_with_a_verified_test_manifest() {
         assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
         if want_ready {
             // 测试列表在后台更新，这里等它列完
-            unit::refresh(&f.project).await.unwrap();
+            unit::refresh(&f.app, &f.project, "").await.unwrap();
         }
         let view = unit::view(&f.app, &f.project).await.unwrap();
         assert_eq!(view.ready, want_ready);

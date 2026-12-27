@@ -58,6 +58,9 @@ pub struct Pick {
     /// 不指哪一处，由系统在全部测试里挑；这时上面几项都不用写
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Only>,
+    /// 在哪个需求（001）或对话（v1）的工作区里跑；空是项目主目录
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -65,7 +68,7 @@ pub struct Pick {
 pub enum Only {
     /// 没通过的
     Failed,
-    /// 改动影响到的，和还没跑过的
+    /// 改动影响到的，和还没跑过的（在需求的工作区里，是这个需求影响到的）
     Changed,
 }
 
@@ -105,17 +108,19 @@ fn key(suite: &str, module: &str, group: &str, name: &str) -> String {
     [suite, module, group, name].join("\u{1f}")
 }
 
-fn results_path(app: &AppData, project: &Project) -> PathBuf {
-    app.root().join("unit").join(format!("{}.json", project.id))
+/// 主目录和每个工作区各记各的：代码不同，结果不能混。
+fn results_path(app: &AppData, project: &Project, workspace: &str) -> PathBuf {
+    let name = if workspace.is_empty() { project.id.clone() } else { format!("{}@{workspace}", project.id) };
+    app.root().join("unit").join(format!("{name}.json"))
 }
 
-fn read_results(app: &AppData, project: &Project) -> Results {
+fn read_results(app: &AppData, project: &Project, workspace: &str) -> Results {
     // 坏了或没有就当没跑过，重跑就有
-    std::fs::read_to_string(results_path(app, project)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    std::fs::read_to_string(results_path(app, project, workspace)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn write_results(app: &AppData, project: &Project, results: &Results) -> Result<()> {
-    let path = results_path(app, project);
+fn write_results(app: &AppData, project: &Project, workspace: &str, results: &Results) -> Result<()> {
+    let path = results_path(app, project, workspace);
     std::fs::create_dir_all(path.parent().context("无效的路径")?)?;
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, serde_json::to_string(results)?)?;
@@ -140,12 +145,18 @@ pub struct TestView {
     pub stale: bool,
     /// 登记过、跑整个文件时会跳过
     pub excluded: bool,
+    /// 改动影响到、还没重跑，或还没跑过
+    pub affected: bool,
+    /// 在需求的工作区里，这个模块没改过，沿用主目录的结果
+    pub inherited: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GroupView {
     pub group: String,
     pub tests: Vec<TestView>,
+    /// 在需求的工作区里，这个模块没改过
+    pub untouched: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,6 +176,62 @@ pub struct SuiteView {
     pub listing: bool,
     /// 列不出来的原因
     pub error: String,
+    /// 在需求的工作区里，这一套的代码有没有改过；主目录总是 true
+    pub touched: bool,
+}
+
+/// 能在哪里跑：主目录之外，还没结束的需求和对话。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Place {
+    pub workspace: String,
+    pub label: String,
+}
+
+pub async fn places(app: &AppData, project: &Project) -> Result<Vec<Place>> {
+    let mut found = Vec::new();
+    let has = |w: &str| crate::files::root_of(app.root(), project, w).is_ok();
+    for r in flow::list(app.root(), project)? {
+        if ![flow::DONE, flow::DIVIDED, flow::WITHDRAWN].contains(&r.status.as_str()) && has(&r.id) {
+            found.push(Place { label: format!("需求 {} {}", r.id, r.name), workspace: r.id });
+        }
+    }
+    // 对话合并之后还开着，没有新改动就和主目录一样，不用列
+    if let Some(chat) = crate::vibe::open(app, project)?.filter(|c| has(c)) {
+        if !changed_files(app, project, &chat).await?.is_empty() {
+            found.push(Place { label: format!("对话 {chat}"), workspace: chat });
+        }
+    }
+    Ok(found)
+}
+
+/// 工作区和主分支现在的代码有哪些文件不同，含没提交的和新文件。
+async fn changed_files(app: &AppData, project: &Project, workspace: &str) -> Result<Vec<String>> {
+    let root = crate::files::root_of(app.root(), project, workspace)?;
+    let base = git(&project.path, &["rev-parse", "HEAD"]).await?;
+    let diff = git(&root, &["diff", "--name-only", "--no-renames", &base]).await?;
+    let new = git(&root, &["ls-files", "--others", "--exclude-standard"]).await?;
+    Ok(diff.lines().chain(new.lines()).map(str::to_string).collect())
+}
+
+/// 在需求或对话的工作区里看：代码在哪，和主分支有哪些不同。
+struct Branch {
+    root: PathBuf,
+    changed: Vec<String>,
+}
+
+impl Branch {
+    async fn open(app: &AppData, project: &Project, workspace: &str) -> Result<Option<Self>> {
+        if workspace.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Self { root: crate::files::root_of(app.root(), project, workspace)?, changed: changed_files(app, project, workspace).await? }))
+    }
+
+    /// 这一套的目录里改过的文件，相对这个目录。
+    fn inside(&self, suite: &Suite) -> Vec<&str> {
+        let dir = suite.dir.trim_start_matches("./").trim_end_matches('/');
+        self.changed.iter().filter_map(|f| if dir == "." || dir.is_empty() { Some(f.as_str()) } else { f.strip_prefix(dir)?.strip_prefix('/') }).collect()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -210,35 +277,47 @@ fn events_of(app: &AppData, project: &Project) -> Result<Vec<Event>> {
 }
 
 pub async fn view(app: &AppData, project: &Project) -> Result<View> {
+    view_in(app, project, "").await
+}
+
+/// `workspace` 空是主目录；否则看这个需求或对话的代码，没改过的模块沿用主目录的结果。
+pub async fn view_in(app: &AppData, project: &Project, workspace: &str) -> Result<View> {
+    let branch = Branch::open(app, project, workspace).await?;
     let events = events_of(app, project)?;
     let text = |e: &Event, k: &str| e.data[k].as_str().unwrap_or_default().to_string();
     let mut view = View { wired: crate::implement::unit_command(&project.path).ok().flatten().is_some(), ..Default::default() };
     // 起草之后还没启用的才要确认；启用没成的，草稿还在，附上原因
     let step = events.iter().rev().find(|e| [DRAFTED, DRAFT_FAILED, ENABLED, REFUSED].contains(&e.kind.as_str()));
-    if let Some(e) = step.filter(|e| e.kind != ENABLED) {
+    if let Some(e) = step.filter(|e| e.kind != ENABLED && branch.is_none()) {
         view.error = text(e, "error");
         let drafted = events.iter().rev().take_while(|e| e.kind != ENABLED).find(|e| e.kind == DRAFTED);
         view.draft = drafted.and_then(|e| serde_json::from_value(e.data["manifest"].clone()).ok());
         view.compared = drafted.and_then(|e| serde_json::from_value(e.data["compared"].clone()).ok());
     }
-    view.last = events.iter().rev().find(|e| e.kind == RAN).map(|e| Last { at: e.at, ok: e.data["ok"] == true, summary: text(e, "summary"), detail: text(e, "detail") });
-    let manifest = match manifest::load(&project.path) {
+    view.last = events.iter().rev().find(|e| e.kind == RAN && e.data["pick"]["workspace"].as_str().unwrap_or_default() == workspace).map(|e| Last { at: e.at, ok: e.data["ok"] == true, summary: text(e, "summary"), detail: text(e, "detail") });
+    let manifest = match manifest::load(branch.as_ref().map_or(&project.path, |b| &b.root)) {
         Ok(Some(m)) => m,
-        Ok(None) => return Ok(view),
+        Ok(None) => {
+            if branch.is_some() {
+                view.error = "这个分支里还没有测试清单：它是在主分支启用清单之前建的。需求下次开始实施或合并前会并入主分支，之后就有了。".into();
+            }
+            return Ok(view);
+        }
         Err(e) => {
             view.error = format!("{e:#}");
             return Ok(view);
         }
     };
     view.ready = true;
-    if let Some(from) = &manifest.from {
+    if let Some(from) = manifest.from.as_ref().filter(|_| branch.is_none()) {
         if script_version(project, &from.script).await != from.version {
             view.script_changed = from.script.clone();
         }
     }
-    let results = read_results(app, project);
+    let main = read_results(app, project, "");
+    let own = branch.as_ref().map(|b| (b, read_results(app, project, workspace)));
     for suite in &manifest.suites {
-        view.suites.push(suite_view(project, suite, &results).await);
+        view.suites.push(suite_view(project, suite, &main, own.as_ref().map(|(b, r)| (*b, r))).await);
     }
     Ok(view)
 }
@@ -247,22 +326,34 @@ async fn script_version(project: &Project, script: &str) -> String {
     git(&project.path, &["hash-object", "--", script]).await.unwrap_or_default()
 }
 
-async fn suite_view(project: &Project, suite: &Suite, results: &Results) -> SuiteView {
-    let mut view = SuiteView { name: suite.name.clone(), framework: suite.framework.clone(), supported: suite.supported(), modules: Vec::new(), listing: false, error: String::new() };
+/// `own`：在工作区里看时，它的代码和它自己的结果。
+async fn suite_view(project: &Project, suite: &Suite, main: &Results, own: Option<(&Branch, &Results)>) -> SuiteView {
+    let results = own.map_or(main, |(_, r)| r);
+    let mut view = SuiteView { name: suite.name.clone(), framework: suite.framework.clone(), supported: suite.supported(), modules: Vec::new(), listing: false, error: String::new(), touched: own.is_none_or(|(b, _)| !b.inside(suite).is_empty()) };
     if !view.supported {
         return view;
     }
-    let dir = project.path.join(&suite.dir);
+    let dir = listing_dir(project, suite, own.map(|(b, _)| b));
     let (listed, error, stale) = listed_now(suite, &dir).await;
     view.error = error;
     view.listing = stale;
     let changed = last_changes(suite, &dir, &listed).await;
+    // 需求改到的模块，连同用到它们的
+    let touched: Option<BTreeSet<String>> = own.map(|(b, _)| {
+        let files = b.inside(suite);
+        let names: BTreeSet<String> = listed.iter().map(|l| l.module.clone()).collect();
+        if suite.framework != "maven" {
+            return if files.is_empty() { BTreeSet::new() } else { names };
+        }
+        let direct = |m: &String| files.iter().any(|f| m.is_empty() || f.strip_prefix(m.as_str()).is_some_and(|r| r.starts_with('/')));
+        maven::depends(&dir, &maven::modules(&dir)).into_iter().filter(|(_, used)| used.iter().any(direct)).map(|(m, _)| m).collect()
+    });
     let mut modules: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
     for l in listed {
         modules.entry(l.module).or_default().insert(l.group, l.tests);
     }
     // 继承来的测试源码里看不出，跑过才知道
-    for k in results.keys() {
+    for k in results.keys().chain(main.keys()) {
         let parts: Vec<&str> = k.split('\u{1f}').collect();
         let [s, m, g, n] = parts[..] else { continue };
         if s == suite.name {
@@ -275,18 +366,25 @@ async fn suite_view(project: &Project, suite: &Suite, results: &Results) -> Suit
     }
     for (module, groups) in modules {
         let since = changed.get(&module).copied().unwrap_or(0);
+        let same = touched.as_ref().is_some_and(|t| !t.contains(&module));
         let groups = groups
             .into_iter()
             .map(|(group, tests)| {
                 let tests = tests
                     .into_iter()
                     .map(|name| {
-                        let saved = results.get(&key(&suite.name, &module, &group, &name)).cloned().unwrap_or_default();
+                        let k = key(&suite.name, &module, &group, &name);
+                        let mine = results.get(&k).cloned().unwrap_or_default();
                         let excluded = is_excluded(suite, &group, &name);
-                        TestView { stale: saved.at > 0 && saved.at < since, result: saved.result, at: saved.at, ms: saved.ms, message: saved.message, excluded, name }
+                        // 没改过的模块和主目录的代码一样：谁跑得晚用谁的，都没跑过也不算这个需求影响到的
+                        let theirs = if same { main.get(&k).cloned().unwrap_or_default() } else { Saved::default() };
+                        let inherited = same && theirs.at >= mine.at;
+                        let saved = if inherited { theirs } else { mine };
+                        let stale = !same && saved.at > 0 && saved.at < since;
+                        TestView { stale, affected: !excluded && !same && (stale || saved.result.is_empty()), inherited: inherited && saved.at > 0, result: saved.result, at: saved.at, ms: saved.ms, message: saved.message, excluded, name }
                     })
                     .collect();
-                GroupView { group, tests }
+                GroupView { group, tests, untouched: same }
             })
             .collect();
         view.modules.push(ModuleView { module, groups });
@@ -347,12 +445,22 @@ async fn listed_now(suite: &Suite, dir: &Path) -> (Vec<Listed>, String, bool) {
     }
 }
 
+/// 列测试看哪个目录：这一套没改过时用主目录的，工作区里多半还没装依赖。
+fn listing_dir(project: &Project, suite: &Suite, branch: Option<&Branch>) -> PathBuf {
+    match branch {
+        Some(b) if suite.framework == "maven" || !b.inside(suite).is_empty() => b.root.join(&suite.dir),
+        _ => project.path.join(&suite.dir),
+    }
+}
+
 /// 把过时的列表重新列一遍；页面看到 `listing` 时由宿主在后台调。返回有没有更新（正在列的不重复列）。
-pub async fn refresh(project: &Project) -> Result<bool> {
-    let Some(manifest) = manifest::load(&project.path)? else { return Ok(false) };
+pub async fn refresh(app: &AppData, project: &Project, workspace: &str) -> Result<bool> {
+    let branch = Branch::open(app, project, workspace).await?;
+    let root = branch.as_ref().map_or(&project.path, |b| &b.root);
+    let Some(manifest) = manifest::load(root)? else { return Ok(false) };
     let mut done = false;
     for suite in manifest.suites.iter().filter(|s| s.supported() && s.framework != "maven") {
-        let dir = project.path.join(&suite.dir);
+        let dir = listing_dir(project, suite, branch.as_ref());
         if !listed_now(suite, &dir).await.2 {
             continue;
         }
@@ -361,7 +469,7 @@ pub async fn refresh(project: &Project) -> Result<bool> {
             continue;
         }
         // 编译可能要用到清单里的环境变量；取不到也先试着列
-        let envs = environment(&project.path, &manifest).await.map(|(all, _)| all).unwrap_or_default();
+        let envs = environment(root, &manifest).await.map(|(all, _)| all).unwrap_or_default();
         let _ = list(suite, &dir, &envs).await;
         LISTING.lock().unwrap().remove(&key);
         done = true;
@@ -437,6 +545,7 @@ async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifes
     }
     let dir = root.join(&suite.dir);
     let (_stoppable, signal) = session::Stoppable::register(project_id, thread);
+    let started = millis(SystemTime::now());
     let work = async {
         let (envs, hidden) = environment(root, manifest).await?;
         for command in &suite.prepare {
@@ -455,6 +564,8 @@ async fn execute(root: &Path, project_id: &str, thread: &str, manifest: &Manifes
                 }
             }
         }
+        // 按开始的时间记：跑的过程中改了代码的，照样标成改过没再跑
+        all.seen.iter_mut().for_each(|(_, _, _, s)| s.at = started);
         Ok(all)
     };
     tokio::select! {
@@ -641,7 +752,7 @@ impl Whole {
             found.push((suite, module, all));
         }
         // 读完报告再一次改好，期间单独跑的结果不会被盖掉
-        let mut results = read_results(app, project);
+        let mut results = read_results(app, project, "");
         for (suite, module, all) in found {
             replace(&mut results, suite, module, &all);
         }
@@ -657,7 +768,7 @@ impl Whole {
                 Err(e) => wrong.push(format!("{suite}：{e:#}")),
             }
         }
-        write_results(app, project, &results)?;
+        write_results(app, project, "", &results)?;
         if !wrong.is_empty() {
             bail!("整套跑完了，但有的测试没取到每条的结果。{}", wrong.join("\n"));
         }
@@ -699,13 +810,13 @@ fn described(pick: &Pick) -> String {
     }
 }
 
-/// 没通过的，或改动影响到的（连同还没跑过的）有哪些，按测试集和模块归好。登记过跳过的不算改动影响到的。
+/// 没通过的，或改动影响到的（连同还没跑过的）有哪些，按测试集和模块归好；连同条数，说不准时是 0。登记过跳过的不算改动影响到的。
 fn selected(view: &View, only: Only) -> (usize, Vec<(String, Vec<Job>)>) {
     let want = |t: &TestView| match only {
         Only::Failed => t.result == FAILED,
-        Only::Changed => !t.excluded && (t.stale || t.result.is_empty()),
+        Only::Changed => t.affected,
     };
-    let (mut total, mut found) = (0, Vec::new());
+    let (mut total, mut found, mut unknown) = (0, Vec::new(), false);
     for suite in view.suites.iter().filter(|s| s.supported) {
         let mut jobs = Vec::new();
         for module in &suite.modules {
@@ -718,7 +829,7 @@ fn selected(view: &View, only: Only) -> (usize, Vec<(String, Vec<Job>)>) {
                     // 整个文件都要跑就不逐条列名字
                     groups.push((g.group.clone(), if whole { Vec::new() } else { names }));
                     all &= whole;
-                } else if g.tests.is_empty() && only == Only::Changed {
+                } else if g.tests.is_empty() && only == Only::Changed && !g.untouched {
                     // 测试是继承来的，跑过才知道有哪些
                     groups.push((g.group.clone(), Vec::new()));
                 } else if !whole || g.tests.is_empty() {
@@ -730,14 +841,15 @@ fn selected(view: &View, only: Only) -> (usize, Vec<(String, Vec<Job>)>) {
             }
         }
         // 从没列出来过（多半是依赖没装）：不能悄悄漏掉，整套跑，准备步骤会装好
-        if only == Only::Changed && suite.modules.is_empty() && !suite.error.is_empty() {
+        if only == Only::Changed && suite.touched && suite.modules.is_empty() && !suite.error.is_empty() {
             jobs.push(Job::default());
+            unknown = true;
         }
         if !jobs.is_empty() {
             found.push((suite.name.clone(), jobs));
         }
     }
-    (total, found)
+    (if unknown { 0 } else { total }, found)
 }
 
 /// 跑一条、一个文件、一个模块，或没通过的、改动影响到的，记下结果。测试没过不算出错；没跑成时原因记进事件，再交给调用方。
@@ -746,14 +858,15 @@ pub async fn run(app: &mut AppData, project: &Project, pick: &Pick, observer: &d
     // 中途没跑成的，前面已经跑完的照记
     let mut done: Vec<(String, Vec<Job>, Ran)> = Vec::new();
     let outcome: Result<()> = async {
-        let manifest = manifest::load(&project.path)?.context("项目还没有测试清单，先让架构师整理")?;
+        let root = crate::files::root_of(app.root(), project, &pick.workspace)?;
         let _turn = turn::wait(app.root(), &project.id, UNIT_PICK, Queue::Tests, observer).await?;
+        let manifest = manifest::load(&root)?.context("这里还没有测试清单")?;
         let (expected, jobs) = match pick.only {
             None => (0, vec![(pick.suite.clone(), vec![Job::of(pick)])]),
             Some(only) => {
                 // 刚写的测试也要算进去；列不出来的（编译不过）照上次的列表跑，跑的时候会报出来
-                refresh(project).await?;
-                let (n, jobs) = selected(&view(app, project).await?, only);
+                refresh(app, project, &pick.workspace).await?;
+                let (n, jobs) = selected(&view_in(app, project, &pick.workspace).await?, only);
                 if jobs.is_empty() {
                     bail!("现在没有要跑的");
                 }
@@ -769,7 +882,7 @@ pub async fn run(app: &mut AppData, project: &Project, pick: &Pick, observer: &d
             None => Tracker::start(app.root(), &project.id, UNIT_PICK, &key(&pick.suite, &pick.module, &pick.group, &pick.name)),
         };
         for (suite, jobs) in jobs {
-            let ran = execute(&project.path, &project.id, UNIT_PICK, &manifest, &suite, &jobs, &|l| tracker.line(l)).await?;
+            let ran = execute(&root, &project.id, UNIT_PICK, &manifest, &suite, &jobs, &|l| tracker.line(l)).await?;
             done.push((suite, jobs, ran));
         }
         if pick.only.is_none() && done.iter().all(|(_, _, ran)| ran.not_run.is_empty()) {
@@ -779,11 +892,11 @@ pub async fn run(app: &mut AppData, project: &Project, pick: &Pick, observer: &d
     }
     .await;
     if !done.is_empty() {
-        let mut results = read_results(app, project);
+        let mut results = read_results(app, project, &pick.workspace);
         for (suite, jobs, ran) in &done {
             record(&mut results, suite, jobs, ran);
         }
-        write_results(app, project, &results)?;
+        write_results(app, project, &pick.workspace, &results)?;
     }
     let count = |r: &str| done.iter().flat_map(|(_, _, ran)| &ran.seen).filter(|(_, _, _, s)| s.result == r).count();
     let mut parts = vec![format!("通过 {}", count(PASSED) + count(FLAKY)), format!("失败 {}", count(FAILED))];
@@ -1055,7 +1168,7 @@ async fn verify(root: &Path, project_id: &str, thread: &str, manifest: &Manifest
     // 挑依赖最少的模块里的一条，快一些
     let excluded = |l: &Listed| l.tests.first().is_none_or(|t| is_excluded(suite, &l.group, t));
     let first = listed.iter().filter(|l| !l.tests.is_empty() && !excluded(l)).min_by_key(|l| depends.get(&l.module).map_or(0, |d| d.len())).context("一个测试都没列出来")?;
-    let pick = Pick { suite: suite.name.clone(), module: first.module.clone(), group: first.group.clone(), name: first.tests[0].clone(), only: None };
+    let pick = Pick { suite: suite.name.clone(), module: first.module.clone(), group: first.group.clone(), name: first.tests[0].clone(), ..Default::default() };
     let ran = execute(root, project_id, thread, manifest, &suite.name, &[Job::of(&pick)], &|_| {}).await?;
     if ran.seen.is_empty() {
         bail!("单独跑 {} 时认不出结果。{}\n{}", described(&pick), ran.not_run, ran.detail);

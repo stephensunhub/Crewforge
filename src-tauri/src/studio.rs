@@ -1283,25 +1283,29 @@ pub struct UnitDetail {
     running: bool,
     /// 架构师正在整理清单
     drafting: bool,
+    /// 还能在哪些需求或对话的工作区里跑
+    places: Vec<unit::Place>,
 }
 
 /// 单元测试页：有哪些测试、每条最近一次的结果，或等你确认的测试清单。
 #[tauri::command]
-pub async fn studio_unit_view(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<UnitDetail> {
+pub async fn studio_unit_view(handle: AppHandle, studio: State<'_, Studio>, project_id: String, workspace: String) -> Result<UnitDetail> {
     let app = data()?;
     let target = project(&app, &project_id)?;
-    let view = unit::view(&app, &target).await.map_err(text)?;
+    let view = unit::view_in(&app, &target, &workspace).await.map_err(text)?;
+    let places = unit::places(&app, &target).await.map_err(text)?;
     // 列测试可能要编译：先给上次的列表，后台更新完再通知页面
     if view.suites.iter().any(|s| s.listing) {
         tauri::async_runtime::spawn(async move {
-            if unit::refresh(&target).await.unwrap_or(false) {
+            let Ok(app) = data() else { return };
+            if unit::refresh(&app, &target, &workspace).await.unwrap_or(false) {
                 let _ = handle.emit("studio://changed", ());
             }
         });
     }
     let shared = studio.0.lock().unwrap();
     let on = |key: &str| shared.running.contains(&(project_id.clone(), key.to_string()));
-    Ok(UnitDetail { view, running: on(UNIT_PICK), drafting: on(REVIEW) })
+    Ok(UnitDetail { view, running: on(UNIT_PICK), drafting: on(REVIEW), places })
 }
 
 /// 让架构师读现有脚本，整理测试清单（只看不改）。
@@ -1319,6 +1323,11 @@ pub async fn studio_unit_enable(handle: AppHandle, studio: State<'_, Studio>, pr
 /// 跑一条、一个文件或一个模块。
 #[tauri::command]
 pub async fn studio_unit_run(handle: AppHandle, studio: State<'_, Studio>, project_id: String, pick: unit::Pick) -> Result<()> {
+    // 角色正在这个工作区里改代码：跑出来的结果说不清是哪一版的
+    let thread = if pick.workspace.starts_with('v') { CHAT.to_string() } else { pick.workspace.clone() };
+    if !thread.is_empty() && studio.0.lock().unwrap().running.contains(&(project_id.clone(), thread)) {
+        return Err("这个需求或对话正在执行，等它停下再跑".into());
+    }
     start(handle, studio.inner().clone(), project_id, UNIT_PICK.to_string(), Action::UnitRun(pick))
 }
 

@@ -16,7 +16,7 @@ const short = (group: string) => (group.includes("/") || /\.(py|[mc]?js|jsx|[mc]
 function Mark({ t }: { t: UnitTest }) {
   const tone = t.result === FAILED ? "bad" : !t.result || t.result === "跳过" ? "" : t.stale || t.result === "重跑后通过" ? "attention" : "done";
   const icon = t.result === FAILED ? "x" : !t.result ? "circle" : t.result === "跳过" ? "next" : "check-circle";
-  const label = !t.result ? "没跑过" : `${t.result}${t.stale ? "，之后代码改过，没再跑" : ""}`;
+  const label = !t.result ? "没跑过" : `${t.inherited ? "沿用主目录的结果：" : ""}${t.result}${t.stale ? "，之后代码改过，没再跑" : ""}`;
   return <span className={`nav-state ${tone}`} title={label}><StateIcon name={icon} label={label} /></span>;
 }
 
@@ -37,8 +37,11 @@ const MOST = 500;
 /** 项目自己的整套测试命令：命令、上次的总结果、是不是正在跑 */
 export interface Suite { command: string; last: LastRun | null; running: boolean; /** 现在不能跑的原因 */ blocked: string }
 
-export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, onDraft, onEnable }: {
+export function UnitTests({ detail, workspace, onWorkspace, suite, onRunAll, onStopAll, onRun, onStop, onDraft, onEnable }: {
   detail: UnitDetail;
+  /** 看哪里的代码：空是主目录，否则是需求或对话 */
+  workspace: string;
+  onWorkspace: (workspace: string) => void;
   suite: Suite;
   onRunAll: () => void;
   onStopAll: () => void;
@@ -53,8 +56,8 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const flat = useMemo(() => view.suites.flatMap((s) => s.modules.flatMap((m) => m.groups.flatMap((g) => g.tests.map((t) => ({ pick: { suite: s.name, module: m.module, group: g.group, name: t.name }, t }))))), [view.suites]);
   const failed = flat.filter((x) => x.t.result === FAILED);
-  // 和后端挑的一样：登记过跳过的不算
-  const affected = flat.filter((x) => !x.t.excluded && (x.t.stale || !x.t.result));
+  const affected = flat.filter((x) => x.t.affected);
+  const place = detail.places.find((p) => p.workspace === workspace);
   const word = query.trim().toLowerCase();
   const matched = word ? flat.filter((x) => `${x.pick.group}#${x.pick.name}`.toLowerCase().includes(word)) : flat;
   const listing = !!word || !!kind;
@@ -79,12 +82,18 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
         <div className="center-title"><b>单元测试</b><span className="hint">{view.ready ? `${flat.length} 条` : "还没有接入，先整理测试清单"}</span></div>
         <div className="studio-actions">
           {view.ready && <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜文件或测试名" aria-label="搜文件或测试名" />}
-          {suite.command && <button className="btn primary" disabled={busy || !!suite.blocked} onClick={onRunAll} title={suite.blocked || (busy ? "正在执行，等它结束" : `跑项目的整套单元测试：${suite.command}。不花额度，大项目要十几分钟`)}><StateIcon name="play" /> 跑整套</button>}
+          {(detail.places.length > 0 || workspace) && <select value={workspace} onChange={(e) => onWorkspace(e.target.value)} aria-label="在哪里跑" title="在哪里跑：主目录，或某个需求自己的工作区">
+            <option value="">主目录</option>
+            {detail.places.map((p) => <option key={p.workspace} value={p.workspace}>{p.label}</option>)}
+            {workspace && !place && <option value={workspace}>{workspace}</option>}
+          </select>}
+          {suite.command && !workspace && <button className="btn primary" disabled={busy || !!suite.blocked} onClick={onRunAll} title={suite.blocked || (busy ? "正在执行，等它结束" : `跑项目的整套单元测试：${suite.command}。不花额度，大项目要十几分钟`)}><StateIcon name="play" /> 跑整套</button>}
         </div>
       </div>
       <div className="center-body unit-page">
+        {workspace && view.ready && <div className="note">现在看的是<b>{place?.label ?? workspace}</b>自己的代码。它没改到的模块沿用主目录的结果，“受影响的”只算它改到的模块和用到这些模块的。{affected.length === 0 && failed.length === 0 && "现在没有要跑的。"}</div>}
         {suite.running && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> 正在跑整套。有别的测试在跑时先排队。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStopAll} title="停止" aria-label="停止整套单元测试"><StateIcon name="stop" /> 停止</button><TestProgress thread="unit-test" /></div>}
-        {!suite.running && suite.last && <div className={`note ${suite.last.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}><b>上次整套</b>（{time(suite.last.at)}）：{suite.last.summary}
+        {!workspace && !suite.running && suite.last && <div className={`note ${suite.last.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}><b>上次整套</b>（{time(suite.last.at)}）：{suite.last.summary}
           {suite.last.detail && <details className="chat-fold"><summary>查看哪里没过</summary><pre>{suite.last.detail}</pre></details>}
         </div>}
         {running && <div className="note"><StateIcon name="spinner" label="正在执行" spin /> {view.ready ? "正在跑。有别的测试在跑时先排队。" : "正在验证清单：列出测试、单独跑一条、再跑一条不存在的看会不会误报。"}<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止" aria-label="停止"><StateIcon name="stop" /> 停止</button><TestProgress thread="unit-pick" /></div>}
@@ -108,7 +117,7 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
         {flat.length > 0 && <OutcomeFilter all={matched.length} items={outcomes(matched.map((x) => x.t))} picked={kind} onPick={setKind} />}
         {(failed.length > 0 || affected.length > 0) && <div className="unit-quick">
           {failed.length > 0 && <button className="btn" disabled={busy} onClick={() => onRun({ suite: "", module: "", group: "", name: "", only: "failed" })} title={busy ? "正在执行，等它结束" : "只跑上次没通过的，改完先确认它们过了"}><StateIcon name="play" /> 只跑没通过的 {failed.length} 条</button>}
-          {affected.length > 0 && affected.length < flat.length && <button className="btn" disabled={busy} onClick={() => onRun({ suite: "", module: "", group: "", name: "", only: "changed" })} title={busy ? "正在执行，等它结束" : "上次跑过之后，自己或用到的模块改过的，加上还没跑过的。改了公共模块时会比较多"}><StateIcon name="play" /> 只跑受影响的 {affected.length} 条</button>}
+          {affected.length > 0 && affected.length < flat.length && <button className="btn" disabled={busy} onClick={() => onRun({ suite: "", module: "", group: "", name: "", only: "changed" })} title={busy ? "正在执行，等它结束" : workspace ? "它改到的模块，和用到这些模块的，还没在这里跑过或之后又改过的" : "上次跑过之后，自己或用到的模块改过的，加上还没跑过的。改了公共模块时会比较多"}><StateIcon name="play" /> 只跑受影响的 {affected.length} 条</button>}
         </div>}
         {listing ? <section>
           {hits.length === 0 && <div className="hint">没有找到。</div>}
@@ -142,7 +151,8 @@ export function UnitTests({ detail, suite, onRunAll, onStopAll, onRun, onStop, o
             </section>
           ))}
         </>}
-        {view.ready && <div className="hint">跑的是主目录现在的代码，含没提交的改动。“跑整套”用的是项目自己的脚本，跑完会更新 Maven 和 Vitest 测试每一条的结果（Vitest 由系统再跑一遍，只要几秒）；别的框架只有总结果。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
+        {view.ready && workspace && <div className="hint">跑的是这个工作区现在的代码，含没提交的改动。这里的结果不影响合并：合并前仍会跑整套。</div>}
+        {view.ready && !workspace && <div className="hint">跑的是主目录现在的代码，含没提交的改动。“跑整套”用的是项目自己的脚本，跑完会更新 Maven 和 Vitest 测试每一条的结果（Vitest 由系统再跑一遍，只要几秒）；别的框架只有总结果。这里的结果不影响合并：需求合并前仍会跑整套。</div>}
       </div>
     </>
   );

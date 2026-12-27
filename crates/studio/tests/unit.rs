@@ -142,7 +142,7 @@ impl Fixture {
     }
 
     async fn run(&mut self, module: &str, group: &str, name: &str) -> anyhow::Result<()> {
-        let pick = Pick { suite: "后端".into(), module: module.into(), group: group.into(), name: name.into(), only: None };
+        let pick = Pick { suite: "后端".into(), module: module.into(), group: group.into(), name: name.into(), ..Default::default() };
         unit::run(&mut self.app, &self.project, &pick, &Quiet).await
     }
 
@@ -411,13 +411,13 @@ async fn vitest_tests_can_be_seen_and_run_one_by_one() {
     let manifest = serde_json::json!({"from": {"script": "scripts/unit"}, "suites": [{"name": "网页", "framework": "vitest", "dir": "web/app"}]}).to_string();
     write(&f.project.path, "unit-tests.json", &manifest);
     commit(&f.project.path);
-    unit::refresh(&f.project).await.unwrap();
+    unit::refresh(&f.app, &f.project, "").await.unwrap();
     let all = |v: &unit::View| v.suites[0].modules.iter().flat_map(|m| &m.groups).flat_map(|g| g.tests.iter().map(|t| (g.group.clone(), t.name.clone(), t.result.clone()))).collect::<Vec<_>>();
     let row = |g: &str, n: &str, r: &str| (g.to_string(), n.to_string(), r.to_string());
     let view = unit::view(&f.app, &f.project).await.unwrap();
     assert_eq!(all(&view), [row("src/a.test.ts", "金额 > 加法 (a + b)?", ""), row("src/a.test.ts", "金额 > 减法 1/2", ""), row("src/a.test.ts", "顶层", ""), row("src/lib/src/a.test.ts", "金额 > 加法 (a + b)?", "")], "{}", view.suites[0].error);
 
-    let pick = |group: &str, name: &str| Pick { suite: "网页".into(), module: String::new(), group: group.into(), name: name.into(), only: None };
+    let pick = |group: &str, name: &str| Pick { suite: "网页".into(), module: String::new(), group: group.into(), name: name.into(), ..Default::default() };
     unit::run(&mut f.app, &f.project, &pick("src/a.test.ts", "金额 > 加法 (a + b)?"), &Quiet).await.unwrap();
     let view = unit::view(&f.app, &f.project).await.unwrap();
     assert_eq!(all(&view).iter().map(|t| t.2.as_str()).collect::<Vec<_>>(), ["通过", "", "", ""], "没选中的、路径相近的别的文件都不算");
@@ -445,7 +445,7 @@ async fn vitest_tests_can_be_seen_and_run_one_by_one() {
     assert!(cases::view(&f.app, &f.project).unwrap().unit_last.unwrap().ok, "整套自己的结果不受影响");
     std::fs::remove_file(web.join("src/z.test.ts")).unwrap();
     cases::run(&mut f.app, &f.project, &cases::Scope::All, &Quiet).await.unwrap();
-    unit::refresh(&f.project).await.unwrap();
+    unit::refresh(&f.app, &f.project, "").await.unwrap();
     assert_eq!(all(&unit::view(&f.app, &f.project).await.unwrap()), [row("src/a.test.ts", "顶层", "通过"), row("src/lib/src/a.test.ts", "金额 > 加法 (a + b)?", "通过")], "删掉的不留");
 
     // 直接放在测试目录下的文件，名字不能只剩后缀
@@ -530,10 +530,71 @@ async fn a_suite_that_could_not_be_listed_is_not_left_out() {
     let prepare = "mkdir -p node_modules/.bin && cp tool node_modules/.bin/vitest";
     write(&f.project.path, "unit-tests.json", &serde_json::json!({"suites": [{"name": "网页", "framework": "vitest", "dir": "web", "prepare": [prepare]}]}).to_string());
     commit(&f.project.path);
-    unit::refresh(&f.project).await.unwrap();
+    unit::refresh(&f.app, &f.project, "").await.unwrap();
     assert!(unit::view(&f.app, &f.project).await.unwrap().suites[0].error.contains("还没有装 vitest"));
     unit::run(&mut f.app, &f.project, &Pick { only: Some(unit::Only::Changed), ..Default::default() }, &Quiet).await.unwrap();
     assert_eq!(f.last().await.summary, "改动影响到的和没跑过的：通过 1，失败 1");
     let view = unit::view(&f.app, &f.project).await.unwrap();
     assert!(view.suites[0].error.is_empty() && view.suites[0].modules[0].groups[0].tests.len() == 2, "{}", view.suites[0].error);
+}
+
+/// 需求的工作区：只算这个需求改到的模块（连同用到它的），别的沿用主目录的结果；两边的结果各记各的。
+#[tokio::test]
+async fn a_requirement_runs_only_what_it_touched_in_its_own_worktree() {
+    use unit::Only;
+    let mut manifest = maven();
+    manifest["suites"][1] = serde_json::json!({"name": "网页", "framework": "vitest", "dir": "web", "prepare": ["mkdir -p node_modules/.bin && cp tool node_modules/.bin/vitest"]});
+    let mut f = fixture();
+    write(&f.project.path, ".gitignore", "target/\n*.log\nnode_modules/\nbroken\n");
+    write(&f.project.path, "web/tool", VITEST);
+    write(&f.project.path, "web/src/a.test.ts", "甲 = passed\n");
+    // 没有别的模块用到的
+    write(&f.project.path, "pom.xml", "<project><modules><module>order</module><module>common</module><module>tools</module></modules></project>");
+    write(&f.project.path, "tools/pom.xml", "<project><artifactId>tools</artifactId></project>");
+    write(&f.project.path, "tools/src/test/java/demo/ToolTest.java", &class("ToolTest", &["cut"]));
+    write(&f.project.path, "unit-tests.json", &manifest.to_string());
+    commit(&f.project.path);
+    crewforge_studio::flow::create_requirement(&f.project, "退款", "M", "能退款").await.unwrap();
+    let main = |o: Only| Pick { only: Some(o), ..Default::default() };
+    let here = |o: Only| Pick { only: Some(o), workspace: "001".into(), ..Default::default() };
+    unit::run(&mut f.app, &f.project, &main(Only::Changed), &Quiet).await.unwrap();
+    assert!(unit::places(&f.app, &f.project).await.unwrap().is_empty(), "还没有工作区");
+    assert!(unit::view_in(&f.app, &f.project, "001").await.is_err());
+
+    let tree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    git(&f.project.path, &["worktree", "add", "-q", "-b", "req/001", &tree.display().to_string()]);
+    assert_eq!(unit::places(&f.app, &f.project).await.unwrap(), [unit::Place { workspace: "001".into(), label: "需求 001 退款".into() }]);
+    let rows = |v: &unit::View| v.suites.iter().flat_map(|s| &s.modules).flat_map(|m| &m.groups).flat_map(|g| &g.tests).map(|t| (t.name.clone(), t.result.clone(), t.affected, t.inherited)).collect::<Vec<_>>();
+    let view = unit::view_in(&f.app, &f.project, "001").await.unwrap();
+    assert!(rows(&view).iter().all(|(n, r, affected, inherited)| !affected && (n == "known" || (*inherited && !r.is_empty()))), "什么都没改，全部沿用：{:?}", rows(&view));
+    assert!(unit::run(&mut f.app, &f.project, &here(Only::Changed), &Quiet).await.unwrap_err().to_string().contains("现在没有要跑的"));
+
+    // 需求改了 common（提交了）和一条新测试（没提交）
+    write(&tree, "common/src/main/java/demo/Math.java", "class Math { int z; }\n");
+    commit(&tree);
+    write(&tree, "order/src/test/java/demo/NewTest.java", &class("NewTest", &["refund"]));
+    let view = unit::view_in(&f.app, &f.project, "001").await.unwrap();
+    let affected: Vec<String> = rows(&view).into_iter().filter(|r| r.2).map(|r| r.0).collect();
+    assert_eq!(affected, ["add", "flaky", "refund", "ok", "bad"], "order 用到 common；tools 和网页不算");
+    let _ = std::fs::remove_file(f.project.path.join("calls.log"));
+    unit::run(&mut f.app, &f.project, &here(Only::Changed), &Quiet).await.unwrap();
+    let view = unit::view_in(&f.app, &f.project, "001").await.unwrap();
+    assert_eq!(view.last.as_ref().unwrap().summary, "改动影响到的和没跑过的 5 条：通过 4，失败 1，其中重跑后才通过 1");
+    assert!(rows(&view).iter().all(|r| !r.2));
+    let calls = std::fs::read_to_string(tree.join("calls.log")).unwrap();
+    assert!(!calls.contains("tools") && f.calls().is_empty() && !tree.join("web/node_modules").exists(), "只在需求的工作区里跑：{calls}");
+
+    // 主目录看不到需求的结果和运行记录
+    let view = unit::view(&f.app, &f.project).await.unwrap();
+    assert!(!rows(&view).iter().any(|r| r.0 == "refund") && view.last.unwrap().summary.contains("通过 5，失败 1"));
+
+    // 需求改了网页：先装依赖再跑
+    write(&tree, "web/src/a.test.ts", "甲 = passed\n乙 = failed\n");
+    unit::run(&mut f.app, &f.project, &here(Only::Changed), &Quiet).await.unwrap();
+    let view = unit::view_in(&f.app, &f.project, "001").await.unwrap();
+    assert!(rows(&view).contains(&("乙".into(), "失败".into(), false, false)), "{:?}", rows(&view));
+
+    // 分支是在启用清单之前建的
+    std::fs::remove_file(tree.join("unit-tests.json")).unwrap();
+    assert!(unit::view_in(&f.app, &f.project, "001").await.unwrap().error.contains("还没有测试清单"));
 }

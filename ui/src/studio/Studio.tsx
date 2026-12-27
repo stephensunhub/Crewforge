@@ -120,6 +120,8 @@ export default function Studio() {
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
   const [cases, setCases] = useState<Cases | null>(null);
+  /** 单元测试页看哪里的代码：空是主目录，否则是需求或对话 */
+  const [unitPlace, setUnitPlace] = useState("");
   const [units, setUnits] = useState<UnitDetail | null>(null);
   const [bugs, setBugs] = useState<BugItem[] | null>(null);
   /** 正在跑整套单元测试还是 AI 测业务用例（点的时候记下，用来显示在对应的页） */
@@ -177,7 +179,7 @@ export default function Studio() {
   const terminalUsed = useRef(false);
   /** 手上这份文档清单属于哪个项目 */
   const docsOf = useRef("");
-  const wanted = { projectId, requirement, shown, tab, mode, workspace };
+  const wanted = { projectId, requirement, shown, tab, mode, workspace, unitPlace };
   const selection = useRef(wanted);
   selection.current = wanted;
 
@@ -215,7 +217,7 @@ export default function Studio() {
       const history = rules ? await api.importHistory(at.projectId) : null;
       const upgrading = rules ? await api.upgrade(at.projectId) : null;
       const caseView = at.tab === "测试" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
-      const unitDetail = at.shown === UNIT_PAGE ? await api.unitView(at.projectId) : null;
+      const unitDetail = at.shown === UNIT_PAGE ? await api.unitView(at.projectId, at.unitPlace).catch((e) => { if (!at.unitPlace) throw e; setUnitPlace(""); return null; }) : null;
       const bugList = at.tab === "测试" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
       const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
       const sesId = agents ? (at.shown.startsWith(SES) ? at.shown.slice(SES.length) : agents[0]?.id ?? "") : "";
@@ -240,7 +242,7 @@ export default function Studio() {
     }
   }, []);
 
-  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, workspace, reload]);
+  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, workspace, unitPlace, reload]);
 
   useEffect(() => {
     // 执行时事件很密，合并成最多每 300ms 读一次
@@ -285,7 +287,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setImporting(null); setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setUnits(null); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setUnits(null); setUnitPlace(""); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -640,11 +642,11 @@ export default function Studio() {
             : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
             : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
-            : shown === UNIT_PAGE ? (units ? <UnitTests key={project.id} detail={units}
+            : shown === UNIT_PAGE ? (units ? <UnitTests key={project.id} detail={units} workspace={unitPlace} onWorkspace={(w) => { setUnits(null); setUnitPlace(w); }}
                 suite={{ command: cases?.unit_command ?? "", last: cases?.unit_last ?? null, running: casesRunning?.layer === "unit", blocked: casesRunning?.layer === "ai" ? "AI 正在测业务用例，等它结束" : "" }}
                 onRunAll={() => runCasesLayer("unit")}
                 onStopAll={() => stop(UNIT_TEST)}
-                onRun={(pick) => act(() => api.unitRun(project.id, pick))}
+                onRun={(pick) => act(() => api.unitRun(project.id, { ...pick, workspace: unitPlace }))}
                 onStop={() => stop(UNIT_PICK)}
                 onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
                 onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
@@ -655,7 +657,7 @@ export default function Studio() {
             : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
               : filePicked ? (
                 <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
-              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} />
+              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onOpenUnit={() => { if (unitPlace !== detail.view.summary.id) { setUnits(null); setUnitPlace(detail.view.summary.id); } setTab("测试"); show(UNIT_PAGE); }} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} />
               : requirements.length === 0 && (
                 <div className="placeholder">
                   <h2>还没有需求</h2>

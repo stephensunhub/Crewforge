@@ -75,6 +75,11 @@ fn number(chat: &str) -> u32 {
     chat.trim_start_matches('v').parse().unwrap_or(0)
 }
 
+/// 还开着的对话。
+pub(crate) fn open(app: &AppData, project: &Project) -> Result<Option<String>> {
+    Ok(current(&events_of(app, project)?))
+}
+
 /// 还没结束的对话编号。
 fn current(events: &[Event]) -> Option<String> {
     let last = events.iter().rev().find(|e| e.kind == "vibe_message")?.data["chat"].as_str()?;

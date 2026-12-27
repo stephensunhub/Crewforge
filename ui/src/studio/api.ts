@@ -79,7 +79,7 @@ export const api = {
   reveal: (projectId: string, workspace: string, path: string) => invoke<void>("studio_reveal", { projectId, workspace, path }),
   docs: (projectId: string) => invoke<Docs>("studio_docs", { projectId }),
   /** 单元测试页 */
-  unitView: (projectId: string) => invoke<UnitDetail>("studio_unit_view", { projectId }),
+  unitView: (projectId: string, workspace: string) => invoke<UnitDetail>("studio_unit_view", { projectId, workspace }),
   unitDraft: (projectId: string, comment: string) => invoke<void>("studio_unit_draft", { projectId, comment }),
   unitEnable: (projectId: string) => invoke<void>("studio_unit_enable", { projectId }),
   progress: (projectId: string) => invoke<Record<string, Progress>>("studio_progress", { projectId }),

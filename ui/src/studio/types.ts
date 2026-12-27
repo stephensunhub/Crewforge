@@ -210,8 +210,8 @@ export interface ImportConfirmation { commands: ImportCommand[]; answers: Record
 
 /** 跑什么：name 空是整个文件，group 也空是整个模块 */
 /** only：不指哪一处，由系统挑没通过的，或改动影响到的和没跑过的 */
-export interface UnitPick { suite: string; module: string; group: string; name: string; only?: "failed" | "changed" }
-export interface UnitTest { name: string; /** 通过 | 失败 | 跳过 | 重跑后通过；没跑过是空 */ result: string; at: number; ms: number; message: string; /** 跑过之后代码又改了 */ stale: boolean; /** 登记过，跑整个文件时跳过 */ excluded: boolean }
+export interface UnitPick { suite: string; module: string; group: string; name: string; only?: "failed" | "changed"; /** 在哪个需求或对话的工作区里跑；空是主目录 */ workspace?: string }
+export interface UnitTest { name: string; /** 通过 | 失败 | 跳过 | 重跑后通过；没跑过是空 */ result: string; at: number; ms: number; message: string; /** 跑过之后代码又改了 */ stale: boolean; /** 登记过，跑整个文件时跳过 */ excluded: boolean; /** 改动影响到、还没重跑，或还没跑过 */ affected: boolean; /** 在需求的工作区里，沿用主目录的结果 */ inherited: boolean }
 export interface UnitGroup { group: string; tests: UnitTest[] }
 export interface UnitModule { module: string; groups: UnitGroup[] }
 export interface UnitSuite { name: string; framework: string; supported: boolean; modules: UnitModule[]; /** 正在后台更新列表，现在显示的是上次的 */ listing: boolean; error: string }
@@ -234,4 +234,6 @@ export interface Progress {
 export interface UnitDetail {
   view: { ready: boolean; suites: UnitSuite[]; draft: UnitManifest | null; /** 和测试独立写的那份比对的结果；旧草稿是 null */ compared: { left: string[]; explained: string; missing: string } | null; error: string; /** 项目接了单元测试 */ wired: boolean; script_changed: string; last: { at: number; ok: boolean; summary: string; detail: string } | null };
   running: boolean; drafting: boolean;
+  /** 还能在哪些需求或对话的工作区里跑 */
+  places: { workspace: string; label: string }[];
 }
