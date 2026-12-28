@@ -396,6 +396,7 @@ pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observe
 pub async fn close(app: &mut AppData, project: &Project) -> Result<()> {
     let chat = current(&events_of(app, project)?).context("没有进行中的对话")?;
     app.append_event("vibe_closed", Some(&project.id), json!({"chat": chat}))?;
+    crate::session::release_debug(app.root(), &project.path, &chat).await;
     // 这个对话是在修 bug 但一次都没合并：退回未修复（合并过的已是待验证，不动）
     crate::bugs::chat_finished(app, project, &chat, false).await
 }
@@ -443,6 +444,7 @@ pub async fn convert(app: &mut AppData, project: &Project, name: &str) -> Result
     goal.push_str(&format!("\n对话里改过的内容在分支 vibe/{}，只供参考，没有带入。", number(&chat)));
     let summary = flow::create_requirement(project, name, if risk { "高风险" } else { "M" }, &goal).await?;
     app.append_event("vibe_closed", Some(&project.id), json!({"chat": chat, "requirement": summary.id}))?;
+    crate::session::release_debug(app.root(), &project.path, &chat).await;
     // 修 bug 的对话转成需求：bug 仍是修复中，由需求接着修，需求合并后改为待验证
     crate::bugs::chat_converted(app, project, &chat, &summary.id).await?;
     Ok(summary)

@@ -878,6 +878,7 @@ pub(crate) async fn dependents(app: &AppData, project: &Project, id: &str) -> Re
 ///
 /// 状态要先在主分支上记好再调用；`dependents` 是动手前用 `dependents` 找齐的。
 pub(crate) async fn requirement_ended(app: &AppData, project: &Project, id: &str, ending: Ending<'_>, dependents: Vec<(PathBuf, Requirement)>) -> Result<Vec<String>> {
+    session::release_debug(app.root(), &project.path, id).await;
     let mut updated = Vec::new();
     let replace: Option<(&[String], String)> = match ending {
         Ending::Done => None,

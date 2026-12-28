@@ -16,6 +16,8 @@ pub async fn delete_project(app: &mut AppData, project_id: &str) -> Result<Proje
     }
     let base = WorkspaceManager::new(app.root()).worktree_path(&project.path, "_").parent().map(|p| p.to_path_buf()).context("无效的工作区路径")?;
     let repo = project.path.join(".git").exists();
+    // 先停掉在这些工作区里运行的产品服务和浏览器；数据没删干净的下次启动应用会再删
+    let _ = crewforge_engine::debug::release_project(app.root(), &base).await;
     if base.is_dir() {
         for entry in std::fs::read_dir(&base)?.flatten() {
             let dir = entry.path();

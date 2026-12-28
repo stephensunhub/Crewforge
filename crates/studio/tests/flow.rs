@@ -1,5 +1,7 @@
 //! 假 CLI 走完 spec 流程：一句需求 → 设计 → 用例和测试 → 批准并拆任务 → 三方核对。git 和项目检查用真的。
 
+mod running;
+
 use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
 use crewforge_store::repo::Repo;
@@ -1040,8 +1042,10 @@ async fn a_wrongly_created_requirement_can_be_withdrawn() {
     // 有工作区的需求：工作区删掉，分支保留；编号不再分配
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
     assert!(worktree.exists());
+    let service = running::start(f.app.root(), &f.project.path, "001", 41930).await;
     assert!(flow::withdraw(&mut f.app, &f.project, "001", "").await.unwrap().is_empty());
     assert!(!worktree.exists(), "工作区删掉");
+    service.assert_cleared();
     assert!(!git(&f.project.path, &["branch", "--list", "req/001"]).is_empty(), "分支保留");
     assert_eq!(flow::list(f.app.root(), &f.project).unwrap().iter().find(|s| s.id == "001").unwrap().status, "已撤掉");
     assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());
@@ -1209,7 +1213,9 @@ async fn removing_a_project_cleans_up_crewforges_worktrees_but_keeps_the_reposit
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
     assert!(worktree.exists());
 
+    let service = running::start(f.app.root(), &f.project.path, "001", 41931).await;
     crewforge_studio::manage::delete_project(&mut f.app, &f.project.id).await.unwrap();
+    service.assert_cleared();
     assert!(!worktree.exists() && !worktree.parent().unwrap().exists(), "工作区删掉");
     assert!(!git(&f.project.path, &["worktree", "list"]).contains("001"), "从仓库里注销");
     assert!(!git(&f.project.path, &["branch", "--list", "req/001"]).is_empty(), "分支保留");

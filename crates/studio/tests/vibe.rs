@@ -1,6 +1,8 @@
 //! 第 5 步：对话里的小改动检查通过就合并；产出没处理、高风险、超范围时被拦并能转成需求。
 //! 假 CLI；git、python、项目检查用真的。
 
+mod running;
+
 use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
 use crewforge_store::app::{AppData, Project};
 use crewforge_studio::flow::{self, Observer};
@@ -173,8 +175,10 @@ async fn unhandled_docs_block_the_merge() {
     assert_eq!(f.runs(), 2);
     assert!(f.send("再试试").await.is_err(), "需升级时不能继续对话");
 
-    // 丢弃后开新对话
+    // 丢弃后开新对话；它的产品服务和浏览器数据一起清掉
+    let service = running::start(f.app.root(), &f.project.path, &view.id, 41932).await;
     vibe::close(&mut f.app, &f.project).await.unwrap();
+    service.assert_cleared();
     assert_eq!(f.view().id, "");
     // 第一次没过、第二次改对了，照常合并
     f.fake(&format!("if [ -e \"$T/second\" ]; then rm -rf lib; {CHANGE}; else touch \"$T/second\"; {UNMAPPED}; fi"), "完成");
@@ -200,7 +204,9 @@ async fn high_risk_paths_only_go_through_a_requirement() {
     assert!(!f.main_has("src/pay.py"));
     assert!(vibe::accept(&mut f.app, &f.project, &Quiet).await.is_err());
 
+    let service = running::start(f.app.root(), &f.project.path, &view.id, 41933).await;
     let summary = vibe::convert(&mut f.app, &f.project, "支付调整").await.unwrap();
+    service.assert_cleared();
     assert_eq!((summary.level.as_str(), summary.status.as_str()), ("高风险", "设计"));
     let requirement = flow::view(&f.app, &f.project, &summary.id).unwrap().requirement.content;
     assert!(requirement.contains("- 改一下支付 ## 目标") && requirement.contains("vibe/1"), "{requirement}");

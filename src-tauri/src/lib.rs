@@ -16,6 +16,16 @@ pub fn run() {
             let data_dir = root.parent().unwrap_or(&root);
             std::fs::create_dir_all(data_dir)?;
             let _reaped = crewforge_engine::proc_registry::init(data_dir);
+            // 各工作区闲置的产品服务和浏览器定时关掉
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    // 记录文件坏了时这里打不开，也就没有东西在运行；启动服务时会报出来
+                    if let Ok(debug) = crewforge_engine::debug::host(&root) {
+                        debug.sweep().await;
+                    }
+                }
+            });
             let shared = studio::Studio::default();
             tauri::Manager::manage(app, shared.clone());
             tauri::Manager::manage(app, terminal::Terminals::default());
@@ -148,7 +158,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("启动 Crewforge 失败")
         .run(|app, event| {
-            // 应用退出：把 CLI 进程和终端一起终止，不留下还在改文件的孤儿
+            // 应用退出：把 CLI 进程、各工作区的产品服务和浏览器、终端一起终止，不留下还在改文件的孤儿
             if let tauri::RunEvent::Exit = event {
                 crewforge_engine::proc_registry::terminate_all();
                 if let Some(terminals) = tauri::Manager::try_state::<terminal::Terminals>(app) {

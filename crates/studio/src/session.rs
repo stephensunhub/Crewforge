@@ -605,6 +605,13 @@ pub(crate) fn is_chat(target: &str) -> bool {
     target.strip_prefix('v').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// 需求或对话结束了：停掉它自己的产品服务和浏览器，删掉浏览器数据（docs/design-workspace-debug.md 第 9 节）。
+pub(crate) async fn release_debug(data_root: &Path, repo: &Path, target: &str) {
+    let worktree = WorkspaceManager::new(data_root).worktree_path(repo, target);
+    // 进程一定会停；数据没删干净不影响需求结束，下次启动应用会再删
+    let _ = crewforge_engine::debug::release(data_root, &worktree).await;
+}
+
 /// 一个需求一个工作区和分支 `req/<编号>`，各角色先后在里面工作。
 pub(crate) async fn prepare_worktree(data_root: &Path, repo: &Path, requirement: &str) -> Result<(PathBuf, String)> {
     // 撤掉的需求分支还留着：不能再从它建工作区接着做
