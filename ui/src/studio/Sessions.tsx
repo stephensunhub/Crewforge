@@ -20,7 +20,7 @@ const purposes = (s: AgentSession) => [...new Set(s.runs.map((r) => r.purpose))]
 export function sessionTitle(s: AgentSession): string {
   if (s.kind === "架构") return "架构会话（项目唯一）";
   if (s.kind === "准备") return "旧的“项目准备”（已取消）";
-  if (s.kind === "对话") return `对话 ${s.target}`;
+  if (s.kind === "对话") return `对话 ${s.target}${s.bug ? ` · 修 ${s.bug}` : ""}`;
   const name = s.requirement_name ? ` ${s.requirement_name}` : "";
   return s.kind === "任务" ? `任务 ${s.target}${name}` : `需求 ${s.requirement}${name}`;
 }

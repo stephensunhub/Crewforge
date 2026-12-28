@@ -4,7 +4,7 @@
 
 use crate::flow::commit_file;
 use anyhow::{Context, Result, bail};
-use crewforge_store::app::{AppData, Project};
+use crewforge_store::app::{AppData, Event, Project};
 use crewforge_store::repo::Repo;
 use serde::Serialize;
 use serde_json::json;
@@ -35,6 +35,21 @@ pub struct BugItem {
     pub path: String,
     /// 标题和文件头之后的正文（现象、记录）
     pub body: String,
+    /// 修复中的：交给了谁、修到哪了
+    pub fix: Option<Fix>,
+}
+
+/// 修到哪了。状态仍是“修复中”，这里说明实际有没有人在修，不然开发早就停了页面还像在修。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Fix {
+    /// 哪个对话
+    pub chat: String,
+    /// 对话转成了需求时，由哪个需求接着修；没转是空
+    pub requirement: String,
+    /// working 开发正在改 | changed 改了代码还没合并 | unchanged 看过、没有改代码 | stopped 停下了 | requirement 由需求在修
+    pub state: String,
+    /// 开发最后说的，或停下的原因
+    pub answer: String,
 }
 
 /// 主分支上的全部 bug，没关闭的在前。
@@ -46,11 +61,64 @@ pub fn view(project: &Project) -> Result<Vec<BugItem>> {
         .map(|b| {
             let text = std::fs::read_to_string(&b.path).unwrap_or_default();
             let body = text.lines().skip_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n").trim().to_string();
-            BugItem { path: b.path.strip_prefix(&project.path).unwrap_or(&b.path).to_string_lossy().into_owned(), id: b.id, name: b.name, case: b.case, status: b.status, body }
+            BugItem { path: b.path.strip_prefix(&project.path).unwrap_or(&b.path).to_string_lossy().into_owned(), id: b.id, name: b.name, case: b.case, status: b.status, body, fix: None }
         })
         .collect();
     items.sort_by_key(|b| (b.status == CLOSED, std::cmp::Reverse(b.id.clone())));
     Ok(items)
+}
+
+/// 同 [`view`]，修复中的带上修到哪了。`running`：对话现在有没有在执行。
+pub fn view_in(app: &AppData, project: &Project, running: bool) -> Result<Vec<BugItem>> {
+    let events: Vec<_> = app.events()?.events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())).collect();
+    let mut items = view(project)?;
+    for b in items.iter_mut().filter(|b| b.status == FIXING) {
+        b.fix = progress(&events, &b.id, running);
+    }
+    Ok(items)
+}
+
+fn progress(events: &[Event], bug: &str, running: bool) -> Option<Fix> {
+    let start = events.iter().rposition(|e| e.kind == FIXING_EVENT && e.data["bug"] == bug)?;
+    let chat = events[start].data["chat"].as_str()?.to_string();
+    // 同一个对话后来又接了别的 bug：之后说的就不是这一个了
+    let next = events[start + 1..].iter().position(|e| e.kind == FIXING_EVENT && e.data["chat"] == chat.as_str()).map(|n| start + 1 + n);
+    let since = &events[start + 1..next.unwrap_or(events.len())];
+    let text = |e: &Event, k: &str| e.data[k].as_str().unwrap_or_default().to_string();
+    if let Some(requirement) = events[start..].iter().filter(|e| e.kind == "vibe_closed" && e.data["chat"] == chat.as_str()).map(|e| text(e, "requirement")).find(|r| !r.is_empty()) {
+        return Some(Fix { chat, requirement, state: "requirement".into(), answer: String::new() });
+    }
+    let runs: Vec<&Event> = since.iter().filter(|e| matches!(e.kind.as_str(), "run_finished" | "run_failed") && e.data["target"] == chat.as_str()).collect();
+    let failed = runs.last().filter(|e| e.kind == "run_failed" || e.data["is_error"] == true);
+    let changed = runs.iter().any(|e| e.data["changed"].as_array().is_some_and(|c| !c.is_empty()));
+    let state = if running && next.is_none() {
+        "working"
+    } else if failed.is_some() || runs.is_empty() {
+        // 一轮都没跑完：应用中途退出，或还没开始就出错了
+        "stopped"
+    } else if changed {
+        "changed"
+    } else {
+        "unchanged"
+    };
+    let said = since.iter().rev().find(|e| e.kind == "vibe_message" && e.data["chat"] == chat.as_str() && e.data["from"] == "开发").map(|e| text(e, "text"));
+    // 改了却没合并的，系统记了为什么停在这（检查没过、要你看）
+    let why = since.iter().rev().find(|e| e.kind == "vibe_state" && e.data["chat"] == chat.as_str()).map(|e| text(e, "reason")).filter(|r| !r.is_empty() && state == "changed");
+    let said = why.or(said);
+    let answer = failed.map(|e| text(e, "error")).filter(|e| !e.is_empty()).or(said).unwrap_or_default();
+    Some(Fix { chat, requirement: String::new(), state: state.into(), answer })
+}
+
+/// 人把修复中的退回未修复：开发没修成或不认同它的结论，之后可以再交一次。
+pub async fn reopen(project: &Project, id: &str) -> Result<()> {
+    let repo = Repo::open(&project.path)?;
+    let bug = repo.bug(id)?;
+    if bug.status != FIXING {
+        bail!("{id} 现在是“{}”，只有修复中的才能退回", bug.status);
+    }
+    repo.set_bug_status(id, OPEN)?;
+    append_record(&bug.path, &format!("{} 人工退回未修复", now().await))?;
+    commit_file(&project.path, &bug.path, &format!("{id} 退回未修复")).await
 }
 
 async fn now() -> String {

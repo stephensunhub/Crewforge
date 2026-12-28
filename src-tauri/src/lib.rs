@@ -116,6 +116,7 @@ pub fn run() {
             studio::studio_bugs,
             studio::studio_bug_fix,
             studio::studio_bug_close,
+            studio::studio_bug_reopen,
             studio::studio_arch_reassess,
             studio::studio_decline_prereq,
             studio::studio_withdraw,

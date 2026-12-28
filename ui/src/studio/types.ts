@@ -45,7 +45,9 @@ export interface Cases { /** 正在测第几批 */ ai_batch: string; integration
 /** first、last：第一条和最后一条的原编号；requirement：已经有没做完的迁移需求时它的编号 */
 export interface LegacyCases { path: string; name: string; count: number; first: string; last: string; requirement: string }
 /** bug：AI 集成测试发现和用例不一致时提的。status：未修复 | 修复中 | 待验证 | 已关闭 */
-export interface BugItem { id: string; name: string; case: string; status: string; path: string; body: string }
+/** 修到哪了：working 正在改 | changed 改了还没合并 | unchanged 看过没改代码 | stopped 停下了 | requirement 由需求在修 */
+export interface BugFix { chat: string; requirement: string; state: string; answer: string }
+export interface BugItem { id: string; name: string; case: string; status: string; path: string; body: string; /** 修复中的才有 */ fix: BugFix | null }
 export interface View {
   summary: Summary;
   requirement: Doc;
@@ -187,6 +189,8 @@ export interface AgentSession {
   id: string; role: string; role_name: string; engine: string; model: string;
   /** 需求 | 任务 | 对话 | 架构 */
   kind: string; target: string; requirement: string; requirement_name: string; requirement_status: string;
+  /** 对话最近一次在修哪个 bug；不是在修 bug 是空 */
+  bug: string;
   read_only: boolean; active: boolean; last_at: number; cost_usd: number; changed: string[]; runs: SessionRun[];
 }
 

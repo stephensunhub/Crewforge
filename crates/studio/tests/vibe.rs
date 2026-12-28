@@ -271,6 +271,8 @@ async fn fixing_a_bug_hands_it_to_the_developer_and_moves_its_status() {
     f.fake(UNMAPPED, "完成");
     vibe::fix_bug(&mut f.app, &f.project, "B002", &Deny, &Quiet).await.unwrap();
     assert_eq!(status("B002"), bugs::FIXING);
+    let fix = bugs::view_in(&f.app, &f.project, false).unwrap().into_iter().find(|b| b.id == "B002").unwrap().fix.unwrap();
+    assert!(fix.state == "changed" && !fix.answer.is_empty(), "改了但没合并：{fix:?}");
     vibe::close(&mut f.app, &f.project).await.unwrap();
     assert_eq!(status("B002"), bugs::OPEN);
 
@@ -279,6 +281,38 @@ async fn fixing_a_bug_hands_it_to_the_developer_and_moves_its_status() {
     assert_eq!(status("B002"), bugs::CLOSED);
     assert_eq!(bugs::view(&f.project).unwrap().last().unwrap().id, "B002", "关了的排在后面");
     assert_eq!(git(&dir, &["status", "--porcelain"]), "", "bug 的状态改动都提交了");
+}
+
+/// 开发看完认为不用改：不能一直显示“修复中”，要写明它怎么说；能退回再交；会话列表写明在修哪个 bug。
+#[tokio::test]
+async fn a_bug_the_developer_left_alone_says_so() {
+    use crewforge_studio::{bugs, sessions};
+    let mut f = fixture(true);
+    let dir = f.project.path.clone();
+    write(&dir, "docs/bug/B001-误报.md", "# B001 误报\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n其实没问题\n");
+    commit(&dir, "bug");
+    let fix = |f: &Fixture, running: bool| bugs::view_in(&f.app, &f.project, running).unwrap()[0].fix.clone();
+    assert!(fix(&f, false).is_none(), "没交出去的没有");
+    f.fake("true", "实现和用例一致，不用改");
+    vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.unwrap();
+    let found = fix(&f, false).unwrap();
+    assert_eq!((found.chat.as_str(), found.state.as_str(), found.answer.as_str()), ("v1", "unchanged", "实现和用例一致，不用改"));
+    assert_eq!(fix(&f, true).unwrap().state, "working");
+    let session = |f: &Fixture| sessions::list(&f.app, &f.project, &[]).unwrap().into_iter().find(|s| s.kind == "对话").unwrap();
+    assert_eq!(session(&f).bug, "B001");
+
+    bugs::reopen(&f.project, "B001").await.unwrap();
+    assert_eq!(bugs::view(&f.project).unwrap()[0].status, bugs::OPEN);
+    assert!(bugs::reopen(&f.project, "B001").await.is_err());
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    f.send("顺便看看别的").await.unwrap();
+    assert_eq!(session(&f).bug, "", "之后说的是别的事");
+
+    // 再交一次，执行出错：写明停下了和原因
+    f.fake("exit 1", "");
+    vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.unwrap_err();
+    let found = fix(&f, false).unwrap();
+    assert!(found.state == "stopped" && !found.answer.is_empty(), "{found:?}");
 }
 
 #[tokio::test]

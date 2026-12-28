@@ -877,9 +877,10 @@ pub async fn studio_integration_enable(handle: AppHandle, studio: State<'_, Stud
 
 /// bug 页：主分支上的全部 bug，没关闭的在前。
 #[tauri::command]
-pub async fn studio_bugs(project_id: String) -> Result<Vec<bugs::BugItem>> {
+pub async fn studio_bugs(studio: State<'_, Studio>, project_id: String) -> Result<Vec<bugs::BugItem>> {
     let app = data()?;
-    bugs::view(&project(&app, &project_id)?).map_err(text)
+    let running = studio.0.lock().unwrap().running.contains(&(project_id.clone(), CHAT.to_string()));
+    bugs::view_in(&app, &project(&app, &project_id)?, running).map_err(text)
 }
 
 /// 修复 bug：改为修复中，交给开发在对话里改（和对话共用“正在执行”）。
@@ -888,6 +889,16 @@ pub async fn studio_bug_fix(handle: AppHandle, studio: State<'_, Studio>, projec
     let app = data()?;
     vibe::check_fix_bug(&app, &project(&app, &project_id)?, &bug).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::FixBug(bug))
+}
+
+/// 把修复中的退回未修复；开发正在改时不行。
+#[tauri::command]
+pub async fn studio_bug_reopen(studio: State<'_, Studio>, project_id: String, bug: String) -> Result<()> {
+    if studio.0.lock().unwrap().running.contains(&(project_id.clone(), CHAT.to_string())) {
+        return Err("开发正在对话里执行，等它停下再退回".into());
+    }
+    let app = data()?;
+    bugs::reopen(&project(&app, &project_id)?, &bug).await.map_err(text)
 }
 
 /// 人关掉一个 bug（比如 AI 误报）。

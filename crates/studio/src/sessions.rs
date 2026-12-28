@@ -45,6 +45,8 @@ pub struct Session {
     pub requirement_name: String,
     pub requirement_status: String,
     pub read_only: bool,
+    /// 对话最近一次在修哪个 bug；不是在修 bug 是空
+    pub bug: String,
     /// 正在执行
     pub active: bool,
     pub last_at: i64,
@@ -125,7 +127,15 @@ pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<
     let mut events = app.events()?.events;
     crate::spent::per_run(&mut events);
     unify_ids(&mut events);
+    // 对话 → 你最近一次说话是不是交给它修 bug（点“修复”先记 bug，再替你把话发出去）
+    let (mut handed, mut fixing): (HashMap<String, String>, HashMap<String, String>) = Default::default();
     for e in events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())) {
+        let chat = e.data["chat"].as_str().unwrap_or_default();
+        if e.kind == "bug_fixing" {
+            handed.insert(chat.into(), e.data["bug"].as_str().unwrap_or_default().into());
+        } else if e.kind == "vibe_message" && e.data["from"] == "人" {
+            fixing.insert(chat.into(), handed.remove(chat).unwrap_or_default());
+        }
         if !matches!(e.kind.as_str(), "session_ready" | "run_started" | "run_finished" | "run_failed") {
             continue;
         }
@@ -151,6 +161,7 @@ pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<
                     requirement_status: found.map(|s| s.status.clone()).unwrap_or_default(),
                     requirement,
                     read_only: d["read_only"] == true,
+                    bug: String::new(),
                     active: false,
                     last_at: e.at,
                     cost_usd: 0.0,
@@ -162,6 +173,9 @@ pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<
         }
         let session = by_id.get_mut(id).expect("刚插入");
         session.last_at = session.last_at.max(e.at);
+        if e.kind == "run_started" {
+            session.bug = fixing.get(&session.target).cloned().unwrap_or_default();
+        }
         match e.kind.as_str() {
             "run_started" => session.runs.push(Run {
                 at: e.at,

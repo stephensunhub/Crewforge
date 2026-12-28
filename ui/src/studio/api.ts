@@ -125,6 +125,7 @@ export const api = {
   bugs: (projectId: string) => invoke<BugItem[]>("studio_bugs", { projectId }),
   /** 修复：把 bug 交给开发（对话模式），状态改成修复中 */
   bugFix: (projectId: string, bug: string) => invoke<void>("studio_bug_fix", { projectId, bug }),
+  bugReopen: (projectId: string, bug: string) => invoke<void>("studio_bug_reopen", { projectId, bug }),
   bugClose: (projectId: string, bug: string) => invoke<void>("studio_bug_close", { projectId, bug }),
   models: () => invoke<ModelsPage>("studio_models"),
   setRole: (role: string, engine: string, model: string) => invoke<void>("studio_set_role", { role, engine, model }),
