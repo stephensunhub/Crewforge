@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
 import { ManifestCard, StartDialog, type AiScope } from "./Integration";
 import { OutcomeBar, OutcomeFilter, type Outcome } from "./Outcomes";
-import { duration } from "./Transcript";
+import { Checks, duration } from "./Transcript";
 import type { AiPreview, BugItem, Cases, LegacyCases, ProjectCase } from "./types";
 
 /** unit：单元测试（程序跑）；ai：集成测试（AI 跑） */
@@ -203,7 +203,7 @@ function CaseTable({ items, busy, picked, onPick, onAccept, onRun, onOpenUnit }:
                   ? <button className="link" onClick={(e) => { e.stopPropagation(); onOpenUnit(); }} title="由带编号的测试代码验证：在“单元测试”里跑整套，会顺带更新这里" aria-label={`${c.id}：去单元测试`}><StateIcon name="forward" /></button>
                   : <button className="link" disabled={!!busy} onClick={(e) => { e.stopPropagation(); onRun(c.id); }} title={busy || `只测这一条。${AI_HINT}`} aria-label={`让 AI 测 ${c.id}`}><StateIcon name="play" /></button>}</td>
               </tr>,
-              picked === c.id && <tr key={`${c.id}-body`}><td colSpan={6}><Md text={c.body} compact />{c.ai.checks.length > 0 ? <><div className="hint">AI 逐项核对（{when(c.ai.at)}）：</div><table className="md-table case-table"><thead><tr><th>预期</th><th>实际看到</th><th></th></tr></thead><tbody>{c.ai.checks.map((k, i) => <tr key={i}><td>{k.expect}</td><td>{k.saw}</td><td style={{ whiteSpace: "nowrap" }}><span className={`nav-state ${k.result === "符合" ? "done" : k.result === "不符合" ? "bad" : "attention"}`}>{k.result}</span></td></tr>)}</tbody></table></> : c.ai.note && <div className="hint">{c.ai.human ? "你认可的" : "AI 看到的"}（{when(c.ai.at)}）：{c.ai.note}</div>}</td></tr>,
+              picked === c.id && <tr key={`${c.id}-body`}><td colSpan={6}><Md text={c.body} compact />{c.ai.checks.length > 0 ? <><div className="hint">AI 逐项核对（{when(c.ai.at)}）：</div><Checks checks={c.ai.checks} /></> : c.ai.note && <div className="hint">{c.ai.human ? "你认可的" : "AI 看到的"}（{when(c.ai.at)}）：{c.ai.note}</div>}</td></tr>,
             ];
           })}
         </tbody>

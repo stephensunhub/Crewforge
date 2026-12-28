@@ -277,16 +277,30 @@ body.resizing iframe, body.resizing .terminal-body { pointer-events: none; }
 .composer .btn { padding: 3px 12px; }
 
 /* 执行记录 */
-.run-start { margin-top: 6px; }
-.run-start > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; list-style: none; font-weight: 600; }
-.run-start > summary::-webkit-details-marker { display: none; }
-.run-start > summary .hint { margin-left: auto; font-weight: 400; }
-.run-start > div { margin-top: 6px; padding: 8px 10px; border-left: 2px solid var(--line-strong); max-height: 160px; overflow: auto; }
+/* 每句话开头写明谁说的 */
+.said-by { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 4px; }
+.said-by .who { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 20px; }
+.who.me { color: var(--text); background: var(--panel-2); }
+.who.system { color: var(--text-2); background: var(--panel-2); }
+.told { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--panel-2); line-height: 1.65; }
+.told .who.system { background: var(--bg); }
+.said-more { margin-top: 4px; font-size: 12px; }
 .who { font-size: 11px; font-weight: 600; padding: 0 8px; line-height: 18px; border-radius: 999px; color: var(--b4); background: color-mix(in srgb, var(--b4) 16%, transparent); }
 .who.architect { color: var(--b1); background: color-mix(in srgb, var(--b1) 16%, transparent); }
 .who.tester { color: var(--b3); background: color-mix(in srgb, var(--b3) 16%, transparent); }
 .who.developer { color: var(--b2); background: color-mix(in srgb, var(--b2) 16%, transparent); }
-.say { line-height: 1.65; }
+.say { line-height: 1.65; padding-left: 12px; border-left: 3px solid var(--b4); }
+.say.architect { border-left-color: var(--b1); }
+.say.tester { border-left-color: var(--b3); }
+.say.developer { border-left-color: var(--b2); }
+.center-body > .say, .center-body > .steps, .center-body > .told, .center-body > .note { margin-top: 12px; }
+.steps { font-size: 12px; color: var(--muted); }
+.steps-head { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 2px 0; background: none; border: none; text-align: left; font-size: 12px; color: inherit; }
+.steps-head > span { flex: none; max-width: 100%; }
+.steps-head > .steps-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--accent); }
+.steps-bad { color: var(--bad); }
+.steps-body { display: grid; gap: 6px; margin-top: 6px; padding-left: 12px; }
+.steps-body > * { min-width: 0; }
 .say.typing .md > :last-child::after { content: "▍"; color: var(--accent); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .thinking { color: var(--muted); font-size: 12px; }

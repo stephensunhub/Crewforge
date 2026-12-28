@@ -9,7 +9,7 @@ use crewforge_store::app::{AppData, Event, Project};
 use serde::Serialize;
 use std::collections::HashMap;
 
-/// 会话页最多显示最近多少条
+/// 会话页最多带上最近多少条操作明细；说过的话不限
 const KEEP: usize = 1000;
 
 /// 一次执行（会话里的一轮）。
@@ -115,8 +115,7 @@ pub fn transcript(app: &AppData, project: &Project, id: &str) -> Result<Vec<Entr
             found.push(entry);
         }
     }
-    let start = found.len().saturating_sub(KEEP);
-    Ok(found.split_off(start))
+    Ok(crate::transcript::recent(found, KEEP))
 }
 
 /// `running`：现在正在执行的对象（需求编号、对话的 "vibe"、架构会话的 "arch"）。
