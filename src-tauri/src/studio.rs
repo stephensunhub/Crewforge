@@ -1582,6 +1582,12 @@ pub async fn studio_file(project_id: String, workspace: String, path: String) ->
 }
 
 #[tauri::command]
+pub async fn studio_changes(project_id: String, workspace: String) -> Result<Vec<files::Change>> {
+    let app = data()?;
+    files::changes(app.root(), &project(&app, &project_id)?, &workspace).await.map_err(text)
+}
+
+#[tauri::command]
 pub async fn studio_search(project_id: String, workspace: String, query: String) -> Result<files::Found> {
     let app = data()?;
     files::search(app.root(), &project(&app, &project_id)?, &workspace, &query).await.map_err(text)

@@ -1,4 +1,4 @@
-// 中间区域的浏览器页：当前需求或对话自己的产品服务和浏览器。Claude 操作的和这里看到的是同一个，点一下就能接手。
+// 工具栏里的浏览器页：当前需求或对话自己的产品服务和浏览器。Claude 操作的和这里看到的是同一个，点一下就能接手。
 // 画面是后台 Chrome 传来的图片，鼠标、键盘、输入法都要自己转过去（docs/design-workspace-debug.md 第 8 节）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
@@ -14,14 +14,13 @@ const META = ["a", "z", "backspace", "arrowleft", "arrowright", "arrowup", "arro
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const modifiers = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 
-export function BrowserPage({ projectId, workspace, label, onDraft, onClose }: {
+export function BrowserPage({ projectId, workspace, label, onDraft }: {
   projectId: string;
   /** 需求号或对话号；空是项目主目录，没有自己的浏览器 */
   workspace: string;
   label: string;
   /** 让开发在对话里写启动命令 */
   onDraft: () => void;
-  onClose: () => void;
 }) {
   const [view, setView] = useState<BrowserView | null>(null);
   const [reason, setReason] = useState("");
@@ -61,7 +60,7 @@ export function BrowserPage({ projectId, workspace, label, onDraft, onClose }: {
   const starting = state?.kind === "starting" || busy === "start" || busy === "restart";
   return (
     <section className="browser" aria-label="浏览器">
-      <Bar view={view} label={label} starting={starting} busy={!!busy} logOpen={logOpen} onLog={() => setLogOpen((v) => !v)} onClose={onClose} onService={service}
+      <Bar view={view} label={label} starting={starting} busy={!!busy} logOpen={logOpen} onLog={() => setLogOpen((v) => !v)} onService={service}
         onGo={(go) => act("go", () => api.browserGo(projectId, workspace, go))} />
       {error && !(state?.kind === "failed" && state.why === error) && <div className="note bad browser-note">{error}</div>}
       {view?.page?.blocked && <div className="note warn browser-note">页面想去别的地址，已经拦下：{view.page.blocked}</div>}
@@ -100,9 +99,9 @@ export function BrowserPage({ projectId, workspace, label, onDraft, onClose }: {
   );
 }
 
-function Bar({ view, label, starting, busy, logOpen, onLog, onClose, onService, onGo }: {
+function Bar({ view, label, starting, busy, logOpen, onLog, onService, onGo }: {
   view: BrowserView | null; label: string; starting: boolean; busy: boolean; logOpen: boolean;
-  onLog: () => void; onClose: () => void; onService: (action: "restart" | "stop") => void;
+  onLog: () => void; onService: (action: "restart" | "stop") => void;
   onGo: (go: { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string }) => void;
 }) {
   const page = view?.page;
@@ -126,7 +125,6 @@ function Bar({ view, label, starting, busy, logOpen, onLog, onClose, onService, 
       {running && <button className={`link ${logOpen ? "on" : ""}`} onClick={onLog} title="产品服务的日志">日志</button>}
       {running && <button className="link" disabled={busy} onClick={() => onService("restart")} title="重启产品服务">重启服务</button>}
       {(running || view?.service.kind === "starting") && <button className="link" onClick={() => onService("stop")} title="停止产品服务">停止</button>}
-      {button("x", "关掉浏览器页（服务和浏览器还在）", onClose)}
     </div>
   );
 }

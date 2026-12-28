@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
+import type { FileChange, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -76,6 +76,8 @@ export const api = {
   files: (projectId: string, workspace: string) => invoke<Listing>("studio_files", { projectId, workspace }),
   file: (projectId: string, workspace: string, path: string) => invoke<FileContent>("studio_file", { projectId, workspace, path }),
   search: (projectId: string, workspace: string, query: string) => invoke<Found>("studio_search", { projectId, workspace, query }),
+  /** 相对主分支改了什么，包括没提交的 */
+  changes: (projectId: string, workspace: string) => invoke<FileChange[]>("studio_changes", { projectId, workspace }),
   reveal: (projectId: string, workspace: string, path: string) => invoke<void>("studio_reveal", { projectId, workspace, path }),
   docs: (projectId: string) => invoke<Docs>("studio_docs", { projectId }),
   /** 单元测试页 */

@@ -64,6 +64,58 @@ pub async fn list(data_root: &Path, project: &Project, workspace: &str) -> Resul
     Ok(Listing { root: root.to_string_lossy().into_owned(), files, changed })
 }
 
+/// 一个改过的文件。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Change {
+    pub path: String,
+    /// 新增 | 修改 | 删除
+    pub status: &'static str,
+    pub added: usize,
+    pub removed: usize,
+    /// 逐行对比；不能显示时是空的，原因在 `note`
+    pub text: String,
+    pub note: String,
+}
+
+/// 工作区从主分支分出来以后改了什么，包括还没提交的和新文件。项目主目录是还没提交的改动。只读，不动 git 的暂存区。
+pub async fn changes(data_root: &Path, project: &Project, workspace: &str) -> Result<Vec<Change>> {
+    let root = root_of(data_root, project, workspace)?;
+    let from = if workspace.is_empty() {
+        "HEAD".to_string()
+    } else {
+        // 从分出来的地方比：主分支后来的改动不算它的
+        let main = git(&project.path, &["branch", "--show-current"]).await?;
+        git(&root, &["merge-base", "HEAD", &main]).await?
+    };
+    let diff = git(&root, &["diff", "--no-color", "--no-ext-diff", "--no-renames", &from]).await?;
+    let mut all: Vec<Change> = format!("\n{diff}").split("\ndiff --git ").skip(1).map(one_change).collect();
+    for path in git(&root, &["ls-files", "--others", "--exclude-standard"]).await?.lines() {
+        // 链接可能指到工作区外面，不读
+        let full = root.join(path);
+        let readable = full.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() <= LIMIT);
+        let text = if readable { std::fs::read_to_string(&full).ok().filter(|t| !t.contains('\0')) } else { None };
+        let text: String = text.iter().flat_map(|t| t.lines()).map(|l| format!("+{l}\n")).collect();
+        let note = if text.is_empty() { "空文件、不是文本，或太大不显示" } else { "" };
+        all.push(Change { path: path.into(), status: "新增", added: text.lines().count(), removed: 0, text, note: note.into() });
+    }
+    all.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(all)
+}
+
+/// `git diff` 里一个文件的那一段（去掉了开头的 `diff --git `）。
+fn one_change(part: &str) -> Change {
+    let (head, body) = part.split_once("\n@@").map_or((part, String::new()), |(head, body)| (head, format!("@@{body}")));
+    let name = |mark: &str| head.lines().find_map(|l| l.strip_prefix(mark)).map(|p| p.trim_matches('"').trim_end_matches('\t').to_string());
+    // 二进制和空文件没有 +++ 行，用第一行里的
+    let path = name("+++ b/").or_else(|| name("--- a/")).unwrap_or_else(|| head.lines().next().and_then(|l| l.split_once(" b/")).map(|(_, p)| p.trim_matches('"').to_string()).unwrap_or_default());
+    let status = if head.contains("\nnew file") { "新增" } else if head.contains("\ndeleted file") { "删除" } else { "修改" };
+    let count = |mark: char| body.lines().filter(|l| l.starts_with(mark)).count();
+    let (added, removed) = (count('+'), count('-'));
+    let long = body.len() as u64 > LIMIT;
+    let note = if long { "改动太长，不在这里显示" } else if body.is_empty() { "不是文本文件，或没有改内容" } else { "" };
+    Change { path, status, added, removed, text: if long { String::new() } else { body }, note: note.into() }
+}
+
 /// 解析成绝对路径，并确认没有跑出工作区（含符号链接）。
 pub fn resolve(data_root: &Path, project: &Project, workspace: &str, path: &str) -> Result<PathBuf> {
     let root = root_of(data_root, project, workspace)?;

@@ -19,6 +19,8 @@ import { BugsPage, CasesPage, migration, caseState, tally, type Layer as CaseLay
 import { CHECK, StandardsPage } from "./Standards";
 import { BrowserPage } from "./Browser";
 import { TerminalPanel } from "./Terminal";
+import { ChangesPage, TOOLS, ToolsPanel } from "./Tools";
+import type { Tool } from "./Tools";
 import { TidyPage } from "./Tidy";
 import { CompanyManager } from "./Companies";
 import { ExistingProject } from "./Existing";
@@ -77,7 +79,7 @@ const ICONS = {
   spec: "M3 4l1.2 1.2L6.5 3M3 10l1.2 1.2L6.5 9M9 4h4.5M9 10h4.5",
   doc: "M4 2h5l3 3v9H4zM9 2v3h3M6 8.5h4M6 11h4",
   terminal: "M2.5 3h11v10h-11zM4.8 6.2 6.8 8l-2 1.8M8.2 10h3",
-  browser: "M2 3h12v10H2zM2 6h12M4 4.5h.01M6 4.5h.01",
+  more: "M3.5 8h.01M8 8h.01M12.5 8h.01",
   folder: "M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z",
   company: "M3 14V3h6v11M9 6.5h4V14M2 14h12M5 5.5h2M5 8h2M5 10.5h2",
   model: "M8 2l5 3v6l-5 3-5-3V5zM3 5l5 3 5-3M8 8v6",
@@ -97,6 +99,8 @@ const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string 
   { page: "usage", icon: "usage", label: "用量" },
   { page: "settings", icon: "settings", label: "设置" },
 ];
+/** 窗口比这窄时，开工具栏先收起左边的列表 */
+const NARROW = 1500;
 const QUIET: Live = { text: "", thinking: "" };
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 记不住就算了 */ } };
 const remembered = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
@@ -140,27 +144,31 @@ export default function Studio() {
   const [line, setLine] = useState(0);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [resumable, setResumable] = useState<ResumeTarget[]>([]);
-  const [terminalOpen, setTerminalOpen] = useState(false);
-  /** 中间区域显示浏览器页，盖住原来的内容 */
-  const [browserOpen, setBrowserOpen] = useState(false);
+  /** 最右边的工具栏：开没开、打开着哪些标签、正在看哪个（空是列出能打开的） */
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolTabs, setToolTabs] = useState<Tool[]>([]);
+  const [tool, setTool] = useState<Tool | "">("");
+  const [toolsWidth, setToolsWidth] = useState(() => Number(remembered("studio.toolsWidth", "0")) || 0);
+  /** 窗口窄、开着工具栏时，左边的列表先让位；关掉工具栏就恢复 */
+  const [leftTucked, setLeftTucked] = useState(false);
   /** 右侧窗口的宽度：拖中间和右侧之间的分隔线改，记住；没拖过是 0（按默认规则） */
   const [chatWidth, setChatWidth] = useState(() => Number(remembered("studio.chatWidth", "0")) || 0);
-  const dragChat = (e: React.PointerEvent<HTMLDivElement>) => {
+  /** 拖分隔线改它右边那一栏的宽度：最窄 300，最宽到窗口的 70% */
+  const dragger = (key: string, set: (width: number) => void) => (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
-    const bar = e.currentTarget;
+    const bar = e.currentTarget, right = bar.nextElementSibling?.getBoundingClientRect().right ?? window.innerWidth;
     bar.setPointerCapture(e.pointerId);
     document.body.classList.add("resizing");
-    let width = chatWidth;
+    let width = 0;
     const move = (ev: PointerEvent) => {
-      // 右侧窗口贴着窗口右边：宽度就是指针到右边的距离；最窄 300，最宽到窗口的 70%，中间还留得下
-      width = Math.round(Math.min(Math.max(window.innerWidth - ev.clientX, 300), window.innerWidth * 0.7));
-      setChatWidth(width);
+      width = Math.round(Math.min(Math.max(right - ev.clientX, 300), window.innerWidth * 0.7));
+      set(width);
     };
     const up = () => {
       bar.removeEventListener("pointermove", move);
       bar.removeEventListener("pointerup", up);
       document.body.classList.remove("resizing");
-      if (width) remember("studio.chatWidth", String(width));
+      if (width) remember(key, String(width));
     };
     bar.addEventListener("pointermove", move);
     bar.addEventListener("pointerup", up);
@@ -181,6 +189,7 @@ export default function Studio() {
   const [leftOpen, setLeftOpen] = useState(() => remembered("crewforge.side", "1") !== "0");
   const [rightOpen, setRightOpen] = useState(() => remembered("crewforge.panel", "1") !== "0");
 
+  const leftShown = leftOpen && !leftTucked;
   const terminalUsed = useRef(false);
   /** 手上这份文档清单属于哪个项目 */
   const docsOf = useRef("");
@@ -272,10 +281,17 @@ export default function Studio() {
   // 记录里多了成条的内容，对应的“正在生成”就清掉
   useEffect(() => { setLives({}); }, [entries.length, sesLog.entries.length]);
 
+  const openTools = () => { setPage(""); setToolsOpen(true); if (window.innerWidth < NARROW) setLeftTucked(true); };
+  const closeTools = () => { setToolsOpen(false); setLeftTucked(false); };
+  const openTool = (next: Tool) => { openTools(); setToolTabs((old) => old.includes(next) ? old : [...old, next]); setTool(next); };
+  const closeTool = (gone: Tool) => { const left = toolTabs.filter((t) => t !== gone); setToolTabs(left); if (tool === gone) setTool(left[left.length - 1] ?? ""); };
+  // 快捷键：正看着就收起，否则打开
+  const byKey = useRef<(tool: Tool) => void>(() => undefined);
+  byKey.current = (next) => { if (!project || project.importing) return; if (toolsOpen && !page && tool === next) closeTools(); else openTool(next); };
   useEffect(() => {
-    const toggle = (e: KeyboardEvent) => { if (e.ctrlKey && e.key === "`") { e.preventDefault(); setTerminalOpen((v) => !v); } };
-    window.addEventListener("keydown", toggle);
-    return () => window.removeEventListener("keydown", toggle);
+    const press = (e: KeyboardEvent) => { const hit = TOOLS.find((t) => !t.missing && t.match?.(e)); if (hit) { e.preventDefault(); byKey.current(hit.tool); } };
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
   }, []);
 
   useEffect(() => { remember("crewforge.side", leftOpen ? "1" : "0"); }, [leftOpen]);
@@ -341,8 +357,8 @@ export default function Studio() {
     setPage("");
     if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(SES) || shown.startsWith(CAS))) setShown("req");
     if (next === "测试" && !shown.startsWith(CAS)) setShown(CAS);
-    if (next === tab) setLeftOpen((v) => !v);
-    else { setTab(next); setLeftOpen(true); }
+    if (next === tab) { setLeftOpen(!leftShown); setLeftTucked(false); }
+    else { setTab(next); setLeftOpen(true); setLeftTucked(false); }
   };
 
   const act = async (run: () => Promise<unknown>) => {
@@ -375,8 +391,6 @@ export default function Studio() {
   const stdPicked = shown.startsWith(STD) ? shown.slice(STD.length) : null;
   const casPicked = shown.startsWith(CAS) ? shown.slice(CAS.length) : null;
   const bugPicked = shown.startsWith(BUG) ? shown.slice(BUG.length) : null;
-  // 点开别的内容时浏览器页让位；只是换需求、换对话就跟着换
-  useEffect(() => { if (shown !== "req" || tab === "总体设计" || tab === "会话") setBrowserOpen(false); }, [shown, tab]);
   const tidyPicked = shown === TIDY;
   const flowPicked = shown === FLOW;
   const [showDropped, setShowDropped] = useState(() => remembered("crewforge.showDropped", "0") === "1");
@@ -427,12 +441,14 @@ export default function Studio() {
     </div>
   );
   const chatShown = rightOpen && project && !project.importing && !page;
-  if (terminalOpen) terminalUsed.current = true;
+  const toolsShown = toolsOpen && project && !project.importing && !page;
+  if (toolTabs.includes("terminal")) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
   const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
-  // 浏览器页跟着正在看的那个：右边是对话就是对话的工作区，否则和终端一样
+  // 浏览器和变更跟着正在看的那个：开着对话就是对话的工作区，否则和终端一样
   const chatWorkspace = chatShown && !archChat && mode === "vibe" ? chat?.view.id ?? "" : "";
   const browserWorkspace = tab === "目录" && workspace ? workspace : chatWorkspace || terminalWorkspace;
+  const toolLabel = browserWorkspace ? (browserWorkspace.startsWith("v") ? `对话 ${browserWorkspace}` : `需求 ${browserWorkspace}`) : "项目主目录";
   const draftService = () => {
     openChat();
     void act(() => api.chatSend(projectId, "在仓库根目录写 dev-service.json，让 Crewforge 能给每个工作区各自启动一份产品来调试网页。只写这一份，不改别的，除非端口写死了改不了。\n\n格式：{\"command\": \"…\", \"url\": \"http://127.0.0.1:{port}/\", \"ready_seconds\": 60}\n- command 是启动开发服务的命令，在仓库根目录运行，一直在前台，不能放到后台。\n- 端口由 Crewforge 分配：写成 {port}，环境变量 PORT 也是它。不能写死端口，被占用时要直接报错，不要自己换一个。\n- url 只能是本机地址，端口写 {port}。\n- 需要后端的，连本机已经在运行的那一份，或用项目自己的脚本一起启动。\n- 不用自己启动来试：我确认命令之后 Crewforge 会启动。\n\n写完告诉我启动命令是什么、要不要先装依赖或先启动别的服务。"));
@@ -441,10 +457,10 @@ export default function Studio() {
 
   return (
     <ProjectId.Provider value={projectId ?? ""}>
-    <RunInTerminal.Provider value={project ? (command: string) => { setPage(""); setTerminalOpen(true); setTermRun((old) => ({ key: old.key + 1, command })); } : null}>
+    <RunInTerminal.Provider value={project ? (command: string) => { setPage(""); openTool("terminal"); setTermRun((old) => ({ key: old.key + 1, command })); } : null}>
     <div className="app">
       <header className="topbar">
-        <button className={`icon-btn ${leftOpen ? "on" : ""}`} onClick={() => setLeftOpen((v) => !v)} title={leftOpen ? "收起左栏" : "展开左栏"} aria-label="左栏"><Icon name="left" /></button>
+        <button className={`icon-btn ${leftShown ? "on" : ""}`} onClick={() => { setLeftOpen(!leftShown); setLeftTucked(false); }} title={leftShown ? "收起左栏" : "展开左栏"} aria-label="左栏"><Icon name="left" /></button>
         <div className="brand"><img src="/logo.png" alt="" /><b>Crewforge</b></div>
         <div className="navbtns">
           <button className="icon-btn" disabled={!nav.canBack} onClick={nav.back} title="后退（鼠标后退键 / Cmd+[）" aria-label="后退"><Icon name="back" /></button>
@@ -462,9 +478,8 @@ export default function Studio() {
           <button className={`icon-btn ${inbox ? "on" : ""}`} onClick={() => setInbox((v) => !v)} title="待你处理" aria-label="待你处理">
             <Icon name="bell" />{waiting > 0 && <span className="count">{waiting}</span>}
           </button>
-          <button className={`icon-btn ${browserOpen && !page ? "on" : ""}`} disabled={!project || project.importing} onClick={() => { setPage(""); setBrowserOpen((v) => page ? true : !v); }} title={browserOpen ? "关掉浏览器页" : "浏览器：看当前需求或对话自己的页面"} aria-label="浏览器"><Icon name="browser" /></button>
-          <button className={`icon-btn ${terminalOpen ? "on" : ""}`} onClick={() => { setPage(""); setTerminalOpen((v) => !v); }} title={terminalOpen ? "收起终端（Ctrl+`）" : "打开终端（Ctrl+`）"} aria-label="终端"><Icon name="terminal" /></button>
           <button className={`icon-btn ${rightOpen ? "on" : ""}`} onClick={() => setRightOpen((v) => !v)} title={rightOpen ? "收起对话窗口" : "打开对话窗口"} aria-label="对话窗口"><Icon name="right" /></button>
+          <button className={`icon-btn ${toolsShown ? "on" : ""}`} disabled={!project || project.importing} onClick={() => { if (toolsShown) closeTools(); else openTools(); }} title={toolsShown ? "收起工具栏" : "工具：变更、浏览器、终端、模拟器"} aria-label="工具"><Icon name="more" /></button>
         </div>
         {inbox && (
           <div className="inbox">
@@ -489,10 +504,10 @@ export default function Studio() {
         )}
       </header>
       {error && <div className="banner"><span style={{ whiteSpace: "pre-wrap" }}>{error}</span><button onClick={() => setError("")} title="关闭" aria-label="关闭"><StateIcon name="x" /></button></div>}
-      <div className="shell">
+      <div className={`shell ${toolsShown ? "body-tools" : ""}`}>
         <nav className="rail" aria-label="视图">
           {TABS.map((t) => (
-            <button key={t.tab} className={!page && leftOpen && tab === t.tab ? "on" : ""} onClick={() => pickTab(t.tab)} aria-pressed={tab === t.tab}>
+            <button key={t.tab} className={!page && leftShown && tab === t.tab ? "on" : ""} onClick={() => pickTab(t.tab)} aria-pressed={tab === t.tab}>
               <Icon name={t.icon} /><span>{t.tab}</span>
             </button>
           ))}
@@ -503,7 +518,7 @@ export default function Studio() {
             <button key={x.page} className={page === x.page ? "on" : ""} onClick={() => setPage(x.page)}><Icon name={x.icon} /><span>{x.label}</span></button>
           ))}
         </nav>
-        {leftOpen && (
+        {leftShown && (
           <aside className="nav">
             <div className="nav-project">
               <div className="nav-project-row">
@@ -639,9 +654,6 @@ export default function Studio() {
                 {/* 公司和项目的管理只在“公司和项目”弹窗里 */}
                 {(!company || ownProjects.length === 0) && <button className="btn primary" onClick={() => setCompanyMenu(true)} title="打开“公司和项目”" aria-label="打开公司和项目"><StateIcon name="plus" /> {!company ? "新公司" : "新项目"}</button>}
               </div>
-            ) : browserOpen && !project.importing ? (
-              <BrowserPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace}
-                label={browserWorkspace ? (browserWorkspace.startsWith("v") ? `对话 ${browserWorkspace}` : `需求 ${browserWorkspace}`) : "浏览器"} onDraft={draftService} onClose={() => setBrowserOpen(false)} />
             ) : project.importing ? (importing
               ? <ImportPage key={`${project.id}/${importing.view.state.step}/${importing.view.state.base}`} detail={importing} live={lives[`${project.id}/${IMPORT}`] ?? QUIET}
                   onConfirm={(c) => act(() => api.importConfirm(project.id, c))}
@@ -683,21 +695,8 @@ export default function Studio() {
                   <button className="btn primary" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button>
                 </div>
               )}
-          {/* 终端第一次打开后一直挂着，收起或切到其他页时只隐藏 */}
-          {project && !project.importing && (terminalOpen || terminalUsed.current) && (
-            <TerminalPanel
-              visible={terminalOpen && !page}
-              projectId={project.id}
-              workspace={terminalWorkspace}
-              label={terminalWorkspace ? `${terminalWorkspace.startsWith("v") ? "对话" : `需求 ${terminalWorkspace}`} 的工作区` : "项目主目录"}
-              resumable={resumable}
-              run={termRun}
-              onHide={() => setTerminalOpen(false)}
-              onError={setError}
-            />
-          )}
         </main>
-        {chatShown && <div className="splitter" onPointerDown={dragChat} onDoubleClick={() => { setChatWidth(0); remember("studio.chatWidth", "0"); }} title="拖动调整右侧窗口的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整右侧窗口宽度" />}
+        {chatShown && <div className="splitter" onPointerDown={dragger("studio.chatWidth", setChatWidth)} onDoubleClick={() => { setChatWidth(0); remember("studio.chatWidth", "0"); }} title="拖动调整右侧窗口的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整右侧窗口宽度" />}
         {chatShown && (
           <aside className="chat" style={chatWidth ? { width: chatWidth } : undefined}>
             <div className="chat-head">
@@ -787,6 +786,27 @@ export default function Studio() {
           {questions}
           </aside>
         )}
+        {/* 收起时只是隐藏：终端里的进程、打开的标签都留着 */}
+        {project && !project.importing && (toolsShown || terminalUsed.current) && <>
+          {toolsShown && <div className="splitter" onPointerDown={dragger("studio.toolsWidth", setToolsWidth)} onDoubleClick={() => { setToolsWidth(0); remember("studio.toolsWidth", "0"); }} title="拖动调整工具栏的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整工具栏宽度" />}
+          <div className="tools-slot" hidden={!toolsShown}>
+            <ToolsPanel tabs={toolTabs} active={tool} onOpen={openTool} onPick={setTool} onCloseTab={closeTool} onClose={closeTools} width={toolsWidth}>
+              {toolsShown && tool === "changes" && <ChangesPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} />}
+              {toolsShown && tool === "browser" && <BrowserPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} onDraft={draftService} />}
+              {terminalUsed.current && (
+                <TerminalPanel
+                  visible={!!toolsShown && tool === "terminal"}
+                  projectId={project.id}
+                  workspace={terminalWorkspace}
+                  label={terminalWorkspace ? `${terminalWorkspace.startsWith("v") ? "对话" : `需求 ${terminalWorkspace}`} 的工作区` : "项目主目录"}
+                  resumable={resumable}
+                  run={termRun}
+                  onError={setError}
+                />
+              )}
+            </ToolsPanel>
+          </div>
+        </>}
       </div>
       {/* 放在最外层：放进左侧图标栏会套上图标栏的按钮样式（图标在上、居中、悬停高亮） */}
       {companyMenu && (

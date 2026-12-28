@@ -66,6 +66,7 @@ pub fn run() {
             studio::studio_resumable,
             studio::studio_file,
             studio::studio_search,
+            studio::studio_changes,
             studio::studio_reveal,
             studio::studio_arch,
             studio::studio_create_scaffold,

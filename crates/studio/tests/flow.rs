@@ -357,6 +357,24 @@ async fn project_files_are_listed_and_read_only_inside_the_workspace() {
     }
     assert!(files::list(&root, &f.project, "../x").await.is_err());
 
+    // 变更：和主分支分开以后改的，新文件、没提交的都算；主分支后来的不算
+    let tree = crewforge_engine::workspace::WorkspaceManager::new(&root).worktree_path(&f.project.path, "001");
+    std::fs::write(tree.join("新 文件.txt"), "一\n二\n").unwrap();
+    std::fs::write(tree.join("AGENTS.md"), "改了\n").unwrap();
+    std::fs::write(f.project.path.join("主分支的.txt"), "x\n").unwrap();
+    git(&f.project.path, &["add", "主分支的.txt"]);
+    git(&f.project.path, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "主分支"]);
+    let changed = files::changes(&root, &f.project, "001").await.unwrap();
+    let of = |path: &str| changed.iter().find(|c| c.path == path).unwrap_or_else(|| panic!("没有 {path}：{changed:?}"));
+    assert_eq!((of("新 文件.txt").status, of("新 文件.txt").added, of("新 文件.txt").text.as_str()), ("新增", 2, "+一\n+二\n"));
+    assert!(of("AGENTS.md").status == "修改" && of("AGENTS.md").added == 1 && of("AGENTS.md").removed > 1 && of("AGENTS.md").text.starts_with("@@"));
+    assert_eq!(of("docs/设计/001-退款.md").status, "新增", "提交过的也算");
+    assert!(changed.iter().all(|c| c.path != "主分支的.txt"));
+    let main = files::changes(&root, &f.project, "").await.unwrap();
+    assert!(main.iter().any(|c| c.path == "data.bin" && c.text.is_empty() && !c.note.is_empty()), "{main:?}");
+    std::fs::remove_file(tree.join("新 文件.txt")).unwrap();
+    git(&tree, &["checkout", "-q", "AGENTS.md"]);
+
     // 搜索：已跟踪的和没忽略的新文件能搜到；被忽略的、二进制、符号链接指向的都不出现
     std::fs::write(f.project.path.join("新文件.txt"), "第一行\nHello 退款流程\n").unwrap();
     std::fs::write(f.project.path.join("ignored/y.txt"), "退款流程").unwrap();

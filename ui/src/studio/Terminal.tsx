@@ -1,4 +1,4 @@
-// 中间区域下方的终端。收起时保留进程；换工作区要点“在当前工作区重开”。
+// 工具栏里的终端。收起时保留进程；换工作区要点“在当前工作区重开”。
 import { StateIcon } from "../common";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
@@ -9,7 +9,7 @@ import type { ResumeTarget } from "./types";
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-export function TerminalPanel({ visible, projectId, workspace, label, resumable, run, onHide, onError }: {
+export function TerminalPanel({ visible, projectId, workspace, label, resumable, run, onError }: {
   visible: boolean;
   projectId: string;
   workspace: string;
@@ -18,7 +18,6 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
   resumable: ResumeTarget[];
   /** 代码块里点“在终端运行”的命令（key 变了就跑一次） */
   run: { key: number; command: string };
-  onHide: () => void;
   onError: (message: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -118,7 +117,6 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
           </button>
         ))}
         {(moved || exited || at?.takeover) && <button className="link" onClick={() => void start({ projectId, workspace, label })} title={at?.takeover && !exited ? "结束接管" : "在当前工作区重开"} aria-label={at?.takeover && !exited ? "结束接管" : "在当前工作区重开"}><StateIcon name={at?.takeover && !exited ? "x" : "refresh"} /></button>}
-        <button className="link" onClick={onHide} title="收起" aria-label="收起"><StateIcon name="collapse" /></button>
       </div>
       <div className="terminal-body" ref={host} />
     </section>

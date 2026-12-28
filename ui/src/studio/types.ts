@@ -277,3 +277,6 @@ export type BrowserInput =
   | { kind: "key"; down: boolean; key: string; code: string; virtual_key: number; modifiers: number; text: string }
   | { kind: "compose" | "insert"; text: string };
 export type BrowserGo = { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string } | { kind: "dialog"; accept: boolean; text: string };
+
+/** 一个改过的文件（crates/studio/src/files.rs 的 Change） */
+export interface FileChange { path: string; status: string; added: number; removed: number; text: string; note: string }
