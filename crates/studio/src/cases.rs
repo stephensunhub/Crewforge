@@ -172,7 +172,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
                     verify: if c.verify == Verify::Manual { "人工" } else { "自动" }.into(),
                     requirements: c.requirements.clone(),
                     body: c.body.clone(),
-                    surfaces: manifest.as_ref().filter(|_| c.kind == CaseKind::Integration).map(|m| m.places(&name, &c.surfaces)).unwrap_or_default(),
+                    surfaces: manifest.as_ref().filter(|_| c.kind == CaseKind::Integration).map(|m| m.places(&name, &c.id, &c.surfaces)).unwrap_or_default(),
                     result: if c.kind == CaseKind::Integration { ai.result.clone() } else { unit.result.clone() },
                     unit,
                     ai,

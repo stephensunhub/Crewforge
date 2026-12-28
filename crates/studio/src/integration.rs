@@ -138,13 +138,16 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
     };
     let mut checked: Vec<(String, Vec<String>)> = Vec::new();
     let mut any = false;
-    for (feature, cases) in cases::by_feature(root)? {
+    let mut features = cases::by_feature(root)?;
+    // 有的要先测（单点坏了，链条没法测），按清单写的顺序；没写到的排在后面
+    features.sort_by_key(|(f, _)| manifest.order.iter().position(|o| o == f).unwrap_or(usize::MAX));
+    for (feature, cases) in features {
         for case in cases.into_iter().filter(|c| c.kind == CaseKind::Integration && ask.scope.includes(c)) {
             any = true;
             if ask.left && crate::ai_test::latest(&results, &case.id).result == crate::ai_test::PASSED {
                 continue;
             }
-            let surfaces = manifest.places(&feature, &case.surfaces);
+            let surfaces = manifest.places(&feature, &case.id, &case.surfaces);
             if surfaces.is_empty() {
                 block(format!("“{feature}”没写在哪个端测（在 {} 的 cases 里加上，或在用例里写“端：”）", manifest::FILE), None);
                 continue;
@@ -297,8 +300,10 @@ fn fields() -> String {
      · name：如“用户端网页”。kind：web（网页）、api（没有界面、由程序调用的后端接口）、cli（命令行）、mobile（手机应用）、desktop（桌面应用）。environment：用哪个环境。\n\
      · 有界面的端就从界面测，不要因为它调用后端就再写一个 api；api 只给本来就是给别的程序调用的接口。\n\
      · url：web 和 api 必写，只能是本机地址。accounts：用到哪些账号的 name。guide：接口说明等文档的路径，没有就不写。\n\
-     - accounts：每项 name、how、note。how 写 register（AI 自己注册本地测试账户）、login（要人先在浏览器里登录好，如管理员）或 secret（接口密钥）。不要写密码、密钥本身。\n\
-     - cases：对象，业务功能名（docs/用例/ 下的文件名，不带 .md）对应端的 name 数组。要在几个端之间来回看的写几个。\n\
+     - accounts：每项 name、how、note。how 写 register（AI 自己注册本地测试账户）、login（提出人先在自己的浏览器里登录好，AI 只用登录状态，拿不到密码，也不能自己登录；如管理员）或 secret（接口密钥）。不要写密码、密钥本身；文档里写的是别的登录办法时，照这里的意思改写 note。\n\
+     - cases：对象，业务功能名（docs/用例/ 下的文件名，不带 .md）对应端的 name 数组。要在几个端之间来回看的写几个。\
+     一条用例要等它的每个端的环境都准备好才能测，所以默认只写这个功能大多数用例用得到的端；个别用例多用或少用端、或要单独环境的，再用用例编号写一项（如 \"C-下单-007\": [\"后台网页\"]），它代替默认的。\n\
+     - order：先测哪些业务功能，按顺序写名字。文档写了先后、或有的功能坏了别的就没法测时才写。系统按它一批一批测，每批是单独的会话，互相看不到。\n\
      - rules：项目自己的测试规矩，每条一句，如“只测本机，不碰测试服务器”。"
         .into()
 }

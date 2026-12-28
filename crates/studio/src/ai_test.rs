@@ -176,7 +176,7 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
         .map(|a| {
             let how = match a.how.as_str() {
                 "register" => "你自己在本地产品里注册测试账户，密码现生成，不写进回复",
-                "login" => "提出人已经在 Chrome 里登录好，直接用；发现没登录就把要用它的用例写“判断不了：某某没登录”，不要找密码、不要自己登录",
+                "login" => "提出人已经在 Chrome 里登录好，直接用；发现没登录就把要用它的用例写“判断不了：某某没登录”，不要找密码、不要自己登录；备注和这里说的不一样时，以这里为准",
                 _ => "还不能给你，要用它的用例写“判断不了”",
             };
             format!("- {}：{how}{}\n", a.name, if a.note.is_empty() { String::new() } else { format!("（{}）", a.note) })
@@ -192,7 +192,7 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
         .join("\n");
     format!(
         "你是测试，这次由你亲自测试下面这些用例（业务功能：{feature}），逐条判断产品现在是否符合。系统按你的结果给判断失败的用例提 bug，所以失败要写清楚看到了什么、和用例哪里不一致；你不改任何文件和状态。\n\n\
-         产品已经在运行，系统刚检查过。不要自己启动、部署或停掉它。\n\n\
+         产品已经在运行，系统刚检查过，不要自己部署或重装它。用例的前置或步骤写明要改配置、停启某个服务的，照做，测完这一条马上恢复，并确认产品又正常了；没写明的不要动。\n\n\
          {places}{how}{accounts}{rules}\
          规矩：\n\
          - 只访问上面写的本地地址，只用测试账号；别的网站一律不打开、不登录。\n\

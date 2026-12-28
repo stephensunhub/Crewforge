@@ -194,6 +194,7 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     f.test(all()).await.unwrap();
     let asked = f.asked();
     assert_eq!(asked.len(), 4);
+    assert!(asked[0].contains("照做，测完这一条马上恢复"));
     assert!(asked[0].contains("tabs_create_mcp") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在本地产品里注册"));
     assert!(asked[2].contains("http://admin.localhost:8088/") && asked[2].contains("提出人已经在 Chrome 里登录好"));
     assert!(asked[3].contains("后端接口：") && !asked[3].contains("tabs_create_mcp"));
@@ -206,6 +207,30 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     let view = cases::view(&f.app, &f.project).unwrap();
     assert!(view.ai_batch.is_empty() && view.integration.ready);
     assert_eq!(view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-后台-001").unwrap().surfaces, ["用户端", "后台"]);
+}
+
+/// 个别用例单独指定端：只有它要等演练环境，同一个功能的别的照测；先后按清单写的来。
+#[tokio::test]
+async fn one_case_can_need_more_than_its_feature_and_order_is_followed() {
+    let f = fixture();
+    f.up("up");
+    let mut m = manifest(f.tmp.path());
+    m["cases"]["C-下单-003"] = json!(["用户端", "演练后台"]);
+    m["order"] = json!(["对账", "下单"]);
+    write(&f.project.path, "integration-tests.json", &m.to_string());
+    commit(&f.project.path);
+    let shown = |p: &integration::Preview| p.batches.iter().map(|b| (b.feature.clone(), b.count)).collect::<Vec<_>>();
+    let before = integration::preview(&f.app, &f.project, &all()).await.unwrap();
+    assert_eq!(shown(&before), [("对账".to_string(), 1), ("下单".into(), 20), ("下单".into(), 1), ("后台".into(), 1)]);
+    assert_eq!(before.blocked.iter().find(|b| b.reason.contains("演练环境")).unwrap().count, 2);
+    f.up("drill");
+    let after = integration::preview(&f.app, &f.project, &all()).await.unwrap();
+    assert!(after.batches.iter().any(|b| b.surfaces == ["用户端", "演练后台"] && b.count == 1), "{:?}", after.batches);
+
+    m["cases"]["C-下单-999"] = json!(["用户端"]);
+    m["order"] = json!(["对账", "对账"]);
+    let said = integration::manifest::problems(&serde_json::from_value(m).unwrap(), &f.project.path).join("\n");
+    assert!(said.contains("C-下单-999 不是") && said.contains("写了两次"), "{said}");
 }
 
 /// 中途产品停了：测完的都在，这一批剩下的和后面的批次不记；再点只测剩下的。

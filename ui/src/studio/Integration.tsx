@@ -22,6 +22,7 @@ export function ManifestCard({ view, busy, drafting, hasCases, onDraft, onEnable
     </div>}
   </>;
   const c = view.compared;
+  const single = Object.entries(m.cases ?? {}).filter(([k]) => k.startsWith("C-"));
   return (
     <div className="ask">
       <div className="ask-head"><b>集成测试清单整理好了，请确认</b></div>
@@ -39,12 +40,14 @@ export function ManifestCard({ view, busy, drafting, hasCases, onDraft, onEnable
             <td style={{ whiteSpace: "nowrap" }}>{KIND[s.kind] ?? s.kind}{!CAN.includes(s.kind) && <div className="hint">AI 还不会测</div>}</td>
             <td>{s.url}</td>
             <td>{(s.accounts ?? []).map((a) => <div key={a}>{a}<span className="hint">（{HOW[(m.accounts ?? []).find((x) => x.name === a)?.how ?? ""]}）</span></div>)}</td>
-            <td>{Object.entries(m.cases ?? {}).filter(([, on]) => on.includes(s.name)).map(([f]) => f).join("、") || <span className="hint">—</span>}</td>
+            <td>{Object.entries(m.cases ?? {}).filter(([k, on]) => !k.startsWith("C-") && on.includes(s.name)).map(([f]) => f).join("、") || <span className="hint">—</span>}</td>
           </tr>
         ))}
       </tbody></table>
       <ul>
         {m.environments.map((e) => <li key={e.name}><b>{e.name}</b> 算启动好了要：{e.ready.map((r) => <span key={r.name}>{r.name}（<code>{r.http || r.command}</code>）　</span>)}{e.start_note && <div className="hint">启动：{e.start_note}</div>}</li>)}
+        {single.map(([k, on]) => <li key={k}><b>{k}</b> 单独指定：{on.join("、")}</li>)}
+        {(m.order ?? []).length > 0 && <li>先后：{m.order!.join(" → ")}</li>}
         {(m.rules ?? []).map((r) => <li key={r}>规矩：{r}</li>)}
       </ul>
       <details className="chat-fold"><summary>看清单原文</summary><pre>{JSON.stringify(m, null, 2)}</pre></details>

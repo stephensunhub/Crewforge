@@ -33,7 +33,9 @@ export interface IntegrationManifest {
   environments: { name: string; ready: { name: string; http?: string; command?: string }[]; version?: string; start?: string[]; start_note?: string }[];
   surfaces: { name: string; kind: string; environment: string; url?: string; accounts?: string[]; guide?: string }[];
   accounts?: { name: string; how: string; note?: string }[];
+  /** 业务功能，或个别用例的编号 → 在哪些端测 */
   cases?: Record<string, string[]>;
+  order?: string[];
   rules?: string[];
 }
 export interface IntegrationView { /** 项目里已经有清单 */ ready: boolean; error: string; draft: IntegrationManifest | null; compared: { left: string[]; explained: string; missing: string } | null }

@@ -20,9 +20,12 @@ pub struct Manifest {
     pub surfaces: Vec<Surface>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<Account>,
-    /// 业务功能（docs/用例/ 下的文件名）→ 默认在哪些端测
+    /// 业务功能（docs/用例/ 下的文件名）→ 默认在哪些端测；个别用例不同的，再用用例编号写一项
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cases: BTreeMap<String, Vec<String>>,
+    /// 先测哪些业务功能；没写到的排在后面
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<String>,
     /// 项目自己的规矩，原样放进提示
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
@@ -87,12 +90,12 @@ impl Manifest {
         self.surfaces.iter().find(|s| s.name == name)
     }
 
-    /// 这条用例在哪些端测：用例里写的优先，再看业务功能，只有一个端时不用写。
-    pub fn places(&self, feature: &str, own: &[String]) -> Vec<String> {
+    /// 这条用例在哪些端测：用例里写的优先，再看清单里这条用例的、业务功能的，只有一个端时不用写。
+    pub fn places(&self, feature: &str, id: &str, own: &[String]) -> Vec<String> {
         if !own.is_empty() {
             return own.to_vec();
         }
-        match (self.cases.get(feature), self.surfaces.as_slice()) {
+        match (self.cases.get(id).or_else(|| self.cases.get(feature)), self.surfaces.as_slice()) {
             (Some(names), _) => names.clone(),
             (None, [only]) => vec![only.name.clone()],
             _ => Vec::new(),
@@ -188,9 +191,15 @@ pub fn problems(m: &Manifest, root: &Path) -> Vec<String> {
         found.push(format!("账号 {}：how 只能写 {}", a.name, HOWS.join("、")));
     }
     let known = features(root);
+    let ids: BTreeSet<String> = crewforge_store::repo::Repo::open(root).and_then(|r| r.cases()).unwrap_or_default().into_iter().map(|c| c.id).collect();
+    for (n, feature) in m.order.iter().enumerate() {
+        if !known.contains(feature) || m.order[..n].contains(feature) {
+            found.push(format!("order 里的 {feature} 不是 docs/用例/ 下的业务功能，或写了两次"));
+        }
+    }
     for (feature, on) in &m.cases {
-        if !known.contains(feature) {
-            found.push(format!("cases 里的 {feature} 不是 docs/用例/ 下的业务功能"));
+        if !known.contains(feature) && !ids.contains(feature) {
+            found.push(format!("cases 里的 {feature} 不是 docs/用例/ 下的业务功能，也不是用例编号"));
         }
         for s in on.iter().filter(|s| m.surface(s).is_none()) {
             found.push(format!("cases 里 {feature} 写的端 {s} 不在 surfaces 里"));
@@ -285,12 +294,15 @@ mod tests {
     #[test]
     fn a_case_says_where_it_is_tested_or_follows_its_feature() {
         let m: Manifest = serde_json::from_value(made()).unwrap();
-        assert_eq!(m.places("退款", &[]), ["用户端"]);
-        assert_eq!(m.places("退款", &["接口".into()]), ["接口"]);
-        assert!(m.places("新功能", &[]).is_empty(), "不猜");
+        assert_eq!(m.places("退款", "C-退款-001", &[]), ["用户端"]);
+        assert_eq!(m.places("退款", "C-退款-001", &["接口".into()]), ["接口"]);
+        assert!(m.places("新功能", "C-新功能-001", &[]).is_empty(), "不猜");
+        let mut single = m.clone();
+        single.cases.insert("C-退款-002".into(), vec!["接口".into()]);
+        assert_eq!((single.places("退款", "C-退款-002", &[]), single.places("退款", "C-退款-001", &[])), (vec!["接口".to_string()], vec!["用户端".to_string()]), "个别用例单独写");
         let mut one = m.clone();
         one.surfaces.truncate(1);
-        assert_eq!(one.places("新功能", &[]), ["用户端"], "只有一个端不用写");
+        assert_eq!(one.places("新功能", "C-新功能-001", &[]), ["用户端"], "只有一个端不用写");
     }
 
     #[test]
