@@ -95,6 +95,8 @@ pub struct Blocked {
 
 pub struct Plan {
     pub manifest: Manifest,
+    /// 项目自己的测试说明，原文
+    pub guides: String,
     pub batches: Vec<Batch>,
     pub blocked: Vec<Blocked>,
 }
@@ -130,6 +132,7 @@ pub async fn preview(app: &AppData, project: &Project, ask: &Ask) -> Result<Prev
 /// 挑出要测的，一个业务功能一批，太多才拆；端不支持、没写在哪测、环境没起来的不进批次，写明原因。`root`：读哪里的用例和清单。
 pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> Result<Plan> {
     let manifest = manifest::load(root)?.context("还没有集成测试清单：先在“业务用例”页让架构师和测试整理一份，写明产品有哪些端、怎么算启动好了")?;
+    let guides = manifest::guides(&manifest, root)?;
     let results = if ask.left { crate::ai_test::events_of(app, project)? } else { Vec::new() };
     let mut batches: Vec<Batch> = Vec::new();
     let mut blocked: Vec<Blocked> = Vec::new();
@@ -196,7 +199,7 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
     if ask.first {
         batches.truncate(1);
     }
-    Ok(Plan { manifest, batches, blocked })
+    Ok(Plan { manifest, guides, batches, blocked })
 }
 
 /// 环境哪里没准备好；全好了是空。
@@ -208,6 +211,15 @@ pub async fn not_ready(root: &Path, env: &Environment) -> Result<Vec<String>> {
         }
     }
     Ok(found)
+}
+
+/// 正在运行的是哪一版：清单里 `version` 命令的输出；没写、没成功是空，表示不知道。
+pub async fn version(root: &Path, env: &Environment) -> Result<String> {
+    if env.version.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let out = crewforge_engine::command::run(root, &env.version, CHECK_LIMIT).await?;
+    Ok(if out.code == Some(0) { out.text.trim().to_string() } else { String::new() })
 }
 
 async fn failed(root: &Path, r: &Ready) -> Result<Option<String>> {
@@ -285,7 +297,8 @@ fn brief(app: &AppData, project: &Project, comment: &str, history: bool) -> Resu
     let features = if features.is_empty() { "还没有用例，cases 不写。".to_string() } else { format!("业务功能有：{}，每个都要写。", features.join("、")) };
     Ok(format!(
         "以后集成测试由 AI 测试员对照用例操作真实的产品，系统在开测前先检查产品起没起来。请把项目文档里的约定整理成一份集成测试清单。只看不改任何文件，不要启动产品，不要运行测试。\n\n\
-         读这些：总体设计（docs/技术设计/总体设计.md）技术栈表里“集成测试”一行和它的说明、技术地图（docs/技术地图.md）的命令一节、docs/用例/ 里每份用例的前置和步骤，和它们指到的启动脚本、测试说明。\n\n\
+         读这些：总体设计（docs/技术设计/总体设计.md）技术栈表里“集成测试”一行和它的说明、技术地图（docs/技术地图.md）的命令一节、docs/用例/ 里每份用例的前置和步骤，和它们指到的启动脚本、测试说明。\
+         项目里可能已经有人这样测过：找一找讲怎么操作产品、怎么读结果、踩过哪些坑的说明（docs/、rules/、.claude/skills/ 等目录，包括它们引用的文件），逐份打开看过再决定写不写进 guides。\n\n\
          回复最后用一个 ```json 代码块写清单。{}\n\n{features}\
          按用例的步骤判断在哪个端测，不要按名字猜。拿不准的在代码块前面说明。{before}{comment}",
         fields()
@@ -299,7 +312,7 @@ fn fields() -> String {
      · name：如“本地整套”。会改数据、要单独环境的用例（恢复、回拨等），给它另写一个环境。\n\
      · ready：怎么算启动好了，数组，每项 name（给人看的短句，如“用户端打得开”）加 http（本机网址，打得开就算过）或 command（在仓库根目录运行，退出码 0 算过，几秒内要结束，只查不改）二选一。\
      端用到的每个服务都要查到：只查首页，后端没起来也会通过。\n\
-     · version：输出正在运行的是哪个版本的命令，没有就不写。start：按顺序启动产品的命令，数组。start_note：要多久、占多少内存、先要准备什么。\n\
+     · version：输出正在运行的是哪个版本的命令，同一版每次输出要一样（不要带时间、运行时长），没有就不写。start：按顺序启动产品的命令，数组。start_note：要多久、占多少内存、先要准备什么。\n\
      - surfaces：用户接触产品的地方（端），每项：\n\
      · name：如“用户端网页”。kind：web（网页）、api（没有界面、由程序调用的后端接口）、cli（命令行）、mobile（手机应用）、desktop（桌面应用）。environment：用哪个环境。\n\
      · 有界面的端就从界面测，不要因为它调用后端就再写一个 api；api 只给本来就是给别的程序调用的接口。\n\
@@ -308,6 +321,7 @@ fn fields() -> String {
      - cases：对象，业务功能名（docs/用例/ 下的文件名，不带 .md）对应端的 name 数组。要在几个端之间来回看的写几个。\
      一条用例要等它的每个端的环境都准备好才能测，所以默认只写这个功能大多数用例用得到的端；个别用例多用或少用端、或要单独环境的，再用用例编号写一项（如 \"C-下单-007\": [\"后台网页\"]），它代替默认的。\n\
      - order：先测哪些业务功能，按顺序写名字。文档写了先后、或有的功能坏了别的就没法测时才写。系统按它一批一批测，每批是单独的会话，互相看不到。\n\
-     - rules：项目自己的测试规矩，每条一句，如“只测本机，不碰测试服务器”。"
+     - guides：项目自己写的、测试的人动手前要看的说明（怎么操作、怎么读结果、环境怎么切换、踩过哪些坑），文件路径数组。系统会把原文交给测试员，不要写用例、报告模板和很长的总览；没有就不写。\n\
+     - rules：项目自己的测试规矩，每条一句，guides 里已经写清楚的不用再抄，如“只测本机，不碰测试服务器”。"
         .into()
 }

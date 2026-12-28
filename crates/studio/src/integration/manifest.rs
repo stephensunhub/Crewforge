@@ -1,16 +1,18 @@
 //! 集成测试清单 `integration-tests.json`：产品有哪些端、要什么环境、用什么账号，每个业务功能在哪个端测。
 //! 见 docs/design-integration-test.md 第 5 节。
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Component, Path};
 
 pub const FILE: &str = "integration-tests.json";
 /// 端的种类和给人看的叫法
 pub const KINDS: &[(&str, &str)] = &[("web", "网页"), ("api", "后端接口"), ("cli", "命令行"), ("mobile", "手机应用"), ("desktop", "桌面应用")];
 /// 现在 AI 能测的
 pub const SUPPORTED: &[&str] = &["web", "api"];
+/// 测试说明每批都要带上，太长了又贵又看不过来
+const GUIDES_LIMIT: usize = 40_000;
 const HOWS: &[&str] = &["register", "login", "secret"];
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -26,6 +28,9 @@ pub struct Manifest {
     /// 先测哪些业务功能；没写到的排在后面
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<String>,
+    /// 项目自己写的测试说明（怎么操作、踩过哪些坑），文件路径；原文放进提示，不靠摘要
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guides: Vec<String>,
     /// 项目自己的规矩，原样放进提示
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
@@ -112,6 +117,22 @@ pub fn load(root: &Path) -> Result<Option<Manifest>> {
     }
 }
 
+/// `guides` 的原文，每份前面写明是哪个文件。
+pub fn guides(m: &Manifest, root: &Path) -> Result<String> {
+    let mut all = String::new();
+    for path in &m.guides {
+        if Path::new(path).components().any(|c| !matches!(c, Component::Normal(_))) {
+            bail!("测试说明 {path} 要写仓库里的相对路径");
+        }
+        let text = std::fs::read_to_string(root.join(path)).with_context(|| format!("{FILE} 的 guides 写的 {path} 读不出来"))?;
+        all.push_str(&format!("=== {path} ===\n{}\n\n", text.trim()));
+    }
+    if all.chars().count() > GUIDES_LIMIT {
+        bail!("guides 的说明一共 {} 字，超过 {GUIDES_LIMIT} 字：只留讲怎么操作、怎么判断的", all.chars().count());
+    }
+    Ok(all)
+}
+
 /// 网址里的主机名；不是 http(s) 是 None。
 fn host(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
@@ -190,6 +211,9 @@ pub fn problems(m: &Manifest, root: &Path) -> Vec<String> {
     for a in m.accounts.iter().filter(|a| !HOWS.contains(&a.how.as_str())) {
         found.push(format!("账号 {}：how 只能写 {}", a.name, HOWS.join("、")));
     }
+    if let Err(e) = guides(m, root) {
+        found.push(format!("{e:#}"));
+    }
     let known = features(root);
     let ids: BTreeSet<String> = crewforge_store::repo::Repo::open(root).and_then(|r| r.cases()).unwrap_or_default().into_iter().map(|c| c.id).collect();
     for (n, feature) in m.order.iter().enumerate() {
@@ -246,6 +270,8 @@ pub fn differences(a: &Manifest, b: &Manifest, names: (&str, &str)) -> Vec<Strin
     lone("", start(a), start(b));
     let on = |m: &Manifest| m.cases.iter().flat_map(|(f, on)| on.iter().filter_map(|n| m.surface(n)).filter(both).map(|s| format!("{f} 在 {} 测", place(s))).collect::<Vec<_>>()).collect::<BTreeSet<_>>();
     lone("", on(a), on(b));
+    let guides = |m: &Manifest| m.guides.iter().cloned().collect::<BTreeSet<_>>();
+    lone("测试说明 ", guides(a), guides(b));
     found
 }
 
@@ -281,11 +307,18 @@ mod tests {
         m["surfaces"][1]["kind"] = json!("接口");
         m["surfaces"][1]["guide"] = json!("docs/没有.md");
         m["accounts"][0]["how"] = json!("问人");
+        m["guides"] = json!(["../别处.md"]);
         m["cases"] = json!({"退款": ["后台"], "没有的": ["用户端"]});
         let said = check(m);
-        for want in ["shop.example.com/ 不是本机", "都写", "用户端：url 要写本机地址", "kind 只能写", "docs/没有.md 不存在", "how 只能写", "端 后台 不在", "没有的 不是", "没写在哪个端测：对账"] {
+        for want in ["shop.example.com/ 不是本机", "都写", "用户端：url 要写本机地址", "kind 只能写", "docs/没有.md 不存在", "how 只能写", "端 后台 不在", "没有的 不是", "没写在哪个端测：对账", "../别处.md 要写仓库里的相对路径"] {
             assert!(said.contains(want), "{want}\n{said}");
         }
+        let mut m = made();
+        m["guides"] = json!(["没有的.md"]);
+        assert!(check(m.clone()).contains("没有的.md 读不出来"));
+        std::fs::write(tmp.path().join("说明.md"), "字".repeat(GUIDES_LIMIT)).unwrap();
+        m["guides"] = json!(["说明.md"]);
+        assert!(check(m).contains("超过"));
         for (url, local) in [("http://admin.localhost:8088/", true), ("http://[::1]:80/", true), ("http://127.0.0.1", true), ("http://localhost.evil.com/", false), ("ftp://localhost/", false), ("", false)] {
             assert_eq!(is_local(url), local, "{url}");
         }
@@ -318,8 +351,9 @@ mod tests {
         v["surfaces"].as_array_mut().unwrap().push(json!({"name": "手机", "kind": "mobile", "environment": "整套"}));
         v["accounts"][0]["how"] = json!("login");
         v["cases"]["对账"] = json!(["前台网页"]);
+        v["guides"] = json!(["docs/操作要领.md"]);
         let said = differences(&a, &serde_json::from_value(v).unwrap(), ("甲", "乙")).join("\n");
-        for want in ["端 手机应用 手机：只有乙写了", "网页 localhost:8088 的账号怎么来（login）：只有乙写了", "对账 在 后端接口 localhost:8000 测：只有甲写了", "对账 在 网页 localhost:8088 测：只有乙写了"] {
+        for want in ["端 手机应用 手机：只有乙写了", "网页 localhost:8088 的账号怎么来（login）：只有乙写了", "对账 在 后端接口 localhost:8000 测：只有甲写了", "对账 在 网页 localhost:8088 测：只有乙写了", "测试说明 docs/操作要领.md：只有乙写了"] {
             assert!(said.contains(want), "{want}\n{said}");
         }
     }

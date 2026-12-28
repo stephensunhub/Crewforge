@@ -342,6 +342,74 @@ async fn you_can_accept_what_the_ai_could_not_judge() {
     assert_eq!(f.result("C-下单-001"), "通过");
 }
 
+/// 项目自己的测试说明原文交给测试员；说明被挪走了，开测前就说清楚，不花钱。
+#[tokio::test]
+async fn the_projects_own_testing_guide_reaches_the_tester() {
+    let mut f = fixture();
+    f.up("up");
+    let mut m = manifest(f.tmp.path());
+    m["guides"] = json!(["docs/操作要领.md"]);
+    write(&f.project.path, "docs/操作要领.md", "# 要领\n\n数字从页面文字里读，不看截图。\n");
+    write(&f.project.path, "integration-tests.json", &m.to_string());
+    commit(&f.project.path);
+    f.test(Scope::Case("C-下单-001".into()).into()).await.unwrap();
+    let asked = f.asked().pop().unwrap();
+    assert!(asked.contains("=== docs/操作要领.md ===\n# 要领\n\n数字从页面文字里读，不看截图。") && asked.contains("以这里别的要求为准"), "{asked}");
+
+    git(&f.project.path, &["mv", "docs/操作要领.md", "docs/搬走了.md"]);
+    commit(&f.project.path);
+    for error in [f.test(all()).await.unwrap_err(), integration::preview(&f.app, &f.project, &all()).await.unwrap_err()] {
+        assert!(format!("{error:#}").contains("docs/操作要领.md 读不出来"), "{error:#}");
+    }
+    assert_eq!(f.asked().len(), 1);
+}
+
+/// 同一版产品上次通过、这次不符合：先等核实，再测还不符合才提 bug；换了版本、不知道版本的照常提。
+#[tokio::test]
+async fn a_failure_that_contradicts_the_last_pass_is_checked_before_it_becomes_a_bug() {
+    let mut f = fixture();
+    f.up("up");
+    let version = f.tmp.path().join("version");
+    let mut m = manifest(f.tmp.path());
+    m["environments"][0]["version"] = json!(format!("cat '{}'", version.display()));
+    write(&f.project.path, "integration-tests.json", &m.to_string());
+    commit(&f.project.path);
+    let one = |id: &str| -> Ask { Scope::Case(id.into()).into() };
+    let wrong = |ids: &[&str]| report(&ids.iter().map(|id| (*id, &[("可用 100", "可用 200", "不符合")][..])).collect::<Vec<_>>(), "");
+    let bugs = |f: &Fixture| bugs::view(&f.project).unwrap().len();
+
+    std::fs::write(&version, "v1\n").unwrap();
+    f.test(all()).await.unwrap();
+    assert_eq!(f.result("C-下单-001"), "通过");
+    // 一批里几条都这样，也不能当成“一条都判断不了、产品没起来”
+    f.replies(&[wrong(&["C-下单-001", "C-下单-002"]), report(&[("C-下单-021", &[("好", "好", "符合")])], "")]);
+    f.test(all()).await.unwrap();
+    assert_eq!([f.result("C-下单-001"), f.result("C-下单-002")], ["判断不了", "判断不了"]);
+    let item = cases::view(&f.app, &f.project).unwrap().groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-下单-001").unwrap().ai.clone();
+    assert!(item.note.contains("前后不一致") && item.note.contains("预期可用 100，实际可用 200") && item.checks.len() == 1, "{item:?}");
+    assert_eq!(bugs(&f), 0);
+
+    // 001 再测还是不符合：提 bug；002 再测通过：是看错了
+    f.replies(&[wrong(&["C-下单-001"]), report(&[("C-下单-002", &[("可用 100", "可用 100", "符合")])], "")]);
+    f.test(one("C-下单-001")).await.unwrap();
+    f.test(one("C-下单-002")).await.unwrap();
+    assert_eq!([f.result("C-下单-001"), f.result("C-下单-002")], ["失败", "通过"]);
+    assert_eq!(bugs(&f), 1);
+
+    // 换了一版：上次通过说明不了什么
+    std::fs::write(&version, "v2\n").unwrap();
+    f.replies(&[wrong(&["C-下单-002"])]);
+    f.test(one("C-下单-002")).await.unwrap();
+    assert_eq!((f.result("C-下单-002").as_str(), bugs(&f)), ("失败", 2));
+
+    // 版本读不出来：不知道是不是同一版，照常提
+    std::fs::remove_file(&version).unwrap();
+    f.replies(&[report(&[("C-下单-003", &[("好", "好", "符合")])], ""), wrong(&["C-下单-003"])]);
+    f.test(one("C-下单-003")).await.unwrap();
+    f.test(one("C-下单-003")).await.unwrap();
+    assert_eq!((f.result("C-下单-003").as_str(), bugs(&f)), ("失败", 3));
+}
+
 /// 架构师和测试各写一份、系统比对；你确认后才写进项目；检查命令运行不了的不写。
 #[tokio::test]
 async fn two_roles_draft_the_manifest_and_you_confirm_it() {

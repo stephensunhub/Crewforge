@@ -7,6 +7,7 @@
 //! - 测试角色用自动模式（`Mode::Test`，和 Claude Code 的 auto 一样不问人）：不开沙箱，危险操作直接拦下；要测网页的批次才带浏览器工具。
 //! - AI 只逐项报告“预期、实际看到、符不符合”，按固定格式交（CLI 的 `--json-schema`）；通过、失败、判断不了由 [`conclude`] 算。
 //!   不让 AI 自己下结论，也不从文字里猜它的意思：见 docs/决策记录/集成测试的结论由系统算.md。
+//! - 产品没换过，上次通过、这次不符合的，先记“判断不了”等核实，再测还不符合才提 bug（[`passed_on`]）。
 //! - 产品中途坏了，报告里写 `unavailable`，后面的批次不再开始。
 
 use crate::flow::Observer;
@@ -174,7 +175,7 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, id: 
     let base = git(&project.path, &["branch", "--show-current"]).await?;
     // 每次从主分支的最新代码开始；这个工作区只给 AI 测试用，上次留下的都不要
     reset(&worktree, &base).await?;
-    let Plan { manifest, batches, blocked } = integration::plan(app, project, &worktree, ask).await?;
+    let Plan { manifest, guides, batches, blocked } = integration::plan(app, project, &worktree, ask).await?;
     let left_out: Vec<String> = blocked.iter().map(|b| format!("{} 条没测：{}", b.count, b.reason)).collect();
     if batches.is_empty() {
         bail!("{}", left_out.join("\n"));
@@ -200,10 +201,14 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, id: 
         let label = format!("第 {} / {of} 批：{}（{}），{} 条", n + 1, batch.feature, batch.surfaces.join("、"), batch.cases.len());
         app.append_event(BATCH, Some(&project.id), json!({"run": id, "label": label}))?;
         observer.changed();
-        let done = one(app, project, &manifest, batch, &worktree, &base, &scratch, approver, observer).await?;
-        let results: BTreeMap<_, _> = done.verdicts.into_iter().map(|(id, v)| (id, json!({"result": v.result, "note": v.note, "checks": v.checks}))).collect();
+        let mut versions = BTreeMap::new();
+        for env in manifest.environments.iter().filter(|e| batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.environment == e.name))) {
+            versions.insert(env.name.clone(), integration::version(&worktree, env).await?);
+        }
+        let done = one(app, project, &manifest, &guides, &versions, batch, &worktree, &base, &scratch, approver, observer).await?;
+        let results: BTreeMap<_, _> = done.verdicts.into_iter().map(|(id, v)| (id, json!({"result": v.result, "note": v.note, "checks": v.checks, "conflict": v.conflict}))).collect();
         app.append_event(EVENT, Some(&project.id), json!({
-            "scope": ask.scope.to_json(), "run": id, "planned": *planned, "results": results, "cost_usd": done.cost, "bugs": done.bugs, "left_out": left_out,
+            "scope": ask.scope.to_json(), "run": id, "planned": *planned, "results": results, "versions": versions, "cost_usd": done.cost, "bugs": done.bugs, "left_out": left_out,
         }))?;
         observer.changed();
         if let Some(why) = done.down {
@@ -217,6 +222,8 @@ struct Judged {
     result: &'static str,
     note: String,
     checks: Vec<Check>,
+    /// 同一版产品上次通过、这次不符合
+    conflict: bool,
 }
 
 struct Done {
@@ -229,8 +236,8 @@ struct Done {
 
 /// 测一批。
 #[allow(clippy::too_many_arguments)]
-async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manifest, batch: &Batch, worktree: &Path, base: &str, scratch: &Path, approver: &A, observer: &dyn Observer) -> Result<Done> {
-    let instruction = instruction(manifest, batch, scratch);
+async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manifest, guides: &str, versions: &BTreeMap<String, String>, batch: &Batch, worktree: &Path, base: &str, scratch: &Path, approver: &A, observer: &dyn Observer) -> Result<Done> {
+    let instruction = instruction(manifest, guides, batch, scratch);
     let browser = batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.kind == "web"));
     let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test { browser }, purpose: "ai_test" };
     let out = session::run(app, &request, approver, &|event| observer.event(Role::Tester, event)).await;
@@ -247,7 +254,7 @@ async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manif
     let mut verdicts: BTreeMap<String, Judged> = BTreeMap::new();
     for c in report.cases.into_iter().filter(|c| batch.cases.iter().any(|x| x.id == c.id)) {
         let (result, note) = conclude(&c.checks);
-        verdicts.insert(c.id, Judged { result, note, checks: c.checks });
+        verdicts.insert(c.id, Judged { result, note, checks: c.checks, conflict: false });
     }
     let mut down = Some(report.unavailable.trim().to_string()).filter(|w| !w.is_empty());
     if down.is_none() && verdicts.is_empty() {
@@ -260,6 +267,17 @@ async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manif
     if down.is_some() {
         // 产品坏了之后的“判断不了”说明不了用例什么
         verdicts.retain(|_, v| v.result != UNSURE);
+    }
+    // 产品没换过，上次通过、这次不符合：两次里有一次看错了，先不当成产品的问题
+    let before = events_of(app, project)?;
+    for (id, v) in verdicts.iter_mut().filter(|(_, v)| v.result == FAILED) {
+        let Some(case) = batch.cases.iter().find(|c| &c.id == id) else { continue };
+        let envs: Vec<&str> = manifest.places(&batch.feature, id, &case.surfaces).iter().filter_map(|s| manifest.surface(s)).map(|s| s.environment.as_str()).collect();
+        if passed_on(&before, id, &envs, versions) {
+            v.result = UNSURE;
+            v.conflict = true;
+            v.note = format!("前后不一致，要核实：正在运行的还是同一版，上次测是通过，这次{}。再测一次还是不符合就提 bug", v.note);
+        }
     }
     // 和用例不一致的提 bug，通过的关掉这条用例没关闭的 bug
     let findings: Vec<crate::bugs::Finding> = verdicts
@@ -284,7 +302,7 @@ const WEB: &str = "网页：像用户一样在 Chrome 里操作。用 claude-in-
 const API: &str = "后端接口：它的用户就是调用它的程序，所以用真实的请求来测。向正在运行的服务发请求（curl 等），核对返回的状态和内容；用例要看账目、记录的，再查数据库或消息，只查不改。\
 要验证被拒绝的情况，就照用例发不合规则的请求。每条都写清楚发了什么、返回了什么。不要用单元测试、直接调用内部代码代替。";
 
-fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
+fn instruction(manifest: &Manifest, guides: &str, batch: &Batch, scratch: &Path) -> String {
     let surfaces: Vec<_> = batch.surfaces.iter().filter_map(|s| manifest.surface(s)).collect();
     let has = |kind: &str| surfaces.iter().any(|s| s.kind == kind);
     let how: String = [(has("web"), WEB), (has("api"), API)].iter().filter(|(on, _)| *on).map(|(_, text)| format!("- {text}\n")).collect();
@@ -320,7 +338,7 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
     format!(
         "你是测试，这次由你亲自测试下面这些用例（业务功能：{feature}），逐项核对产品现在是不是符合预期。你只报告实际看到了什么，结论由系统算；你不改任何文件和状态。\n\n\
          产品已经在运行，系统刚检查过，不要自己部署或重装它。用例的前置或步骤写明要改配置、停启某个服务的，照做，测完这一条马上恢复，并确认产品又正常了；没写明的不要动。\n\n\
-         {places}{how}{accounts}{rules}\
+         {places}{how}{accounts}{guides}{rules}\
          规矩：\n\
          - 只访问上面写的本地地址，只用测试账号；别的网站一律不打开、不登录。\n\
          - 一条一条测：满足前置、照步骤操作、逐项核对预期、做完清理，再测下一条。\n\
@@ -339,15 +357,24 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
         places = section("在哪测：", &places),
         how = section("怎么测：", &how),
         accounts = section("账号：", &accounts),
+        guides = section("项目自己的测试说明（原文，动手前先看完，照着做。里面的工具名和你手上的不一样时，用作用相同的；和这里别的要求冲突时，比如谁来登录、结果怎么分、要不要写报告和改文件，以这里别的要求为准）：", guides.trim_end()),
         rules = section("项目自己的规矩（只看和这一批有关的）：", &rules),
         scratch = scratch.display()
     )
 }
 
+/// 这条用例上一次测是通过，而且它用到的环境当时和现在是同一版。不知道版本的不算。
+fn passed_on(events: &[Event], case: &str, envs: &[&str], versions: &BTreeMap<String, String>) -> bool {
+    let last = events.iter().rev().filter(|e| told_nothing(e).is_none()).find(|e| e.data["results"][case]["result"].is_string());
+    last.is_some_and(|e| {
+        e.data["results"][case]["result"] == PASSED && !envs.is_empty() && envs.iter().all(|n| versions.get(*n).is_some_and(|v| !v.is_empty() && e.data["versions"][*n] == v.as_str()))
+    })
+}
+
 /// 一次测了几条、一条都判断不了：当时产品多半没起来，不算测过（以前会逐条记下来）。返回写的原因。
 pub(crate) fn told_nothing(e: &Event) -> Option<&str> {
     let results = e.data["results"].as_object().filter(|r| r.len() > 1)?;
-    results.values().all(|v| v["result"] == UNSURE).then(|| results.values().next().and_then(|v| v["note"].as_str()).unwrap_or_default())
+    results.values().all(|v| v["result"] == UNSURE && v["conflict"] != true).then(|| results.values().next().and_then(|v| v["note"].as_str()).unwrap_or_default())
 }
 
 /// 每条用例最近一次 AI 测试的判断（跑一条、跑一个需求的只含部分用例，所以按用例找）。

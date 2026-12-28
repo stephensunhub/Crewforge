@@ -48,6 +48,7 @@ export function ManifestCard({ view, busy, drafting, hasCases, onDraft, onEnable
         {m.environments.map((e) => <li key={e.name}><b>{e.name}</b> 算启动好了要：{e.ready.map((r) => <span key={r.name}>{r.name}（<code>{r.http || r.command}</code>）　</span>)}{e.start_note && <div className="hint">启动：{e.start_note}</div>}</li>)}
         {single.map(([k, on]) => <li key={k}><b>{k}</b> 单独指定：{on.join("、")}</li>)}
         {(m.order ?? []).length > 0 && <li>先后：{m.order!.join(" → ")}</li>}
+        {(m.guides ?? []).map((g) => <li key={g}>测试说明：<code>{g}</code> <span className="hint">原文交给 AI 测试员，动手前先看</span></li>)}
         {(m.rules ?? []).map((r) => <li key={r}>规矩：{r}</li>)}
       </ul>
       <details className="chat-fold"><summary>看清单原文</summary><pre>{JSON.stringify(m, null, 2)}</pre></details>
