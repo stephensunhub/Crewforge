@@ -101,6 +101,8 @@ pub struct Case {
     pub kind: CaseKind,
     pub verify: Verify,
     pub requirements: Vec<String>,
+    /// 在哪个端测（集成测试清单里的名字）；没写是空，跟着业务功能走
+    pub surfaces: Vec<String>,
     pub body: String,
 }
 
@@ -461,6 +463,7 @@ fn parse_cases(text: &str, path: &Path) -> Result<Vec<(std::ops::Range<usize>, C
             kind,
             verify,
             requirements: markdown::list(&meta_value(meta, "需求")),
+            surfaces: markdown::list(&meta_value(meta, "端")),
             body: all[meta_index + 1..end].concat().trim().into(),
         };
         cases.push((*start..end, case));
@@ -472,7 +475,7 @@ fn parse_cases(text: &str, path: &Path) -> Result<Vec<(std::ops::Range<usize>, C
 fn meta_value(meta: &str, key: &str) -> String {
     let find = |k: &str| [format!("{k}："), format!("{k}:")].iter().find_map(|p| meta.find(p).map(|i| (i, i + p.len())));
     let Some((_, start)) = find(key) else { return String::new() };
-    let end = ["类型", "验证", "需求"]
+    let end = ["类型", "验证", "端", "需求"]
         .iter()
         .filter_map(|k| find(k))
         .map(|(i, _)| i)

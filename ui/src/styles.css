@@ -507,6 +507,11 @@ button.u-cell:hover { background: var(--panel-2); }
 .case-cells .bad { border-color: transparent; color: #fff; background: var(--bad); font-weight: 600; }
 .case-cells .attention { border-color: transparent; color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
 .unit-quick { display: flex; flex-wrap: wrap; gap: 10px; margin: 0 0 12px; }
+.center-body > .ask { max-height: none; }
+.ai-start { display: grid; gap: 12px; }
+.ai-start .btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.ai-start pre { margin: 4px 0; }
+.ai-batches { max-height: 180px; overflow: auto; margin: 6px 0; }
 .unit-file { display: flex; gap: 10px; margin-top: 10px; }
 .test-item .scope-name > .hint { display: block; overflow: hidden; text-overflow: ellipsis; }
 .case-group h3 { font-size: 14px; margin: 0 0 4px; }

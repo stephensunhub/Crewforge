@@ -1,0 +1,100 @@
+// 集成测试：整理和确认清单（有哪些端、怎么算启动好了），开测前给你看会测什么、哪些测不了。见 docs/design-integration-test.md。
+import { useEffect, useState } from "react";
+import { Modal, StateIcon } from "../common";
+import type { AiPreview, IntegrationView } from "./types";
+
+export type AiScope = { requirement?: string; case?: string };
+const KIND: Record<string, string> = { web: "网页", api: "后端接口", cli: "命令行", mobile: "手机应用", desktop: "桌面应用" };
+const HOW: Record<string, string> = { register: "AI 自己注册", login: "你先在 Chrome 里登录好", secret: "密钥，还不支持" };
+const CAN = ["web", "api"];
+
+/** 还没有清单时的说明，或等你确认的草稿。 */
+export function ManifestCard({ view, busy, drafting, hasCases, onDraft, onEnable }: { view: IntegrationView; busy: boolean; drafting: boolean; hasCases: boolean; onDraft: (comment: string) => void; onEnable: () => void }) {
+  const [comment, setComment] = useState("");
+  if (drafting) return <div className="note"><StateIcon name="spinner" label="正在执行" spin /> 正在工作（架构师和测试各自整理清单并比对，或在整理需求、看门禁，同时只做一件）。</div>;
+  const error = view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>{view.error}</div>;
+  const m = view.draft;
+  if (!m) return <>
+    {error}
+    {!view.ready && hasCases && <div className="note">
+      <b>先整理一份集成测试清单，AI 才能测。</b>里面写清楚产品有哪些端（网页、后端接口、手机应用……）、怎么算启动好了、用什么账号、每个业务功能在哪个端测。有了它，产品没起来时会直接告诉你，不花钱。架构师和测试各写一份，系统比对，你确认一次。只看不改，会用一点模型额度。
+      <div><button className="btn primary" disabled={busy} onClick={() => onDraft("")}><StateIcon name="arch" /> 整理集成测试清单</button></div>
+    </div>}
+  </>;
+  const c = view.compared;
+  return (
+    <div className="ask">
+      <div className="ask-head"><b>集成测试清单整理好了，请确认</b></div>
+      {error}
+      {!c || c.missing
+        ? <div className="note warn">测试没能独立写一份来比对{c?.missing ? `：${c.missing}` : ""}。确认前请自己对照一遍，或重新整理。</div>
+        : c.left.length > 0
+        ? <div className="note warn"><b>两份核对后还有 {c.left.length} 处不同，请你看一下：</b><ul>{c.left.map((d) => <li key={d}>{d}</li>)}</ul></div>
+        : <div className="note ok">架构师和测试各写了一份，系统逐项比对{c.explained ? "有不同，架构师对照文档改过后一致" : "完全一致"}。</div>}
+      {c?.explained && <details className="chat-fold" open={c.left.length > 0}><summary>架构师逐条核对的说明</summary><div style={{ whiteSpace: "pre-wrap" }}>{c.explained}</div></details>}
+      <table className="md-table case-table"><thead><tr><th>在哪测</th><th>种类</th><th>地址</th><th>账号</th><th>业务功能</th></tr></thead><tbody>
+        {m.surfaces.map((s) => (
+          <tr key={s.name}>
+            <td><b>{s.name}</b></td>
+            <td style={{ whiteSpace: "nowrap" }}>{KIND[s.kind] ?? s.kind}{!CAN.includes(s.kind) && <div className="hint">AI 还不会测</div>}</td>
+            <td>{s.url}</td>
+            <td>{(s.accounts ?? []).map((a) => <div key={a}>{a}<span className="hint">（{HOW[(m.accounts ?? []).find((x) => x.name === a)?.how ?? ""]}）</span></div>)}</td>
+            <td>{Object.entries(m.cases ?? {}).filter(([, on]) => on.includes(s.name)).map(([f]) => f).join("、") || <span className="hint">—</span>}</td>
+          </tr>
+        ))}
+      </tbody></table>
+      <ul>
+        {m.environments.map((e) => <li key={e.name}><b>{e.name}</b> 算启动好了要：{e.ready.map((r) => <span key={r.name}>{r.name}（<code>{r.http || r.command}</code>）　</span>)}{e.start_note && <div className="hint">启动：{e.start_note}</div>}</li>)}
+        {(m.rules ?? []).map((r) => <li key={r}>规矩：{r}</li>)}
+      </ul>
+      <details className="chat-fold"><summary>看清单原文</summary><pre>{JSON.stringify(m, null, 2)}</pre></details>
+      <div className="hint">确认后，每次开测前系统会在你的电脑上运行上面的检查命令。产品没启动也可以确认。</div>
+      <div className="btns"><button className="btn primary" disabled={busy} onClick={onEnable}><StateIcon name="check" /> 确认并启用</button></div>
+      <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="哪里不对，写在这里让他们重新整理" />
+      <div className="btns"><button className="btn" disabled={busy || !comment.trim()} onClick={() => onDraft(comment)}><StateIcon name="refresh" /> 按意见重新整理</button></div>
+    </div>
+  );
+}
+
+/** 开测前确认：先查产品起没起来（不花钱），再说会测几批。 */
+export function StartDialog({ what, scope, onPreview, onStart, onClose }: { what: string; scope: AiScope; onPreview: (scope: AiScope, left: boolean) => Promise<AiPreview>; onStart: (left: boolean, first: boolean) => void; onClose: () => void }) {
+  const [left, setLeft] = useState(false);
+  const [round, setRound] = useState(0);
+  const [found, setFound] = useState<AiPreview | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let gone = false;
+    setFound(null); setError("");
+    onPreview(scope, left).then((p) => { if (!gone) setFound(p); }, (e) => { if (!gone) setError(String(e)); });
+    return () => { gone = true; };
+  }, [left, round]);
+  const total = found?.batches.reduce((n, b) => n + b.count, 0) ?? 0;
+  const several = (found?.batches.length ?? 0) > 1;
+  return (
+    <Modal title={`让 AI 测${what}`} onClose={onClose} width={620}>
+      <div className="ai-start">
+      {!scope.case && <label className="hint" style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={left} onChange={(e) => setLeft(e.target.checked)} /> 只测没测过的和没通过的</label>}
+      {!found && !error && <div className="note"><StateIcon name="spinner" label="正在检查" spin /> 正在检查产品起没起来，不花钱。</div>}
+      {error && <div className="note warn" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}
+      {found && total === 0 && <div className="note warn"><b>现在一条都测不了。</b>没有调用模型，用例原来的结果不变。</div>}
+      {found && total > 0 && <>
+        <div>会测 <b>{total}</b> 条，分 <b>{found.batches.length}</b> 批，测完一批记一批，中途停下不丢结果。</div>
+        <ul className="ai-batches">{found.batches.map((b, i) => <li key={i}>{b.feature} <span className="hint">{b.count} 条 · {b.surfaces.join("、")}</span></li>)}</ul>
+        {found.logins.length > 0 && <div className="note warn"><b>开始前请先在 Chrome 里登录好：</b><ul>{found.logins.map((l) => <li key={l}>{l}</li>)}</ul>AI 直接用登录状态，看不到密码。没登录的话，要用它的用例会写“判断不了”。</div>}
+      </>}
+      {(found?.blocked ?? []).map((b) => (
+        <div key={b.reason} className="note warn">
+          <b>{b.count} 条测不了：</b>{b.reason}
+          {b.start.length > 0 && <div>启动产品（在终端里、项目主目录下，按顺序运行）：{b.start.map((c) => <pre key={c}>{c}</pre>)}{b.note && <span className="hint">{b.note}</span>}</div>}
+        </div>
+      ))}
+      {several && <div className="hint">花多少钱要看用例有多少步骤，现在估不准。建议先测第一批，看看花费再测其余的。</div>}
+      <div className="btns">
+        {several && <button className="btn primary" onClick={() => onStart(left, true)}><StateIcon name="play" /> 先测第一批（{found!.batches[0].count} 条）</button>}
+        {total > 0 && <button className={`btn ${several ? "" : "primary"}`} onClick={() => onStart(left, false)}><StateIcon name="play" /> {several ? "全部测" : "开始测"}</button>}
+        {(found || error) && <button className="btn" onClick={() => setRound((n) => n + 1)}><StateIcon name="refresh" /> 再查一遍</button>}
+      </div>
+      </div>
+    </Modal>
+  );
+}

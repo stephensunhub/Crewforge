@@ -23,12 +23,23 @@ export interface CaseBug { id: string; name: string; status: string }
 /** AI 集成测试的判断：result 是 通过 | 失败 | 判断不了，没测过是空 */
 export interface AiVerdict { result: string; note: string; at: number }
 /** result：单元用例是单元测试的结果，集成用例是 AI 的判断；unit 是单元测试，ai 是 AI 集成测试 */
-export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; result: string; unit: LayerResult; ai: AiVerdict; bugs: CaseBug[] }
+export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; /** 在哪些端测 */ surfaces: string[]; result: string; unit: LayerResult; ai: AiVerdict; bugs: CaseBug[] }
 export interface CaseGroup { name: string; path: string; items: ProjectCase[] }
 /** 最近一次运行的概况：summary 是“通过 30，失败 4”或“没跑起来…”；ok 是跑成了且没有失败 */
 export interface LastRun { at: number; ok: boolean; summary: string; cost_usd: number | null; /** 单元测试没通过时哪里失败 */ detail: string }
 /** unit_last：单元测试（程序跑）；ai_last：集成测试（AI 跑） */
-export interface Cases { groups: CaseGroup[]; requirements: { id: string; name: string }[]; error: string; unit_last: LastRun | null; ai_last: LastRun | null; /** 单元门禁运行的命令；没接入是空 */ unit_command: string; /** 导入的项目里还没迁过来的用例文档；新项目总是空的 */ legacy: LegacyCases[] }
+/** 集成测试清单 integration-tests.json */
+export interface IntegrationManifest {
+  environments: { name: string; ready: { name: string; http?: string; command?: string }[]; version?: string; start?: string[]; start_note?: string }[];
+  surfaces: { name: string; kind: string; environment: string; url?: string; accounts?: string[]; guide?: string }[];
+  accounts?: { name: string; how: string; note?: string }[];
+  cases?: Record<string, string[]>;
+  rules?: string[];
+}
+export interface IntegrationView { /** 项目里已经有清单 */ ready: boolean; error: string; draft: IntegrationManifest | null; compared: { left: string[]; explained: string; missing: string } | null }
+/** 开测前给你确认的。blocked：测不了的和原因；logins：要先在 Chrome 里登录好的 */
+export interface AiPreview { batches: { feature: string; surfaces: string[]; count: number }[]; blocked: { count: number; reason: string; start: string[]; note: string }[]; logins: string[] }
+export interface Cases { /** 正在测第几批 */ ai_batch: string; integration: IntegrationView;  groups: CaseGroup[]; requirements: { id: string; name: string }[]; error: string; unit_last: LastRun | null; ai_last: LastRun | null; /** 单元门禁运行的命令；没接入是空 */ unit_command: string; /** 导入的项目里还没迁过来的用例文档；新项目总是空的 */ legacy: LegacyCases[] }
 /** first、last：第一条和最后一条的原编号；requirement：已经有没做完的迁移需求时它的编号 */
 export interface LegacyCases { path: string; name: string; count: number; first: string; last: string; requirement: string }
 /** bug：AI 集成测试发现和用例不一致时提的。status：未修复 | 修复中 | 待验证 | 已关闭 */

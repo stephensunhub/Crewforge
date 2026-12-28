@@ -11,7 +11,7 @@ use crate::implement;
 use crate::session::UNIT_TEST;
 use anyhow::{Result, bail};
 use crewforge_store::app::{AppData, Event, Project};
-use crewforge_store::repo::{CaseKind, Repo, Verify};
+use crewforge_store::repo::{Case, CaseKind, Repo, Verify};
 use serde::Serialize;
 use serde_json::json;
 use std::path::Path;
@@ -55,6 +55,10 @@ pub struct View {
     pub unit_last: Option<LastRun>,
     /// 最近一次集成测试（AI）的概况；没测过是 None
     pub ai_last: Option<LastRun>,
+    /// 正在测第几批；没在测是空
+    pub ai_batch: String,
+    /// 集成测试清单
+    pub integration: crate::integration::View,
     /// 单元门禁运行的命令；没接入是空。没有用例时靠它说明项目其实有测试
     pub unit_command: String,
     /// 导入的项目里还没迁过来的用例文档；新项目总是空的
@@ -103,6 +107,8 @@ pub struct Item {
     pub verify: String,
     pub requirements: Vec<String>,
     pub body: String,
+    /// 集成用例在哪些端测；没有清单或没写是空
+    pub surfaces: Vec<String>,
     /// 按声明的类型看的结论：单元用例看单元测试（通过 | 失败 | 没有结果），集成用例看 AI（通过 | 失败 | 判断不了）；没测过是空
     pub result: String,
     pub unit: LayerResult,
@@ -131,7 +137,9 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     // 没有层的旧记录（两层混着跑的）、集成层的旧记录不用
     let runs: Vec<Event> = mine(EVENT).into_iter().filter(|e| e.data["layer"] == "unit").collect();
     let ai_runs = mine(crate::ai_test::EVENT);
-    let ai_last = ai_runs.last().map(ai_summary);
+    let ai_last = ai_summary(&ai_runs);
+    let ai_batch = crate::ai_test::batch_label(&events, &project.id);
+    let integration = crate::integration::view(app, project)?;
     // 门禁配置读不出来时当作没接入，具体的错误在规范页看
     let unit_command = crate::implement::unit_command(&project.path).ok().flatten().unwrap_or_default();
     // 只是建议，找不成不影响看用例
@@ -139,7 +147,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     // 用例格式写坏时别让整页打不开，原因显示在页面上
     let cases = match repo.cases() {
         Ok(all) => all,
-        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), error: format!("{e:#}"), unit_last: unit_summary(&runs, &[]), ai_last, unit_command, legacy }),
+        Err(e) => return Ok(View { groups: Vec::new(), requirements: Vec::new(), error: format!("{e:#}"), unit_last: unit_summary(&runs, &[]), ai_last, ai_batch, integration, unit_command, legacy }),
     };
     let unit_ids: Vec<String> = cases.iter().filter(|c| c.kind == CaseKind::Unit).map(|c| c.id.clone()).collect();
     let unit_last = unit_summary(&runs, &unit_ids);
@@ -150,12 +158,10 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     let requirements = ids.into_iter().map(|id| RequirementRef { name: summaries.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default(), id }).collect();
     let bugs = repo.bugs().unwrap_or_default();
     let mut groups: Vec<Group> = Vec::new();
-    for path in case_files(&project.path)? {
-        let text = std::fs::read_to_string(project.path.join(&path))?;
-        let name = Path::new(&path).file_stem().and_then(|f| f.to_str()).unwrap_or_default().to_string();
-        let items = cases
+    let manifest = crate::integration::manifest::load(&project.path).ok().flatten();
+    for (name, path, of) in grouped(&project.path, &cases)? {
+        let items = of
             .iter()
-            .filter(|c| text.lines().any(|l| l.strip_prefix("## ").is_some_and(|h| h.split_whitespace().next() == Some(c.id.as_str()))))
             .map(|c| {
                 let unit = last_result(&runs, &c.id);
                 let ai = crate::ai_test::latest(&ai_runs, &c.id);
@@ -166,6 +172,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
                     verify: if c.verify == Verify::Manual { "人工" } else { "自动" }.into(),
                     requirements: c.requirements.clone(),
                     body: c.body.clone(),
+                    surfaces: manifest.as_ref().filter(|_| c.kind == CaseKind::Integration).map(|m| m.places(&name, &c.surfaces)).unwrap_or_default(),
                     result: if c.kind == CaseKind::Integration { ai.result.clone() } else { unit.result.clone() },
                     unit,
                     ai,
@@ -175,7 +182,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
             .collect();
         groups.push(Group { name, path, items });
     }
-    Ok(View { groups, requirements, error: String::new(), unit_last, ai_last, unit_command, legacy })
+    Ok(View { groups, requirements, error: String::new(), unit_last, ai_last, ai_batch, integration, unit_command, legacy })
 }
 
 /// 这次运行的范围（全部的不写）：“只跑了需求 001：”“只跑了 C-退款-001：”。
@@ -229,14 +236,57 @@ pub(crate) fn unit_summary(runs: &[Event], units: &[String]) -> Option<LastRun> 
     Some(LastRun { at: e.at, ok, summary: format!("{}{summary}", scope_label(e)), cost_usd: None, detail })
 }
 
-fn ai_summary(e: &Event) -> LastRun {
-    if let Some(why) = e.data["error"].as_str() {
-        return LastRun { at: e.at, ok: false, summary: format!("没测成：{}", why.lines().next().unwrap_or_default()), cost_usd: None, detail: String::new() };
-    }
-    let results: Vec<&str> = e.data["results"].as_object().map(|m| m.values().filter_map(|v| v["result"].as_str()).collect()).unwrap_or_default();
+/// 最近一次集成测试的概况。一次分几批、每批记一条，同一次的合起来算。
+fn ai_summary(runs: &[Event]) -> Option<LastRun> {
+    let e = runs.last()?;
+    // 以前的记录没有分批，一条就是一次
+    let of: Vec<&Event> = match e.data["run"].as_str() {
+        Some(run) => runs.iter().filter(|x| x.data["run"] == run).collect(),
+        None => vec![e],
+    };
+    let results: Vec<&str> = of.iter().filter_map(|e| e.data["results"].as_object()).flat_map(|m| m.values().filter_map(|v| v["result"].as_str())).collect();
     let count = |r: &str| results.iter().filter(|x| **x == r).count();
     let (passed, failed, unsure) = (count(crate::ai_test::PASSED), count(crate::ai_test::FAILED), count(crate::ai_test::UNSURE));
-    LastRun { at: e.at, ok: failed == 0 && unsure == 0, summary: format!("{}通过 {passed}，失败 {failed}，判断不了 {unsure}", scope_label(e)), cost_usd: e.data["cost_usd"].as_f64(), detail: String::new() }
+    if let Some(why) = crate::ai_test::told_nothing(e).filter(|_| of.len() == 1) {
+        return Some(LastRun { at: e.at, ok: false, summary: format!("没测成：一条都判断不了：{why}"), cost_usd: e.data["cost_usd"].as_f64(), detail: String::new() });
+    }
+    let cost = of.iter().filter_map(|e| e.data["cost_usd"].as_f64()).reduce(|a, b| a + b);
+    let why = e.data["error"].as_str();
+    let first = |s: &str| s.lines().next().unwrap_or_default().to_string();
+    // 原因有好几行，或有测不了的，收在下面
+    let left_out = of.iter().find_map(|e| e.data["left_out"].as_array()).into_iter().flatten().filter_map(|x| x.as_str());
+    let detail = why.filter(|w| w.lines().count() > 1).into_iter().chain(left_out).collect::<Vec<_>>().join("\n");
+    if let (Some(why), true) = (why, results.is_empty()) {
+        return Some(LastRun { at: e.at, ok: false, summary: format!("没测成：{}", first(why)), cost_usd: cost, detail });
+    }
+    let mut summary = format!("{}通过 {passed}，失败 {failed}，判断不了 {unsure}", scope_label(e));
+    let left = (e.data["planned"].as_u64().unwrap_or(0) as usize).saturating_sub(results.len());
+    if left > 0 {
+        summary.push_str(&format!("，还有 {left} 条没测"));
+    }
+    if let Some(why) = why {
+        summary.push_str(&format!("。中途停下：{}", first(why)));
+    }
+    Some(LastRun { at: e.at, ok: failed == 0 && unsure == 0 && left == 0 && why.is_none(), summary, cost_usd: cost, detail })
+}
+
+/// 每个业务功能（用例文件）里有哪些用例，按文件名和文件里的顺序。
+pub(crate) fn by_feature(root: &Path) -> Result<Vec<(String, Vec<Case>)>> {
+    let all = Repo::open(root)?.cases()?;
+    grouped(root, &all).map(|g| g.into_iter().map(|(name, _, cases)| (name, cases)).collect())
+}
+
+/// （业务功能名，文件，用例）。
+fn grouped(root: &Path, all: &[Case]) -> Result<Vec<(String, String, Vec<Case>)>> {
+    case_files(root)?
+        .into_iter()
+        .map(|path| {
+            let text = std::fs::read_to_string(root.join(&path))?;
+            let name = Path::new(&path).file_stem().and_then(|f| f.to_str()).unwrap_or_default().to_string();
+            let cases = all.iter().filter(|c| text.lines().any(|l| l.strip_prefix("## ").is_some_and(|h| h.split_whitespace().next() == Some(c.id.as_str())))).cloned().collect();
+            Ok((name, path, cases))
+        })
+        .collect()
 }
 
 /// `docs/用例` 下的 Markdown 文件（相对项目目录），按文件名排序。

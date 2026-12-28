@@ -3,9 +3,10 @@
 // 声明成“单元”的由带编号的测试代码验证，跑整套单元测试时顺带记下结果；跑单元测试只在“单元测试”页（UnitTests.tsx）。
 import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
+import { ManifestCard, StartDialog, type AiScope } from "./Integration";
 import { OutcomeBar, OutcomeFilter, type Outcome } from "./Outcomes";
 import { duration } from "./Transcript";
-import type { BugItem, Cases, LegacyCases, ProjectCase } from "./types";
+import type { AiPreview, BugItem, Cases, LegacyCases, ProjectCase } from "./types";
 
 /** unit：单元测试（程序跑）；ai：集成测试（AI 跑） */
 export type Layer = "unit" | "ai";
@@ -26,7 +27,6 @@ export function tally(items: { result: string }[]) {
   return { passed: items.filter((c) => c.result === "通过").length, failed: items.filter((c) => c.result === "失败").length };
 }
 
-type Scope = { requirement?: string; case?: string };
 const when = (at: number) => new Date(at).toLocaleString("zh-CN");
 const short = (at: number) => new Date(at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
@@ -55,13 +55,17 @@ const NEVER = "没测过";
 /** 筛选用的键：空字符串留给“全部” */
 const outcomes = (items: { result: string }[]): Outcome[] => KINDS.map((k) => ({ ...k, key: k.key || NEVER, n: items.filter((c) => kindOf(c) === k.key).length }));
 
-export function CasesPage({ cases, running, onRun, onStop, onOpenUnit, onMigrate, onOpenRequirement }: {
-  cases: Cases; running: Running; onRun: (scope?: Scope) => void; onStop: () => void; onOpenUnit: () => void;
+export function CasesPage({ cases, running, drafting, onPreview, onRun, onDraft, onEnable, onStop, onOpenUnit, onMigrate, onOpenRequirement }: {
+  cases: Cases; running: Running; /** 架构师或测试正在整理清单 */ drafting: boolean;
+  onPreview: (scope: AiScope, left: boolean) => Promise<AiPreview>; onRun: (scope: AiScope, left: boolean, first: boolean) => void;
+  onDraft: (comment: string) => void; onEnable: () => void; onStop: () => void; onOpenUnit: () => void;
   /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void;
 }) {
   const [requirement, setRequirement] = useState("");
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
+  /** 正在确认要不要开测的范围 */
+  const [asking, setAsking] = useState<AiScope | null>(null);
   /** 点开看正文的那一条 */
   const [picked, setPicked] = useState("");
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
@@ -75,9 +79,9 @@ export function CasesPage({ cases, running, onRun, onStop, onOpenUnit, onMigrate
   // 当时因为没有用例可跑而没跑成的：现在有了就过时了
   const last = cases.ai_last && !/没有要测的用例/.test(cases.ai_last.summary) ? cases.ai_last : null;
   const inScope = total.filter((c) => !requirement || c.requirements.includes(requirement));
-  const none = inScope.some((c) => c.kind === "集成" && c.verify === "自动") ? "" : "这里没有要 AI 测的用例";
+  const none = inScope.some((c) => c.kind === "集成" && c.verify === "自动") ? (cases.integration.ready ? "" : "先整理集成测试清单") : "这里没有要 AI 测的用例";
   const busy = running?.layer === "unit" ? "正在跑单元测试，等它结束" : running ? "正在跑集成测试" : "";
-  const table = { busy, picked, onPick: setPicked, onRun: (id: string) => onRun({ case: id }), onOpenUnit };
+  const table = { busy: busy || (cases.integration.ready ? "" : "先整理集成测试清单"), picked, onPick: setPicked, onRun: (id: string) => setAsking({ case: id }), onOpenUnit };
   return (
     <>
       <div className="center-head">
@@ -93,19 +97,20 @@ export function CasesPage({ cases, running, onRun, onStop, onOpenUnit, onMigrate
               {cases.requirements.map((r) => <option key={r.id} value={r.id}>{r.id} {r.name}</option>)}
             </select>
           )}
-          <button className="btn primary" disabled={!!busy || !!none} onClick={() => onRun(requirement ? { requirement } : undefined)} title={busy || none || AI_HINT}>
+          <button className="btn primary" disabled={!!busy || !!none} onClick={() => setAsking(requirement ? { requirement } : {})} title={busy || none || AI_HINT}>
             <StateIcon name="bot" /> {requirement ? "让 AI 测这个需求" : "让 AI 测全部"}
           </button>
         </div>
       </div>
       <div className="center-body">
         {cases.error && <div className="note bad">用例格式有误，读不出来：{cases.error}</div>}
-        {running?.layer === "ai" && <div className="note">AI 正在测，已用 <Elapsed since={running.since} />。它要启动产品、逐条操作，可能要几分钟。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止 AI 测试：这次不记结果，测试用的工作区还原" aria-label="停止 AI 测试"><StateIcon name="stop" /> 停止</button></div>}
-        {!running && last && total.length > 0 && <div className={`note ${last.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>上次 AI 测试（{short(last.at)}）：{last.summary}{last.cost_usd != null ? `，约 $${last.cost_usd.toFixed(2)}` : ""}{last.detail && <details className="chat-fold"><summary>查看哪里没过</summary><pre>{last.detail}</pre></details>}</div>}
+        {running?.layer === "ai" && <div className="note">AI 正在测{cases.ai_batch && <b>{cases.ai_batch}</b>}，已用 <Elapsed since={running.since} />。测完一批就能看到这一批的结果。自动模式：不用你审批，危险操作（推送、提权等）会被直接拦下。和用例不一致的会提成 bug。<button className="btn danger" style={{ marginLeft: 8 }} onClick={onStop} title="停止 AI 测试：正在测的这一批不记，前面测完的都在" aria-label="停止 AI 测试"><StateIcon name="stop" /> 停止</button></div>}
+        {!running && last && total.length > 0 && <div className={`note ${last.ok ? "" : "warn"}`} style={{ whiteSpace: "pre-wrap" }}>上次 AI 测试（{short(last.at)}）：{last.summary}{last.cost_usd != null ? `，约 $${last.cost_usd.toFixed(2)}` : ""}{last.detail && <details className="chat-fold"><summary>详细</summary><pre>{last.detail}</pre></details>}</div>}
         {!cases.error && total.length === 0 && <div className="note">
           <b>还没有业务用例。</b>业务用例写的是产品该有什么表现，在 docs/用例/ 下。做需求时测试角色会写，合并后出现在这里。{cases.legacy.length > 0 && "项目里已有的用例文档可以从下面迁过来。"}
           <br />项目的测试代码不在这里，在<button className="link" onClick={onOpenUnit}>单元测试</button>。
         </div>}
+        {!running && <ManifestCard view={cases.integration} busy={!!busy} drafting={drafting} hasCases={total.some((c) => c.kind === "集成")} onDraft={onDraft} onEnable={onEnable} />}
         {!requirement && !word && cases.legacy.length > 0 && <Legacy docs={cases.legacy} onMigrate={onMigrate} onOpen={onOpenRequirement} />}
         {all.length > 0 && <OutcomeFilter all={all.length} items={outcomes(all)} picked={kind} onPick={setKind} />}
         {total.length > 0 && shown.length === 0 && <div className="hint">没有找到。</div>}
@@ -130,6 +135,7 @@ export function CasesPage({ cases, running, onRun, onStop, onOpenUnit, onMigrate
         })}
         {total.length > 0 && <div className="hint" style={{ marginTop: 12 }}>这里读主分支；还没合并的用例在对应的需求里看。</div>}
       </div>
+      {asking && <StartDialog what={asking.case ?? (asking.requirement ? `需求 ${asking.requirement}` : "全部")} scope={asking} onPreview={onPreview} onStart={(left, first) => { onRun(asking, left, first); setAsking(null); }} onClose={() => setAsking(null)} />}
     </>
   );
 }
@@ -172,7 +178,7 @@ function Legacy({ docs, onMigrate, onOpen }: { docs: LegacyCases[]; onMigrate: (
 }
 
 /** 这条用例靠什么得出结论 */
-const HOW = (c: ProjectCase) => (c.verify === "人工" ? "你来看" : c.kind === "单元" ? "单元测试" : "AI 操作产品");
+const HOW = (c: ProjectCase) => (c.verify === "人工" ? "你来看" : c.kind === "单元" ? "单元测试" : c.surfaces.length > 0 ? `AI 测：${c.surfaces.join("、")}` : "AI 操作产品");
 
 function CaseTable({ items, busy, picked, onPick, onRun, onOpenUnit }: { items: ProjectCase[]; /** 现在不能跑的原因 */ busy: string; picked: string; onPick: (id: string) => void; onRun: (id: string) => void; onOpenUnit: () => void }) {
   return (
@@ -186,7 +192,7 @@ function CaseTable({ items, busy, picked, onPick, onRun, onOpenUnit }: { items: 
               <tr key={c.id} className="clickable" onClick={() => onPick(picked === c.id ? "" : c.id)} title="点开看规则正文">
                 <td style={{ whiteSpace: "nowrap" }}>{c.id}</td>
                 <td>{c.title}{c.bugs.map((b) => <span key={b.id} className="badge" title={b.name}>{b.id} {b.status}</span>)}</td>
-                <td style={{ whiteSpace: "nowrap" }}>{HOW(c)}</td>
+                <td>{HOW(c)}</td>
                 <td>{c.requirements.map((r) => <div key={r}>{r}</div>)}</td>
                 <td style={{ whiteSpace: "nowrap" }}>{c.result
                   ? <span className={`nav-state ${s.tone}`} title={s.label}><StateIcon name={s.icon} label={s.label} /> {c.result}{at > 0 && ` ${short(at)}`}</span>

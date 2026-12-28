@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress } from "./types";
+import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -117,7 +117,10 @@ export const api = {
   chatConvert: (projectId: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, name }),
   respondApproval: (id: string, allow: boolean, answers?: Record<string, string>) => invoke<void>("studio_respond_approval", { id, allow, answers: answers ?? null }),
   /** 跑集成测试：把选中的集成用例交给测试角色，由 AI 逐条操作产品；和用例不一致就提 bug */
-  aiTest: (projectId: string, scope: { requirement?: string; case?: string } = {}) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null }),
+  aiTest: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean, first: boolean) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left, first }),
+  aiPreview: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean) => invoke<AiPreview>("studio_ai_preview", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left }),
+  integrationDraft: (projectId: string, comment: string) => invoke<void>("studio_integration_draft", { projectId, comment }),
+  integrationEnable: (projectId: string) => invoke<void>("studio_integration_enable", { projectId }),
   bugs: (projectId: string) => invoke<BugItem[]>("studio_bugs", { projectId }),
   /** 修复：把 bug 交给开发（对话模式），状态改成修复中 */
   bugFix: (projectId: string, bug: string) => invoke<void>("studio_bug_fix", { projectId, bug }),

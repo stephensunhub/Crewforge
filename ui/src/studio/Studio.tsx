@@ -355,9 +355,9 @@ export default function Studio() {
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
   // 整套单元测试或 AI 测试的“正在执行”：后端只知道在跑，跑的是单元还是集成由点的时候记下（不知道时按单元算）
   const casesRunning: CasesRunning = running(ALL_CASES) ? { layer: casesClicked?.layer ?? "unit", since: casesClicked?.since ?? Date.now() } : null;
-  const runCasesLayer = (layer: CaseLayer, scope?: { requirement?: string; case?: string }) => {
+  const runCasesLayer = (layer: CaseLayer, start: () => Promise<void>) => {
     setCasesClicked({ layer, since: Date.now() });
-    void act(() => (layer === "ai" ? api.aiTest(projectId, scope) : api.runAllCases(projectId, scope)));
+    void act(start);
   };
   /** 修复 bug：交给开发（对话模式），切过去看它修 */
   // 交不了（没接测试命令、对话需升级、bug 不是未修复）时停在 bug 页，顶上显示原因
@@ -644,13 +644,14 @@ export default function Studio() {
             : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onClose={(id) => act(() => api.bugClose(project.id, id))} />
             : shown === UNIT_PAGE ? (units ? <UnitTests key={project.id} detail={units} workspace={unitPlace} onWorkspace={(w) => { setUnits(null); setUnitPlace(w); }}
                 suite={{ command: cases?.unit_command ?? "", last: cases?.unit_last ?? null, running: casesRunning?.layer === "unit", blocked: casesRunning?.layer === "ai" ? "AI 正在测业务用例，等它结束" : "" }}
-                onRunAll={() => runCasesLayer("unit")}
+                onRunAll={() => runCasesLayer("unit", () => api.runAllCases(project.id))}
                 onStopAll={() => stop(UNIT_TEST)}
                 onRun={(pick) => act(() => api.unitRun(project.id, { ...pick, workspace: unitPlace }))}
                 onStop={() => stop(UNIT_PICK)}
                 onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
                 onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
-            : casPicked !== null ? cases && <CasesPage key={project.id} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onRun={(scope) => runCasesLayer("ai", scope)}
+            : casPicked !== null ? cases && <CasesPage key={project.id} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} onPreview={(scope, left) => api.aiPreview(project.id, scope, left)} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first))}
+              onDraft={(comment) => act(() => api.integrationDraft(project.id, comment))} onEnable={() => act(() => api.integrationEnable(project.id))}
               onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
             : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
             : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} projectId={project.id} onGatesApplied={openChat} onGoScaffold={() => { setTab("总体设计"); setPage(""); setRightOpen(true); }} onError={fail} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />

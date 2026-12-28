@@ -147,8 +147,8 @@ pub enum Mode {
     /// 导入已有项目时起草接入文档：架构师只改那几份文件（见 import/adopt.rs），改动全部列给人看
     Import,
     /// 集成测试（AI 驱动，见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md）：Claude Code 式权限，不开沙箱，用 Chrome 插件操作浏览器；
-    /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）
-    Test,
+    /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）。`browser`：这一批要不要浏览器
+    Test { browser: bool },
     /// 解决合并冲突：工作区停在把主分支并进来的冲突状态。按角色之外，有冲突的文件也能改（包括测试、用例和文档）；
     /// 内容和 git 自动合并的结果一样的文件是并进来的，不算这个角色的改动。见 docs/决策记录/合并冲突交给开发解决.md
     Merge,
@@ -169,7 +169,7 @@ impl Mode {
             Mode::Arch => {
                 if path.starts_with("docs/技术设计/") || path == "docs/技术地图.md" { Access::Allowed } else { Access::Forbidden }
             }
-            Mode::ReadOnly | Mode::Test | Mode::Import => Access::Forbidden,
+            Mode::ReadOnly | Mode::Test { .. } | Mode::Import => Access::Forbidden,
             Mode::Vibe | Mode::Scaffold if usual == Access::Forbidden => Access::Allowed,
             Mode::Setup if usual == Access::Forbidden && !cases_or_bugs => Access::Allowed,
             Mode::Stubs if usual == Access::Forbidden && !path.ends_with(".md") => Access::NeedsReview,
@@ -287,7 +287,7 @@ pub async fn run_as<A: Approver>(
 
     // 让 AI 测试每次都开新会话：不带着上次测试的记忆，费用也不越滚越多
     // 整理需求也每次开新会话：需求每次都变了，旧的判断只会误导
-    let previous = if mode == Mode::Test || target == REVIEW || purpose == INDEPENDENT { None } else { previous_session(app, &project.id, target, role, &config.engine)? };
+    let previous = if matches!(mode, Mode::Test { .. }) || target == REVIEW || purpose == INDEPENDENT { None } else { previous_session(app, &project.id, target, role, &config.engine)? };
     // 工作区有没提交的改动时，只允许留下它的那个角色接着处理，避免算到别人头上
     // 解决合并冲突时工作区本来就停在合并中，不算遗留改动
     let merging = if mode == Mode::Merge { Some(merging(&worktree).await?) } else { None };
@@ -434,7 +434,7 @@ async fn execute<A: Approver>(
 ) -> Result<TurnResult> {
     let model = Some(config.model.clone()).filter(|m| !m.is_empty());
     let read_only = mode == Mode::ReadOnly;
-    if mode == Mode::Test && config.engine != "claude" {
+    if matches!(mode, Mode::Test { .. }) && config.engine != "claude" {
         bail!("集成测试（AI 驱动）目前只支持 Claude（要用浏览器操作工具）：请在“模型”页把测试角色换成 Claude");
     }
     let (mut process, policy) = if config.engine == "copilot" {
@@ -477,11 +477,11 @@ async fn execute<A: Approver>(
         if resume {
             spec.counted = spent::counted(&app.events()?.events, session_id);
         }
-        let policy = if mode == Mode::Test {
+        let policy = if let Mode::Test { browser } = mode {
             // 集成测试：自动模式，不开沙箱（要起开发服务）、不问人；用 Chrome 插件操作人开着的 Chrome（看得见、不抢焦点）
             let scratch = ai_test_scratch(app.root(), project_id);
             std::fs::create_dir_all(&scratch)?;
-            spec.chrome = true;
+            spec.chrome = browser;
             // auto 模式：由 Claude Code 自带的检查判断操作安不安全，大多数命令不再问人（docs/决策记录/让AI测试改用auto模式.md）
             spec.permission_mode = "auto".into();
             Policy::testing(worktree, scratch)

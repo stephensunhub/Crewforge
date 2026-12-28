@@ -1,0 +1,324 @@
+//! 集成测试按端来测：清单两份比对、开测前查环境、分批、测完一批记一批。角色用脚本代替，检查命令是真的。
+
+use crewforge_engine::provider::claude::{AgentEvent, ApprovalRequest, Decision};
+use crewforge_store::app::{AppData, Project};
+use crewforge_studio::cases::{self, Scope};
+use crewforge_studio::flow::Observer;
+use crewforge_studio::integration::{self, Ask};
+use crewforge_studio::role::Role;
+use crewforge_studio::session::Approver;
+use crewforge_studio::{ai_test, bugs};
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::Command;
+
+struct Deny;
+impl Approver for Deny {
+    async fn ask(&self, _: Role, _: &ApprovalRequest, _: &str) -> Decision {
+        Decision::Deny("不许".into())
+    }
+}
+
+struct Quiet;
+impl Observer for Quiet {
+    fn changed(&self) {}
+    fn event(&self, _: Role, _: &AgentEvent) {}
+}
+
+struct Fixture {
+    tmp: tempfile::TempDir,
+    app: AppData,
+    project: Project,
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git").current_dir(dir).args(["-c", "core.quotepath=false"]).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn write(dir: &Path, path: &str, text: &str) {
+    let path = dir.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn commit(dir: &Path) {
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "夹具"]);
+}
+
+fn case(id: &str, on: &str) -> String {
+    let on = if on.is_empty() { String::new() } else { format!("端：{on}　") };
+    format!("## {id} 规则 {id}\n类型：集成　验证：自动　{on}需求：001\n\n预期 {id}\n\n")
+}
+
+/// 两个网页、一个接口、一个手机应用。整套在运行的标志是数据目录外的 up 文件，演练环境的是 drill。
+fn manifest(up: &Path) -> Value {
+    let flag = |name: &str| format!("test -f '{}' || {{ echo {name} 没起来; exit 1; }}", up.join(name).display());
+    json!({
+        "environments": [
+            {"name": "本地整套", "ready": [{"name": "服务都在", "command": flag("up")}], "start": ["./up.sh"], "start_note": "约 20 分钟"},
+            {"name": "演练环境", "ready": [{"name": "演练集群", "command": flag("drill")}]}
+        ],
+        "surfaces": [
+            {"name": "用户端", "kind": "web", "environment": "本地整套", "url": "http://localhost:8088/", "accounts": ["用户"]},
+            {"name": "后台", "kind": "web", "environment": "本地整套", "url": "http://admin.localhost:8088/", "accounts": ["管理员"]},
+            {"name": "开放接口", "kind": "api", "environment": "本地整套", "url": "http://localhost:8000/"},
+            {"name": "演练后台", "kind": "web", "environment": "演练环境", "url": "http://drill.localhost:8088/"},
+            {"name": "手机", "kind": "mobile", "environment": "本地整套"}
+        ],
+        "accounts": [{"name": "用户", "how": "register"}, {"name": "管理员", "how": "login"}],
+        "cases": {"下单": ["用户端"], "对账": ["开放接口"], "后台": ["后台"]},
+        "rules": ["改过的配置要恢复"]
+    })
+}
+
+fn fixture() -> Fixture {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut app = AppData::open(tmp.path().join("data")).unwrap();
+    let company = app.create_company("公司", "").unwrap();
+    let project = app.create_project(&company.id, "商店", "算退款", &tmp.path().join("shop")).unwrap();
+    let dir = &project.path;
+    let orders: String = (1..=22).map(|n| case(&format!("C-下单-{n:03}"), "")).collect();
+    write(dir, "docs/用例/下单.md", &format!("# 下单\n\n{orders}"));
+    write(dir, "docs/用例/对账.md", &format!("# 对账\n\n{}{}", case("C-对账-001", ""), case("C-对账-002", "手机")));
+    write(dir, "docs/用例/后台.md", &format!("# 后台\n\n{}{}", case("C-后台-001", "用户端、后台"), case("C-后台-002", "演练后台")));
+    write(dir, "integration-tests.json", &manifest(tmp.path()).to_string());
+    commit(dir);
+    let f = Fixture { tmp, app, project };
+    f.replies(&[]);
+    f
+}
+
+impl Fixture {
+    /// 角色每次执行按顺序回复下一段；用完了按提示里的用例全部写通过。
+    fn replies(&self, replies: &[String]) {
+        for old in std::fs::read_dir(self.tmp.path()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("reply-")) {
+            std::fs::remove_file(old.path()).unwrap();
+        }
+        for (n, r) in replies.iter().enumerate() {
+            std::fs::write(self.tmp.path().join(format!("reply-{}", n + 1)), r).unwrap();
+        }
+        let _ = std::fs::remove_file(self.tmp.path().join("count"));
+        let script = r##"#!/usr/bin/env python3
+import json, os, re, sys
+t = os.environ.get('T') or 'TMP'
+line = sys.stdin.readline()
+open(t + '/args', 'a').write(' '.join(sys.argv[1:]) + '\n=====\n')
+n = int(open(t + '/count').read()) + 1 if os.path.exists(t + '/count') else 1
+open(t + '/count', 'w').write(str(n))
+asked = json.loads(line)['message']['content']
+asked = asked if isinstance(asked, str) else asked[0]['text']
+path = f'{t}/reply-{n}'
+text = open(path).read() if os.path.exists(path) else '\n'.join(f'{i}：通过：看到 {i}' for i in re.findall(r'^## (C-\S+)', asked, re.M))
+if '产品停了' in text: os.remove(t + '/up')
+print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'x'}))
+print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': text, 'usage': {}, 'total_cost_usd': 0.5}))
+"##;
+        let path = self.tmp.path().join("fake");
+        std::fs::write(&path, script.replace("TMP", &self.tmp.path().display().to_string())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let toml: String = Role::ALL.iter().map(|r| format!("[{}]\nprogram = \"{}\"\n", r.key(), path.display())).collect();
+        std::fs::write(self.app.root().join("roles.toml"), toml).unwrap();
+    }
+
+    fn up(&self, name: &str) {
+        std::fs::write(self.tmp.path().join(name), "").unwrap();
+    }
+
+    async fn test(&mut self, ask: Ask) -> anyhow::Result<()> {
+        ai_test::run(&mut self.app, &self.project, &ask, &Deny, &Quiet).await
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.app.events().unwrap().events.into_iter().filter(|e| e.kind == "run_started").map(|e| e.data["instruction"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn last(&self) -> cases::LastRun {
+        cases::view(&self.app, &self.project).unwrap().ai_last.unwrap()
+    }
+
+    fn result(&self, id: &str) -> String {
+        cases::view(&self.app, &self.project).unwrap().groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().ai.result.clone()
+    }
+}
+
+fn all() -> Ask {
+    Scope::All.into()
+}
+
+/// 产品没起来：不调用模型，只有一条原因，每条用例原来的结果不动。
+#[tokio::test]
+async fn nothing_is_spent_when_the_product_is_not_running() {
+    let mut f = fixture();
+    let preview = integration::preview(&f.app, &f.project, &all()).await.unwrap();
+    assert!(preview.batches.is_empty() && preview.logins.is_empty());
+    let whole = preview.blocked.iter().find(|b| b.reason.contains("本地整套")).unwrap();
+    assert_eq!((whole.count, whole.reason.as_str()), (24, "“本地整套”没准备好：服务都在（up 没起来）"));
+    assert_eq!((whole.start.clone(), whole.note.as_str()), (vec!["./up.sh".to_string()], "约 20 分钟"));
+    assert!(preview.blocked.iter().any(|b| b.count == 1 && b.reason.contains("手机应用")), "{:?}", preview.blocked);
+
+    let error = f.test(all()).await.unwrap_err().to_string();
+    assert!(error.contains("24 条没测") && error.contains("up 没起来"), "{error}");
+    assert!(f.asked().is_empty(), "没有调用模型");
+    let last = f.last();
+    assert!(!last.ok && last.summary.starts_with("没测成：24 条没测") && last.cost_usd.is_none(), "{last:?}");
+    assert_eq!(f.result("C-下单-001"), "");
+
+    // 测过之后再停：原来的结果还在
+    f.up("up");
+    f.test(Scope::Case("C-下单-001".into()).into()).await.unwrap();
+    std::fs::remove_file(f.tmp.path().join("up")).unwrap();
+    f.test(all()).await.unwrap_err();
+    assert_eq!(f.result("C-下单-001"), "通过");
+
+    // 没有清单时说清楚下一步
+    std::fs::remove_file(f.project.path.join("integration-tests.json")).unwrap();
+    commit(&f.project.path);
+    assert!(f.test(all()).await.unwrap_err().to_string().contains("还没有集成测试清单"));
+}
+
+/// 按业务功能和端分批，一批最多 20 条、一个会话；每批只带用得到的说明和工具；测不了的写明，不挡别的。
+#[tokio::test]
+async fn cases_are_tested_in_batches_by_feature_and_surface() {
+    let mut f = fixture();
+    f.up("up");
+    let preview = integration::preview(&f.app, &f.project, &all()).await.unwrap();
+    let batches: Vec<(String, Vec<String>, usize)> = preview.batches.iter().map(|b| (b.feature.clone(), b.surfaces.clone(), b.count)).collect();
+    let row = |f: &str, s: &[&str], n: usize| (f.to_string(), s.iter().map(|x| x.to_string()).collect::<Vec<_>>(), n);
+    assert_eq!(batches, [row("下单", &["用户端"], 20), row("下单", &["用户端"], 2), row("后台", &["用户端", "后台"], 1), row("对账", &["开放接口"], 1)]);
+    assert_eq!(preview.logins, ["后台（http://admin.localhost:8088/）的管理员"]);
+
+    f.test(all()).await.unwrap();
+    let asked = f.asked();
+    assert_eq!(asked.len(), 4);
+    assert!(asked[0].contains("tabs_create_mcp") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在本地产品里注册"));
+    assert!(asked[2].contains("http://admin.localhost:8088/") && asked[2].contains("提出人已经在 Chrome 里登录好"));
+    assert!(asked[3].contains("后端接口：") && !asked[3].contains("tabs_create_mcp"));
+    let args = std::fs::read_to_string(f.tmp.path().join("args")).unwrap();
+    let chrome: Vec<bool> = args.split("\n=====\n").filter(|a| !a.is_empty()).map(|a| a.contains("--chrome")).collect();
+    assert_eq!(chrome, [true, true, true, false], "只有测网页才带浏览器");
+    let last = f.last();
+    assert_eq!((last.summary.as_str(), last.ok, last.cost_usd), ("通过 24，失败 0，判断不了 0", true, Some(2.0)), "几批合成一次");
+    assert!(last.detail.contains("手机应用") && last.detail.contains("演练集群"), "{}", last.detail);
+    let view = cases::view(&f.app, &f.project).unwrap();
+    assert!(view.ai_batch.is_empty() && view.integration.ready);
+    assert_eq!(view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-后台-001").unwrap().surfaces, ["用户端", "后台"]);
+}
+
+/// 中途产品停了：测完的都在，这一批剩下的和后面的批次不记；再点只测剩下的。
+#[tokio::test]
+async fn stopping_half_way_keeps_what_was_tested() {
+    let mut f = fixture();
+    f.up("up");
+    f.replies(&["C-下单-001：失败：余额没变\nC-下单-002：通过：看到已冻结\nC-下单-003：判断不了：打不开\n环境不可用：产品停了，8088 连不上".into()]);
+    let error = f.test(all()).await.unwrap_err().to_string();
+    assert!(error.contains("环境不可用：产品停了"), "{error}");
+    assert_eq!(f.asked().len(), 1, "后面的批次不再开始");
+    assert_eq!([f.result("C-下单-001"), f.result("C-下单-002"), f.result("C-下单-003")], ["失败", "通过", ""]);
+    assert_eq!(f.last().summary, "通过 1，失败 1，判断不了 0，还有 22 条没测。中途停下：环境不可用：产品停了，8088 连不上");
+    assert_eq!(bugs::view(&f.project).unwrap().len(), 1);
+
+    // 两批之间停的：下一批开始前就发现
+    f.up("up");
+    let rest = (4..=20).map(|n| format!("C-下单-{n:03}：通过：好")).collect::<Vec<_>>().join("\n");
+    f.replies(&[format!("{rest}\n（测完后产品停了）")]);
+    let error = f.test(all()).await.unwrap_err().to_string();
+    assert!(error.contains("环境不可用：“本地整套”服务都在（up 没起来）"), "{error}");
+    assert_eq!(f.asked().len(), 2);
+
+    // 只测没测过的和没通过的；先测一批看看
+    f.up("up");
+    f.replies(&[]);
+    let left = Ask { scope: Scope::All, left: true, first: true };
+    f.test(left.clone()).await.unwrap();
+    let asked = f.asked().pop().unwrap();
+    assert!(asked.contains("## C-下单-001 ") && asked.contains("## C-下单-003 ") && asked.contains("## C-下单-021 ") && !asked.contains("## C-下单-002 "), "{asked}");
+    assert_eq!(f.last().summary, "通过 4，失败 0，判断不了 0");
+    assert_eq!(bugs::view(&f.project).unwrap()[0].status, "已关闭");
+    f.test(Ask { first: false, ..left.clone() }).await.unwrap();
+    assert_eq!(f.last().summary, "通过 2，失败 0，判断不了 0");
+}
+
+/// 一批里一条都判断不了：不算测过，不往下测；以前留下的这种记录也不再摊到每条用例上。
+#[tokio::test]
+async fn a_batch_nobody_could_judge_says_nothing_about_the_cases() {
+    let mut f = fixture();
+    let old: serde_json::Map<String, Value> = (1..=22).map(|n| (format!("C-下单-{n:03}"), json!({"result": "判断不了", "note": "产品没在运行"}))).collect();
+    f.app.append_event("ai_case_results", Some(&f.project.id), json!({"scope": {"kind": "all"}, "results": old, "cost_usd": 0.52, "bugs": []})).unwrap();
+    assert_eq!(f.result("C-下单-001"), "");
+    assert_eq!(f.last().summary, "没测成：一条都判断不了：产品没在运行");
+
+    f.up("up");
+    f.replies(&["C-下单-001：判断不了：页面全白\nC-下单-002：判断不了：同上".into()]);
+    assert!(f.test(all()).await.unwrap_err().to_string().contains("一条都判断不了：页面全白"));
+    assert_eq!((f.asked().len(), f.result("C-下单-001").as_str()), (1, ""));
+    // 只测一条时，判断不了就是这一条的结论
+    f.replies(&["C-下单-001：判断不了：看不清".into()]);
+    f.test(Scope::Case("C-下单-001".into()).into()).await.unwrap();
+    assert_eq!(f.result("C-下单-001"), "判断不了");
+}
+
+/// 架构师和测试各写一份、系统比对；你确认后才写进项目；检查命令运行不了的不写。
+#[tokio::test]
+async fn two_roles_draft_the_manifest_and_you_confirm_it() {
+    let mut f = fixture();
+    std::fs::remove_file(f.project.path.join("integration-tests.json")).unwrap();
+    commit(&f.project.path);
+    let good = manifest(f.tmp.path());
+    let mut other = good.clone();
+    other["cases"]["对账"] = json!(["用户端"]);
+    let mut bad = good.clone();
+    bad["surfaces"][0]["url"] = json!("https://shop.example.com/");
+    let reply = |m: &Value| format!("整理好了。\n```json\n{m}\n```");
+    f.replies(&[reply(&bad), reply(&good), reply(&other), reply(&good)]);
+    integration::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
+    let asked = f.asked();
+    assert_eq!(asked.len(), 4);
+    assert!(asked[1].contains("url 要写本机地址"), "不合格的退回架构师");
+    assert!(asked[2].contains("下单、后台、对账") && !asked[2].contains("另有一份"), "测试不知道已经有一份");
+    assert!(asked[3].contains("对账 在 后端接口 localhost:8000 测：只有架构师写了"), "{}", asked[3]);
+    let view = integration::view(&f.app, &f.project).unwrap();
+    assert!(!view.ready && view.draft.is_some() && view.error.is_empty());
+    assert_eq!(view.compared.unwrap().left.len(), 2, "仍不一致的给人看");
+    assert!(!f.project.path.join("integration-tests.json").exists());
+
+    integration::enable(&mut f.app, &f.project, &Quiet).await.unwrap();
+    let view = integration::view(&f.app, &f.project).unwrap();
+    assert!(view.ready && view.draft.is_none(), "产品没起来也能启用");
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
+
+    let mut broken = good.clone();
+    broken["environments"][0]["ready"][0]["command"] = json!("no-such-tool-crewforge --health");
+    f.replies(&[reply(&broken), reply(&broken)]);
+    integration::draft(&mut f.app, &f.project, "换个检查", &Deny, &Quiet).await.unwrap();
+    let error = integration::enable(&mut f.app, &f.project, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("运行不了") && error.contains("no-such-tool-crewforge"), "{error}");
+    let view = integration::view(&f.app, &f.project).unwrap();
+    assert!(view.ready && view.draft.is_some() && view.error.contains("运行不了"), "旧的还在用，新草稿留着");
+}
+
+/// 网址检查用真的 HTTP：连不上和 5xx 不算，要登录的 401 算。
+#[tokio::test]
+async fn an_address_is_ready_when_something_answers() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buf = [0; 1024];
+            let n = stream.read(&mut buf).unwrap();
+            let code = if String::from_utf8_lossy(&buf[..n]).contains("/bad") { "503 No" } else { "401 No" };
+            let _ = write!(stream, "HTTP/1.1 {code}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let env = |path: &str, port: u16| serde_json::from_value(json!({"name": "本地", "ready": [{"name": "首页", "http": format!("http://127.0.0.1:{port}{path}")}]})).unwrap();
+    let here = Path::new("/");
+    assert!(integration::not_ready(here, &env("/", port)).await.unwrap().is_empty());
+    assert!(integration::not_ready(here, &env("/bad", port)).await.unwrap()[0].contains("返回 503"));
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    assert!(integration::not_ready(here, &env("/", closed)).await.unwrap()[0].contains("连不上"));
+}

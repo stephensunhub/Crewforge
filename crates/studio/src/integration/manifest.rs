@@ -1,0 +1,314 @@
+//! 集成测试清单 `integration-tests.json`：产品有哪些端、要什么环境、用什么账号，每个业务功能在哪个端测。
+//! 见 docs/design-integration-test.md 第 5 节。
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+pub const FILE: &str = "integration-tests.json";
+/// 端的种类和给人看的叫法
+pub const KINDS: &[(&str, &str)] = &[("web", "网页"), ("api", "后端接口"), ("cli", "命令行"), ("mobile", "手机应用"), ("desktop", "桌面应用")];
+/// 现在 AI 能测的
+pub const SUPPORTED: &[&str] = &["web", "api"];
+const HOWS: &[&str] = &["register", "login", "secret"];
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub environments: Vec<Environment>,
+    pub surfaces: Vec<Surface>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<Account>,
+    /// 业务功能（docs/用例/ 下的文件名）→ 默认在哪些端测
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cases: BTreeMap<String, Vec<String>>,
+    /// 项目自己的规矩，原样放进提示
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+}
+
+/// 产品要跑成什么样。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Environment {
+    pub name: String,
+    /// 全部通过才算准备好
+    pub ready: Vec<Ready>,
+    /// 输出正在运行的是哪个版本的命令
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub version: String,
+    /// 按顺序启动产品的命令；只给人看，系统和 AI 都不自动运行
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub start_note: String,
+}
+
+/// 一项检查：网址打得开，或命令正常结束。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ready {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub http: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+}
+
+/// 用户接触产品的地方。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Surface {
+    pub name: String,
+    pub kind: String,
+    pub environment: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accounts: Vec<String>,
+    /// 说明在哪份文档里
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub guide: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Account {
+    pub name: String,
+    /// register：AI 自己注册；login：人先在 Chrome 里登录好；secret：密钥（还不支持）
+    pub how: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+impl Manifest {
+    pub fn surface(&self, name: &str) -> Option<&Surface> {
+        self.surfaces.iter().find(|s| s.name == name)
+    }
+
+    /// 这条用例在哪些端测：用例里写的优先，再看业务功能，只有一个端时不用写。
+    pub fn places(&self, feature: &str, own: &[String]) -> Vec<String> {
+        if !own.is_empty() {
+            return own.to_vec();
+        }
+        match (self.cases.get(feature), self.surfaces.as_slice()) {
+            (Some(names), _) => names.clone(),
+            (None, [only]) => vec![only.name.clone()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// 项目里的清单；还没有是 None。
+pub fn load(root: &Path) -> Result<Option<Manifest>> {
+    match std::fs::read_to_string(root.join(FILE)) {
+        Ok(text) => Ok(Some(serde_json::from_str(&text).with_context(|| format!("{FILE} 格式有误"))?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("无法读取 {FILE}")),
+    }
+}
+
+/// 网址里的主机名；不是 http(s) 是 None。
+fn host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    if let Some(v6) = authority.strip_prefix('[') {
+        return v6.split(']').next();
+    }
+    authority.split(':').next().filter(|h| !h.is_empty())
+}
+
+/// 只测本机：线上和测试服务器上测出来的问题说不清，还可能动到真的数据。
+pub fn is_local(url: &str) -> bool {
+    host(url).is_some_and(|h| matches!(h, "localhost" | "127.0.0.1" | "::1") || h.ends_with(".localhost") || h.ends_with(".test"))
+}
+
+/// docs/用例/ 下有哪些业务功能。
+pub fn features(root: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(root.join("docs/用例"))
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_suffix(".md").filter(|n| !n.starts_with('.')).map(str::to_string))
+        .collect();
+    found.sort();
+    found
+}
+
+/// 不运行就看得出来的问题。
+pub fn problems(m: &Manifest, root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut names = |what: &str, list: Vec<&String>| {
+        let mut seen = BTreeSet::new();
+        for n in list {
+            if n.trim().is_empty() || !seen.insert(n) {
+                found.push(format!("{what}的 name 要写，而且不能重复：{n:?}"));
+            }
+        }
+    };
+    names("environments", m.environments.iter().map(|e| &e.name).collect());
+    names("surfaces", m.surfaces.iter().map(|s| &s.name).collect());
+    names("accounts", m.accounts.iter().map(|a| &a.name).collect());
+    if m.surfaces.is_empty() {
+        found.push("surfaces 是空的，没有写产品有哪些端".into());
+    }
+    for e in &m.environments {
+        if e.ready.is_empty() {
+            found.push(format!("环境 {}：ready 要写至少一项检查，不然不知道产品起没起来", e.name));
+        }
+        for r in &e.ready {
+            if r.name.trim().is_empty() || r.http.is_empty() == r.command.trim().is_empty() {
+                found.push(format!("环境 {} 的检查 {:?}：要写 name，http 和 command 写且只写一个", e.name, r.name));
+            } else if !r.http.is_empty() && !is_local(&r.http) {
+                found.push(format!("环境 {} 的检查 {}：{} 不是本机地址，集成测试只测本机", e.name, r.name, r.http));
+            }
+        }
+    }
+    for s in &m.surfaces {
+        if !KINDS.iter().any(|(k, _)| *k == s.kind) {
+            found.push(format!("端 {}：kind 只能写 {}", s.name, KINDS.iter().map(|k| k.0).collect::<Vec<_>>().join("、")));
+        }
+        if !m.environments.iter().any(|e| e.name == s.environment) {
+            found.push(format!("端 {}：environment 写的 {:?} 不在 environments 里", s.name, s.environment));
+        }
+        if ["web", "api"].contains(&s.kind.as_str()) && !is_local(&s.url) {
+            found.push(format!("端 {}：url 要写本机地址，现在是 {:?}", s.name, s.url));
+        }
+        for a in s.accounts.iter().filter(|a| !m.accounts.iter().any(|x| x.name == **a)) {
+            found.push(format!("端 {}：账号 {a} 不在 accounts 里", s.name));
+        }
+        if !s.guide.is_empty() && !root.join(&s.guide).is_file() {
+            found.push(format!("端 {}：guide 写的 {} 不存在", s.name, s.guide));
+        }
+    }
+    for a in m.accounts.iter().filter(|a| !HOWS.contains(&a.how.as_str())) {
+        found.push(format!("账号 {}：how 只能写 {}", a.name, HOWS.join("、")));
+    }
+    let known = features(root);
+    for (feature, on) in &m.cases {
+        if !known.contains(feature) {
+            found.push(format!("cases 里的 {feature} 不是 docs/用例/ 下的业务功能"));
+        }
+        for s in on.iter().filter(|s| m.surface(s).is_none()) {
+            found.push(format!("cases 里 {feature} 写的端 {s} 不在 surfaces 里"));
+        }
+        if on.is_empty() {
+            found.push(format!("cases 里 {feature} 没写在哪个端测"));
+        }
+    }
+    if m.surfaces.len() > 1 {
+        let left: Vec<&String> = known.iter().filter(|f| !m.cases.contains_key(*f)).collect();
+        if !left.is_empty() {
+            found.push(format!("这些业务功能没写在哪个端测：{}", left.iter().map(|f| f.as_str()).collect::<Vec<_>>().join("、")));
+        }
+    }
+    found
+}
+
+/// 两份独立整理的清单有哪些不同。只比影响“测不测、在哪测”的；端和环境叫什么、检查命令怎么写不算。
+pub fn differences(a: &Manifest, b: &Manifest, names: (&str, &str)) -> Vec<String> {
+    // 同一个地方：种类一样，网址的主机和端口一样；没有网址的只看种类和名字
+    let place = |s: &Surface| {
+        let at = s.url.split_once("://").map_or("", |(_, r)| r).split('/').next().unwrap_or_default();
+        format!("{} {}", KINDS.iter().find(|k| k.0 == s.kind).map_or(s.kind.as_str(), |k| k.1), if at.is_empty() { &s.name } else { at })
+    };
+    let mut found = Vec::new();
+    let mut lone = |what: &str, left: BTreeSet<String>, right: BTreeSet<String>| {
+        found.extend(left.difference(&right).map(|x| format!("{what}{x}：只有{}写了", names.0)));
+        found.extend(right.difference(&left).map(|x| format!("{what}{x}：只有{}写了", names.1)));
+    };
+    let places = |m: &Manifest| m.surfaces.iter().map(place).collect::<BTreeSet<_>>();
+    let (pa, pb) = (places(a), places(b));
+    lone("端 ", pa.clone(), pb.clone());
+    // 只有一边写了的端已经列过，后面不重复说
+    let both = |s: &&Surface| pa.contains(&place(s)) && pb.contains(&place(s));
+    let how = |m: &Manifest| {
+        m.surfaces
+            .iter()
+            .filter(both)
+            .flat_map(|s| s.accounts.iter().filter_map(|n| m.accounts.iter().find(|x| x.name == *n)).map(|x| format!("{} 的账号怎么来（{}）", place(s), x.how)).collect::<Vec<_>>())
+            .collect::<BTreeSet<_>>()
+    };
+    lone("", how(a), how(b));
+    let start = |m: &Manifest| m.surfaces.iter().filter(both).filter(|s| m.environments.iter().any(|e| e.name == s.environment && !e.start.is_empty())).map(|s| format!("{} 怎么启动", place(s))).collect::<BTreeSet<_>>();
+    lone("", start(a), start(b));
+    let on = |m: &Manifest| m.cases.iter().flat_map(|(f, on)| on.iter().filter_map(|n| m.surface(n)).filter(both).map(|s| format!("{f} 在 {} 测", place(s))).collect::<Vec<_>>()).collect::<BTreeSet<_>>();
+    lone("", on(a), on(b));
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn made() -> serde_json::Value {
+        json!({
+            "environments": [{"name": "本地", "ready": [{"name": "首页", "http": "http://localhost:8088/"}], "start": ["./up.sh"]}],
+            "surfaces": [
+                {"name": "用户端", "kind": "web", "environment": "本地", "url": "http://localhost:8088/", "accounts": ["用户"]},
+                {"name": "接口", "kind": "api", "environment": "本地", "url": "http://localhost:8000/v1"}
+            ],
+            "accounts": [{"name": "用户", "how": "register"}],
+            "cases": {"退款": ["用户端"], "对账": ["接口"]}
+        })
+    }
+
+    #[test]
+    fn mistakes_are_named_before_anything_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("docs/用例")).unwrap();
+        for f in ["退款", "对账"] {
+            std::fs::write(tmp.path().join(format!("docs/用例/{f}.md")), "").unwrap();
+        }
+        let check = |v: serde_json::Value| problems(&serde_json::from_value(v).unwrap(), tmp.path()).join("\n");
+        assert_eq!(check(made()), "");
+        let mut m = made();
+        m["environments"][0]["ready"] = json!([{"name": "首页", "http": "http://shop.example.com/"}, {"name": "都写", "http": "http://localhost/", "command": "true"}]);
+        m["surfaces"][0]["url"] = json!("http://localhost@evil.com/");
+        m["surfaces"][1]["kind"] = json!("接口");
+        m["surfaces"][1]["guide"] = json!("docs/没有.md");
+        m["accounts"][0]["how"] = json!("问人");
+        m["cases"] = json!({"退款": ["后台"], "没有的": ["用户端"]});
+        let said = check(m);
+        for want in ["shop.example.com/ 不是本机", "都写", "用户端：url 要写本机地址", "kind 只能写", "docs/没有.md 不存在", "how 只能写", "端 后台 不在", "没有的 不是", "没写在哪个端测：对账"] {
+            assert!(said.contains(want), "{want}\n{said}");
+        }
+        for (url, local) in [("http://admin.localhost:8088/", true), ("http://[::1]:80/", true), ("http://127.0.0.1", true), ("http://localhost.evil.com/", false), ("ftp://localhost/", false), ("", false)] {
+            assert_eq!(is_local(url), local, "{url}");
+        }
+    }
+
+    #[test]
+    fn a_case_says_where_it_is_tested_or_follows_its_feature() {
+        let m: Manifest = serde_json::from_value(made()).unwrap();
+        assert_eq!(m.places("退款", &[]), ["用户端"]);
+        assert_eq!(m.places("退款", &["接口".into()]), ["接口"]);
+        assert!(m.places("新功能", &[]).is_empty(), "不猜");
+        let mut one = m.clone();
+        one.surfaces.truncate(1);
+        assert_eq!(one.places("新功能", &[]), ["用户端"], "只有一个端不用写");
+    }
+
+    #[test]
+    fn only_what_changes_where_things_are_tested_is_compared() {
+        let a: Manifest = serde_json::from_value(made()).unwrap();
+        let mut v = made();
+        v["surfaces"][0]["name"] = json!("前台网页");
+        v["cases"]["退款"] = json!(["前台网页"]);
+        v["environments"][0]["name"] = json!("整套");
+        v["surfaces"][0]["environment"] = json!("整套");
+        v["surfaces"][1]["environment"] = json!("整套");
+        assert_eq!(differences(&a, &serde_json::from_value(v.clone()).unwrap(), ("甲", "乙")), Vec::<String>::new(), "叫法不同不算");
+        v["surfaces"].as_array_mut().unwrap().push(json!({"name": "手机", "kind": "mobile", "environment": "整套"}));
+        v["accounts"][0]["how"] = json!("login");
+        v["cases"]["对账"] = json!(["前台网页"]);
+        let said = differences(&a, &serde_json::from_value(v).unwrap(), ("甲", "乙")).join("\n");
+        for want in ["端 手机应用 手机：只有乙写了", "网页 localhost:8088 的账号怎么来（login）：只有乙写了", "对账 在 后端接口 localhost:8000 测：只有甲写了", "对账 在 网页 localhost:8088 测：只有乙写了"] {
+            assert!(said.contains(want), "{want}\n{said}");
+        }
+    }
+}

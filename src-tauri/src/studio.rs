@@ -13,7 +13,7 @@ use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
 use crewforge_studio::session::{ARCH, IMPORT, IMPORTING, REVIEW, UNIT_PICK};
-use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, sessions, spent, standards, tidy, transcript, unit, upgrade, vibe};
+use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, integration, sessions, spent, standards, tidy, transcript, unit, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
 use crate::terminal::Terminals;
@@ -174,7 +174,9 @@ enum Action {
     ArchAccept,
     ArchCompact,
     RunAllCases(cases::Scope),
-    AiTest(cases::Scope),
+    AiTest(integration::Ask),
+    IntegrationDraft(String),
+    IntegrationEnable,
     FixBug(String),
     Reassess,
     Tidy,
@@ -253,7 +255,9 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
             Action::RunAllCases(scope) => cases::run(&mut app, &target, &scope, &host).await,
-            Action::AiTest(scope) => ai_test::run(&mut app, &target, &scope, &host, &host).await,
+            Action::AiTest(ask) => ai_test::run(&mut app, &target, &ask, &host, &host).await,
+            Action::IntegrationDraft(comment) => integration::draft(&mut app, &target, &comment, &host, &host).await,
+            Action::IntegrationEnable => integration::enable(&mut app, &target, &host).await,
             Action::FixBug(bug) => vibe::fix_bug(&mut app, &target, &bug, &host, &host).await,
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
             Action::Tidy => tidy::run(&mut app, &target, &host, &host).await,
@@ -837,8 +841,28 @@ pub async fn studio_tidy_apply(handle: AppHandle, studio: State<'_, Studio>, pro
 /// 集成测试：把选中的用例交给测试角色，由 AI 驱动逐条测，和用例不一致的提 bug。给了 case 测这一条，给了 requirement 测这个需求的，都不给测全部。
 /// 和单元测试共用一个“正在执行”（同一项目同时只跑一个）。
 #[tauri::command]
-pub async fn studio_ai_test(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>) -> Result<()> {
-    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::AiTest(scope_of(requirement, case)))
+pub async fn studio_ai_test(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>, left: bool, first: bool) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::AiTest(integration::Ask { scope: scope_of(requirement, case), left, first }))
+}
+
+/// 开测前给人确认的：会测哪几批、哪些测不了和原因、要先登录什么。只运行清单里的检查，不调用模型。
+#[tauri::command]
+pub async fn studio_ai_preview(project_id: String, requirement: Option<String>, case: Option<String>, left: bool) -> Result<integration::Preview> {
+    let app = data()?;
+    let ask = integration::Ask { scope: scope_of(requirement, case), left, first: false };
+    integration::preview(&app, &project(&app, &project_id)?, &ask).await.map_err(text)
+}
+
+/// 让架构师和测试各写一份集成测试清单（只看不改）。
+#[tauri::command]
+pub async fn studio_integration_draft(handle: AppHandle, studio: State<'_, Studio>, project_id: String, comment: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, REVIEW.to_string(), Action::IntegrationDraft(comment))
+}
+
+/// 确认集成测试清单：写进项目并提交。
+#[tauri::command]
+pub async fn studio_integration_enable(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, REVIEW.to_string(), Action::IntegrationEnable)
 }
 
 /// bug 页：主分支上的全部 bug，没关闭的在前。

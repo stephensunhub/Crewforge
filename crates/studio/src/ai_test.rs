@@ -1,24 +1,28 @@
-//! 集成测试（AI 驱动，唯一的集成测试方式）：人点了才跑，把选中的用例交给测试角色逐条测，判断失败的提 bug。
-//! 见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md。
+//! 集成测试（AI 驱动，唯一的集成测试方式）：人点了才跑，把选中的用例按端和业务功能分批，交给测试角色逐条测，判断失败的提 bug。
+//! 见 docs/design-integration-test.md、docs/决策记录/集成测试按端来测.md。
 //!
-//! - 在专用工作区（分支 `aitest`）里测：每次先重置到主分支，测完把改动撤掉，不碰人的主目录。
-//! - 测试角色用自动模式（`Mode::Test`，和 Claude Code 的 auto 一样不问人）：不开沙箱、带浏览器操作工具，危险操作直接拦下。
-//! - 集成用例：像用户一样操作真实的产品；单元用例：跑单元测试命令并读结果；人工验证的用例：看了再判断。
-//! - 回复里每条用例一行“C-编号：通过 / 失败 / 判断不了：看到的现象”，解析后记 `ai_case_results`；
-//!   失败的提 bug（已有没关闭的就补记录），通过的把这条用例没关闭的 bug 关掉（`bugs::record_findings`）。
+//! - 测哪些、分几批、产品起没起来由 [`crate::integration`] 先定好，不调用模型。
+//! - 一批一个新会话，测完马上记 `ai_case_results`（同一次的 `run` 相同）、提 bug，再开始下一批；停下不丢已经测完的。
+//! - 在专用工作区（分支 `aitest`）里测：每批先重置到主分支，测完把改动撤掉，不碰人的主目录。
+//! - 测试角色用自动模式（`Mode::Test`，和 Claude Code 的 auto 一样不问人）：不开沙箱，危险操作直接拦下；要测网页的批次才带浏览器工具。
+//! - 回复里每条用例一行“C-编号：通过 / 失败 / 判断不了：看到的现象”；产品中途坏了写一行“环境不可用：原因”，后面的批次不再开始。
 
-use crate::cases::Scope;
 use crate::flow::Observer;
+use crate::integration::{self, Ask, Batch, Plan, manifest::Manifest};
 use crate::role::Role;
 use crate::session::{self, AI_TEST, Approver, Mode, Request, git, prepare_worktree};
 use anyhow::{Result, bail};
-use crewforge_store::app::{AppData, Project};
-use crewforge_store::repo::{Case, CaseKind, Repo, Verify};
+use crewforge_store::app::{AppData, Event, Project};
+use crewforge_store::repo::Verify;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 pub const EVENT: &str = "ai_case_results";
+/// 开始测哪一批
+const BATCH: &str = "ai_batch";
+const DOWN: &str = "环境不可用";
 pub const PASSED: &str = "通过";
 pub const FAILED: &str = "失败";
 pub const UNSURE: &str = "判断不了";
@@ -34,94 +38,187 @@ pub struct Verdict {
     pub at: i64,
 }
 
-pub async fn run<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, approver: &A, observer: &dyn Observer) -> Result<()> {
-    let outcome = test(app, project, scope, approver, observer).await;
-    let data = match &outcome {
-        Ok((results, cost, bugs)) => json!({"scope": scope.to_json(), "results": results, "cost_usd": cost, "bugs": bugs}),
-        Err(e) => json!({"scope": scope.to_json(), "error": format!("{e:#}")}),
-    };
-    app.append_event(EVENT, Some(&project.id), data)?;
-    observer.changed();
-    outcome.map(|_| ())
+pub(crate) fn events_of(app: &AppData, project: &Project) -> Result<Vec<Event>> {
+    Ok(app.events()?.events.into_iter().filter(|e| e.kind == EVENT && e.project_id.as_deref() == Some(project.id.as_str())).collect())
 }
 
-/// 返回（每条的结论，花了多少，提或改了的 bug）。
-async fn test<A: Approver>(app: &mut AppData, project: &Project, scope: &Scope, approver: &A, observer: &dyn Observer) -> Result<(BTreeMap<String, serde_json::Value>, Option<f64>, Vec<String>)> {
+/// 正在测第几批：“第 2 / 8 批：退款（用户端网页），12 条”；这一批已经有结果了是空。
+pub(crate) fn batch_label(events: &[Event], project_id: &str) -> String {
+    let last = events.iter().rev().find(|e| (e.kind == BATCH || e.kind == EVENT) && e.project_id.as_deref() == Some(project_id));
+    last.filter(|e| e.kind == BATCH).and_then(|e| e.data["label"].as_str()).unwrap_or_default().to_string()
+}
+
+/// 测完、停下或没测成都记进事件；后两种把原因交给调用方。
+pub async fn run<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut planned = 0;
+    let outcome = test(app, project, ask, &id, &mut planned, approver, observer).await;
+    if let Err(e) = &outcome {
+        app.append_event(EVENT, Some(&project.id), json!({"scope": ask.scope.to_json(), "run": id, "planned": planned, "error": format!("{e:#}")}))?;
+    }
+    observer.changed();
+    outcome
+}
+
+async fn test<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, id: &str, planned: &mut usize, approver: &A, observer: &dyn Observer) -> Result<()> {
     let (worktree, _) = prepare_worktree(app.root(), &project.path, AI_TEST).await?;
     let base = git(&project.path, &["branch", "--show-current"]).await?;
     // 每次从主分支的最新代码开始；这个工作区只给 AI 测试用，上次留下的都不要
     reset(&worktree, &base).await?;
-    let cases: Vec<Case> = Repo::open(&worktree)?
-        .cases()?
-        .into_iter()
-        .filter(|c| scope.includes(c))
-        .collect();
-    if cases.is_empty() {
-        bail!("主分支上没有要测的用例");
+    let Plan { manifest, batches, blocked } = integration::plan(app, project, &worktree, ask).await?;
+    let left_out: Vec<String> = blocked.iter().map(|b| format!("{} 条没测：{}", b.count, b.reason)).collect();
+    if batches.is_empty() {
+        bail!("{}", left_out.join("\n"));
     }
+    *planned = batches.iter().map(|b| b.cases.len()).sum();
     // 临时目录只留这一次的东西（截图、日志、临时脚本），上次留下的清掉，免得越积越大
     let scratch = session::ai_test_scratch(app.root(), &project.id);
     if scratch.exists() {
         std::fs::remove_dir_all(&scratch)?;
     }
     std::fs::create_dir_all(&scratch)?;
-    let unit_command = crate::implement::unit_command(&worktree)?;
-    let instruction = instruction(&cases, unit_command.as_deref(), &scratch);
-    let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test, purpose: "ai_test" };
+    let of = batches.len();
+    for (n, batch) in batches.iter().enumerate() {
+        // 第一批刚查过；后面的批次隔了很久，产品可能已经停了
+        if n > 0 {
+            for env in manifest.environments.iter().filter(|e| batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.environment == e.name))) {
+                let why = integration::not_ready(&worktree, env).await?;
+                if !why.is_empty() {
+                    bail!("{DOWN}：“{}”{}", env.name, why.join("；"));
+                }
+            }
+        }
+        let label = format!("第 {} / {of} 批：{}（{}），{} 条", n + 1, batch.feature, batch.surfaces.join("、"), batch.cases.len());
+        app.append_event(BATCH, Some(&project.id), json!({"run": id, "label": label}))?;
+        observer.changed();
+        let done = one(app, project, &manifest, batch, &worktree, &base, &scratch, approver, observer).await?;
+        let results: BTreeMap<_, _> = done.verdicts.into_iter().map(|(id, (result, note))| (id, json!({"result": result, "note": note}))).collect();
+        app.append_event(EVENT, Some(&project.id), json!({
+            "scope": ask.scope.to_json(), "run": id, "planned": *planned, "results": results, "cost_usd": done.cost, "bugs": done.bugs, "left_out": left_out,
+        }))?;
+        observer.changed();
+        if let Some(why) = done.down {
+            bail!("{DOWN}：{why}");
+        }
+    }
+    Ok(())
+}
+
+struct Done {
+    verdicts: BTreeMap<String, (String, String)>,
+    cost: Option<f64>,
+    bugs: Vec<String>,
+    /// 产品中途坏了的原因
+    down: Option<String>,
+}
+
+/// 测一批。
+#[allow(clippy::too_many_arguments)]
+async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manifest, batch: &Batch, worktree: &Path, base: &str, scratch: &Path, approver: &A, observer: &dyn Observer) -> Result<Done> {
+    let instruction = instruction(manifest, batch, scratch);
+    let browser = batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.kind == "web"));
+    let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test { browser }, purpose: "ai_test" };
     let out = session::run(app, &request, approver, &|event| observer.event(Role::Tester, event)).await;
     // 测试中对工作区的任何改动都撤掉（AI 测试不改项目）
-    reset(&worktree, &base).await?;
+    reset(worktree, base).await?;
     let out = out?;
     if out.result.is_error {
         bail!("测试角色的会话以错误结束：{}", out.result.error_reason());
     }
-    let ids: Vec<String> = cases.iter().map(|c| c.id.clone()).collect();
-    let verdicts = parse(&out.result.text, &ids);
-    if verdicts.is_empty() {
+    let ids: Vec<String> = batch.cases.iter().map(|c| c.id.clone()).collect();
+    let mut verdicts = parse(&out.result.text, &ids);
+    let mut down = down(&out.result.text);
+    if down.is_none() && verdicts.len() > 1 && verdicts.values().all(|(r, _)| r == UNSURE) {
+        // 一条都判断不了，说明不了哪条用例有问题，多半是产品或工具不对：不往下测了
+        down = Some(format!("这一批一条都判断不了：{}", verdicts.values().next().map(|v| v.1.as_str()).unwrap_or_default()));
+    }
+    if down.is_some() {
+        // 产品坏了之后的“判断不了”说明不了用例什么
+        verdicts.retain(|_, (result, _)| result != UNSURE);
+    } else if verdicts.is_empty() {
         bail!("AI 的回复里没有按“C-编号：通过 / 失败 / 判断不了：现象”写出任何一条结果。它的回复：{}", out.result.text);
     }
     // 和用例不一致的提 bug，通过的关掉这条用例没关闭的 bug
     let findings: Vec<crate::bugs::Finding> = verdicts
         .iter()
         .filter_map(|(id, (result, note))| {
-            let case = cases.iter().find(|c| &c.id == id)?;
+            let case = batch.cases.iter().find(|c| &c.id == id)?;
             Some(crate::bugs::Finding { case: &case.id, title: &case.title, result, note })
         })
         .collect();
     let bugs = crate::bugs::record_findings(project, &findings, &scratch.to_string_lossy()).await?;
-    let results = verdicts.into_iter().map(|(id, (result, note))| (id, json!({"result": result, "note": note}))).collect();
-    Ok((results, out.result.cost_usd, bugs))
+    Ok(Done { verdicts, cost: out.result.cost_usd, bugs, down })
 }
 
-async fn reset(worktree: &std::path::Path, base: &str) -> Result<()> {
+async fn reset(worktree: &Path, base: &str) -> Result<()> {
     git(worktree, &["reset", "-q", "--hard", base]).await?;
     git(worktree, &["clean", "-q", "-fd"]).await?;
     Ok(())
 }
 
-fn instruction(cases: &[Case], unit_command: Option<&str>, scratch: &std::path::Path) -> String {
-    let list: String = cases
+const WEB: &str = "网页：像用户一样在 Chrome 里操作。用 claude-in-chrome 开头的工具打开页面、点击、输入、看结果，以你亲眼看到的为准；不要用无头浏览器或项目的 e2e 脚本代替，也不要用直接发请求代替操作。\
+先用 tabs_create_mcp 新建自己的标签页，只在自己建的标签页里操作，测完关掉；不要动人已经开着的标签页。等页面加载完、数字不再变了再读。不要从页面里取令牌。";
+const API: &str = "后端接口：它的用户就是调用它的程序，所以用真实的请求来测。向正在运行的服务发请求（curl 等），核对返回的状态和内容；用例要看账目、记录的，再查数据库或消息，只查不改。\
+要验证被拒绝的情况，就照用例发不合规则的请求。每条都写清楚发了什么、返回了什么。不要用单元测试、直接调用内部代码代替。";
+
+fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
+    let surfaces: Vec<_> = batch.surfaces.iter().filter_map(|s| manifest.surface(s)).collect();
+    let has = |kind: &str| surfaces.iter().any(|s| s.kind == kind);
+    let how: String = [(has("web"), WEB), (has("api"), API)].iter().filter(|(on, _)| *on).map(|(_, text)| format!("- {text}\n")).collect();
+    let places: String = surfaces
         .iter()
-        .map(|c| {
-            let kind = if c.kind == CaseKind::Integration { "集成" } else { "单元" };
-            let verify = if c.verify == Verify::Manual { "人工" } else { "自动" };
-            format!("## {} {}\n类型：{kind}　验证：{verify}\n\n{}\n", c.id, c.title, c.body.trim())
+        .map(|s| format!("- {}：{}{}\n", s.name, s.url, if s.guide.is_empty() { String::new() } else { format!("，说明见 {}", s.guide) }))
+        .collect();
+    let accounts: String = manifest
+        .accounts
+        .iter()
+        .filter(|a| surfaces.iter().any(|s| s.accounts.contains(&a.name)))
+        .map(|a| {
+            let how = match a.how.as_str() {
+                "register" => "你自己在本地产品里注册测试账户，密码现生成，不写进回复",
+                "login" => "提出人已经在 Chrome 里登录好，直接用；发现没登录就把要用它的用例写“判断不了：某某没登录”，不要找密码、不要自己登录",
+                _ => "还不能给你，要用它的用例写“判断不了”",
+            };
+            format!("- {}：{how}{}\n", a.name, if a.note.is_empty() { String::new() } else { format!("（{}）", a.note) })
         })
+        .collect();
+    let section = |title: &str, body: &str| if body.is_empty() { String::new() } else { format!("{title}\n{body}\n") };
+    let rules: String = manifest.rules.iter().map(|r| format!("- {r}\n")).collect();
+    let list: String = batch
+        .cases
+        .iter()
+        .map(|c| format!("## {} {}\n验证：{}\n\n{}\n", c.id, c.title, if c.verify == Verify::Manual { "人工（操作后看了再判断，比如画面、观感）" } else { "自动" }, c.body.trim()))
         .collect::<Vec<_>>()
         .join("\n");
-    let unit = unit_command.map_or("项目还没有接入单元测试命令，单元用例看代码判断，写明没法运行".to_string(), |c| format!("单元测试命令是 `{c}`"));
     format!(
-        "你是测试，这次由你亲自测试下面这些用例，逐条判断产品现在是否符合。系统按你的结果给判断失败的用例提 bug，所以失败要写清楚看到了什么、和用例哪里不一致；你不改任何文件和状态。\n\n\
-         怎么测：\n\
-         - 类型是“集成”的：像用户一样操作真实的产品。怎么操作看总体设计（docs/技术设计/总体设计.md）技术栈表里“集成测试”一行；怎么启动看技术地图的命令一节。网页产品用 Chrome 浏览器工具（claude-in-chrome 开头的工具）亲自打开页面、点击、输入、看结果，以你亲眼操作看到的为准，不要用无头浏览器或项目的 e2e 脚本代替。\
-         用 Chrome 时：先用 tabs_create_mcp 新建自己的标签页，只在自己建的标签页里操作，只打开产品的本地地址；不要动人已经开着的标签页，不要登录或改任何网站的账号；测完关掉自己开的标签页。拿不到 Chrome 工具（Chrome 没开或插件没连上）时，网页用例写“判断不了”并说明。\n\
-         - 类型是“单元”的：{unit}，跑它、读输出，判断这条用例对应的测试过没过，没对应测试的看代码判断。\n\
-         - 验证是“人工”的：同样操作产品，看了再判断（比如画面、观感）。\n\n\
-         规矩：不要改项目里的任何文件（改了也会被撤掉）；临时脚本、截图写到 {scratch}。需要启动开发服务时测完要停掉。你已经在项目的工作区里，不用先 cd；拿不准的操作会被拦下或问人，被拒绝了就换个办法或写“判断不了”。不要推送代码、不要改工作区以外的东西。\n\n\
-         回复里每条用例单独一行，格式固定：`C-编号：通过：看到的现象`、`C-编号：失败：看到的现象和哪里不符合`、`C-编号：判断不了：原因`。每条都要写，最后可以另写总结。\n\n\
+        "你是测试，这次由你亲自测试下面这些用例（业务功能：{feature}），逐条判断产品现在是否符合。系统按你的结果给判断失败的用例提 bug，所以失败要写清楚看到了什么、和用例哪里不一致；你不改任何文件和状态。\n\n\
+         产品已经在运行，系统刚检查过。不要自己启动、部署或停掉它。\n\n\
+         {places}{how}{accounts}{rules}\
+         规矩：\n\
+         - 只访问上面写的本地地址，只用测试账号；别的网站一律不打开、不登录。\n\
+         - 一条一条测：满足前置、照步骤操作、逐项核对预期、做完清理，再测下一条。\n\
+         - 不要改项目里的任何文件（改了也会被撤掉）；临时脚本、截图写到 {scratch}。你已经在项目的工作区里，不用先 cd。\n\
+         - 拿不准的操作会被拦下，被拒绝了就换个办法或写“判断不了”。不要推送代码、不要改工作区以外的东西。\n\n\
+         回复里每条用例单独一行，格式固定：`C-编号：通过：实际看到的内容`、`C-编号：失败：看到的现象和哪里不符合`、`C-编号：判断不了：原因`。\
+         写看到的实际数字和文字，不要只写“正常”“符合预期”；没有真的操作过就不能写通过。\n\
+         测的时候发现产品打不开了、服务停了、浏览器工具连不上：已经测完的照写，剩下的不用逐条写，另起一行写 `{DOWN}：原因`，然后结束。只是某一条测不了时不要这样写。\n\n\
          要测的用例：\n\n{list}",
+        feature = batch.feature,
+        places = section("在哪测：", &places),
+        how = section("怎么测：", &how),
+        accounts = section("账号：", &accounts),
+        rules = section("项目自己的规矩：", &rules),
         scratch = scratch.display()
     )
+}
+
+/// 回复里的“环境不可用：原因”。
+fn down(text: &str) -> Option<String> {
+    text.lines().find_map(|l| {
+        let rest = l.trim().trim_start_matches(['-', '*', ' ', '`']).strip_prefix(DOWN)?;
+        let why = rest.strip_prefix(['：', ':'])?.trim().trim_end_matches('`').trim();
+        Some(if why.is_empty() { "AI 没写原因".into() } else { why.to_string() })
+    })
 }
 
 /// 回复里“C-编号：结论：现象”的各行；只认要测的用例，同一条写了多次取最后一次。
@@ -133,16 +230,25 @@ fn parse(text: &str, ids: &[String]) -> BTreeMap<String, (String, String)> {
         let rest = line[id.len()..].trim_start_matches(['：', ':', ' ']);
         let Some(result) = [PASSED, FAILED, UNSURE].into_iter().find(|r| rest.starts_with(r)) else { continue };
         let note = rest[result.len()..].trim_start_matches(['：', ':', '，', ',', ' ']).trim().to_string();
-        out.insert(id.clone(), (result.to_string(), note));
+        // 说不出看到了什么的“通过”不能算
+        let empty = result == PASSED && note.is_empty();
+        out.insert(id.clone(), if empty { (UNSURE.to_string(), "AI 写了通过，但没写看到了什么".to_string()) } else { (result.to_string(), note) });
     }
     out
 }
 
+/// 一次测了几条、一条都判断不了：当时产品多半没起来，不算测过（以前会逐条记下来）。返回写的原因。
+pub(crate) fn told_nothing(e: &Event) -> Option<&str> {
+    let results = e.data["results"].as_object().filter(|r| r.len() > 1)?;
+    results.values().all(|v| v["result"] == UNSURE).then(|| results.values().next().and_then(|v| v["note"].as_str()).unwrap_or_default())
+}
+
 /// 每条用例最近一次 AI 测试的判断（跑一条、跑一个需求的只含部分用例，所以按用例找）。
-pub fn latest(events: &[crewforge_store::app::Event], case: &str) -> Verdict {
+pub fn latest(events: &[Event], case: &str) -> Verdict {
     events
         .iter()
         .rev()
+        .filter(|e| told_nothing(e).is_none())
         .find_map(|e| {
             let r = &e.data["results"][case];
             Some(Verdict { result: r["result"].as_str()?.to_string(), note: r["note"].as_str().unwrap_or_default().to_string(), at: e.at })
@@ -163,5 +269,8 @@ mod tests {
         assert_eq!(r["C-小镇迷宫-022"].0, "失败");
         assert_eq!(r["C-小镇迷宫-030"], ("判断不了".to_string(), "浏览器打不开".to_string()));
         assert_eq!(r.len(), 3, "不在这次要测的不算");
+        assert_eq!(parse("C-小镇迷宫-009：通过", &ids)["C-小镇迷宫-009"].0, "判断不了", "没写看到了什么不算通过");
+        assert_eq!(down("C-小镇迷宫-009：通过：好\n- `环境不可用：8088 连不上`").as_deref(), Some("8088 连不上"));
+        assert_eq!(down("C-小镇迷宫-009：判断不了：环境不可用"), None);
     }
 }

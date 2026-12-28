@@ -11,9 +11,10 @@ mod report;
 
 use crate::flow::{self, Observer};
 use crate::progress::Tracker;
-use crate::role::Role;
-use crate::session::{self, Approver, Mode, REVIEW, Request, UNIT_PICK, git, prepare_worktree};
+use crate::session::{self, Approver, UNIT_PICK, git};
 use crate::turn::{self, Queue};
+pub use crate::twin::Compared;
+use crate::twin;
 use anyhow::{Context, Result, bail};
 use crewforge_store::app::{AppData, Event, Project};
 use manifest::{Manifest, Suite};
@@ -34,7 +35,6 @@ pub(crate) const DRAFT_FAILED: &str = "unit_draft_failed";
 const ENABLED: &str = "unit_enabled";
 const REFUSED: &str = "unit_refused";
 const RAN: &str = "unit_ran";
-const DRAFT_ATTEMPTS: usize = 3;
 const LIMIT: Duration = Duration::from_secs(6 * 3600);
 
 /// 列出来的一个测试文件或类。
@@ -251,17 +251,6 @@ pub struct View {
     pub script_changed: String,
     /// 最近一次运行：跑了什么、结果
     pub last: Option<Last>,
-}
-
-/// 两份独立整理的清单比对的结果。
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Compared {
-    /// 架构师核对之后仍不一致的
-    pub left: Vec<String>,
-    /// 架构师逐条核对的说明；一开始就一致是空
-    pub explained: String,
-    /// 测试没能独立写出来的原因
-    pub missing: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -946,109 +935,20 @@ fn record(results: &mut Results, suite: &str, jobs: &[Job], ran: &Ran) {
 
 // ---- 起草和启用 ----
 
+fn kind() -> twin::Kind<Manifest> {
+    twin::Kind { what: "测试清单", source: "脚本", purpose: "unit_draft", fields: fields(), problems: manifest::problems, differences: compare::differences }
+}
+
 /// 让架构师和测试各自独立读现有的脚本，各写一份测试清单，由系统逐项比对；不一致的由架构师对照脚本说明，再给你确认。
 /// 都只看不改；起草没成只记原因、返回 Ok。
 pub async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
-    let (worktree, _) = prepare_worktree(app.root(), &project.path, REVIEW).await?;
-    let base = git(&project.path, &["rev-parse", "HEAD"]).await?;
-    crate::gates::reset(&worktree, &base).await?;
-    let mut desk = Desk { app, project, worktree: &worktree, base: &base, approver, observer };
-    let instruction = brief(desk.app, project, comment, true)?;
-    let (mut found, _) = match desk.ask(Role::Architect, &instruction).await? {
-        Ok(made) => made,
-        Err(error) => {
-            app.append_event(DRAFT_FAILED, Some(&project.id), json!({"error": error}))?;
-            observer.changed();
-            return Ok(());
-        }
-    };
-    // 不告诉测试已经有一份：看了答案再找错，容易跟着认同
-    let instruction = brief(desk.app, project, comment, false)?;
-    let second = desk.ask(Role::Tester, &instruction).await?;
-    let (mut left, mut explained, mut missing) = (Vec::new(), String::new(), String::new());
-    match second {
-        Err(why) => missing = why,
-        Ok((other, _)) => {
-            const NAMES: (&str, &str) = ("架构师", "测试");
-            left = compare::differences(&found, &other, NAMES);
-            if !left.is_empty() {
-                let instruction = format!(
-                    "你整理过一份测试清单，另有一份是别人没看过你的、独立整理的。系统逐项比对，有这些不同：\n- {}\n\n\
-                     （“架构师”是你的，“测试”是另一份。）你的清单：\n```json\n{}\n```\n另一份：\n```json\n{}\n```\n\n\
-                     不要默认自己是对的，也不要为了一致就照抄：逐条回到脚本原文核对，写明脚本里哪一行说明了谁对。然后回复改好的完整清单（```json 代码块），\
-                     代码块前面逐条写一行结论：采用哪边、依据是什么。只看不改任何文件，不要运行测试。\n\n{}",
-                    left.join("\n- "),
-                    serde_json::to_string_pretty(&found)?,
-                    serde_json::to_string_pretty(&other)?,
-                    fields()
-                );
-                match desk.ask(Role::Architect, &instruction).await? {
-                    Ok((settled, reply)) => {
-                        found = settled;
-                        explained = reply;
-                        left = compare::differences(&found, &other, NAMES);
-                    }
-                    Err(why) => explained = format!("架构师没能核对这些不同：{why}"),
-                }
-            }
-        }
+    let (first, second) = (brief(app, project, comment, true)?, brief(app, project, comment, false)?);
+    match twin::draft(app, project, &kind(), &first, &second, approver, observer).await? {
+        Ok(made) => app.append_event(DRAFTED, Some(&project.id), json!({"manifest": made.found, "error": "", "compared": made.compared}))?,
+        Err(error) => app.append_event(DRAFT_FAILED, Some(&project.id), json!({"error": error}))?,
     }
-    app.append_event(DRAFTED, Some(&project.id), json!({"manifest": found, "error": "", "compared": {"left": left, "explained": explained, "missing": missing}}))?;
     observer.changed();
     Ok(())
-}
-
-/// 起草时反复用到的东西。
-struct Desk<'a, A: Approver> {
-    app: &'a mut AppData,
-    project: &'a Project,
-    worktree: &'a Path,
-    base: &'a str,
-    approver: &'a A,
-    observer: &'a dyn Observer,
-}
-
-impl<A: Approver> Desk<'_, A> {
-    /// 让一个角色交一份清单，格式不对退回去改。返回（清单，代码块以外的说明）；交不出来是原因。
-    async fn ask(&mut self, role: Role, instruction: &str) -> Result<std::result::Result<(Manifest, String), String>> {
-        let mut instruction = instruction.to_string();
-        let mut problems = Vec::new();
-        for _ in 0..DRAFT_ATTEMPTS {
-            let request = Request { project: self.project, target: REVIEW, role, instruction: &instruction, mode: Mode::ReadOnly, purpose: "unit_draft" };
-            self.observer.changed();
-            let observer = self.observer;
-            let outcome = session::run(self.app, &request, self.approver, &|event| observer.event(role, event)).await;
-            crate::gates::reset(self.worktree, self.base).await?;
-            let text = match outcome {
-                // 你点了停止：整件事都停下
-                Err(e) if e.to_string() == session::STOPPED => return Err(e),
-                Err(e) => return Ok(Err(format!("{e:#}"))),
-                Ok(out) if out.result.is_error => return Ok(Err(format!("{}的会话以错误结束：{}", role.name(), out.result.error_reason()))),
-                Ok(out) => out.result.text,
-            };
-            problems = match block(&text).map(serde_json::from_str::<Manifest>) {
-                None => vec!["回复里没有 ```json 代码块".into()],
-                Some(Err(e)) => vec![format!("JSON 读不出来：{e}")],
-                Some(Ok(found)) => {
-                    let wrong = manifest::problems(&found, self.worktree);
-                    if wrong.is_empty() {
-                        let said = text[..text.rfind("```json").unwrap_or(0)].trim().to_string();
-                        return Ok(Ok((found, said)));
-                    }
-                    wrong
-                }
-            };
-            // 每次都是新会话，看不到上一次写的，所以把要求和上次的内容都带上
-            instruction = format!("{instruction}\n\n你上次的回复有问题：\n- {}\n上次写的：\n{text}\n\n请改好后重新回复完整的 ```json 代码块。", problems.join("\n- "));
-        }
-        Ok(Err(format!("{}写了 {DRAFT_ATTEMPTS} 次清单仍不合格：\n- {}", role.name(), problems.join("\n- "))))
-    }
-}
-
-/// 最后一个 ```json 代码块。
-fn block(text: &str) -> Option<&str> {
-    let start = text.rfind("```json")? + "```json".len();
-    text[start..].split("```").next().map(str::trim)
 }
 
 /// `history`：带上上一份清单没通过的原因（只给架构师）。
@@ -1134,21 +1034,7 @@ pub async fn enable(app: &mut AppData, project: &Project, observer: &dyn Observe
         if let Some(from) = &mut found.from {
             from.version = script_version(project, &from.script).await;
         }
-        let path = project.path.join(manifest::FILE);
-        if !git(&project.path, &["status", "--porcelain", "--", manifest::FILE]).await?.is_empty() {
-            bail!("项目里的 {} 有没提交的改动，先处理它", manifest::FILE);
-        }
-        let before = std::fs::read_to_string(&path).ok();
-        std::fs::write(&path, serde_json::to_string_pretty(&found)? + "\n")?;
-        if let Err(e) = flow::commit_file(&project.path, &path, "接入测试清单：单元测试由 Crewforge 驱动").await {
-            // 项目自己的提交检查没过：不留半成品在主目录里（写之前确认过这个文件没有别人的改动）
-            git(&project.path, &["reset", "-q", "--", manifest::FILE]).await?;
-            match before {
-                Some(text) => std::fs::write(&path, text)?,
-                None => std::fs::remove_file(&path)?,
-            }
-            return Err(e.context("清单验证通过了，但提交不进去，已还原"));
-        }
+        twin::install(project, manifest::FILE, &found, "接入测试清单：单元测试由 Crewforge 驱动").await?;
         app.append_event(ENABLED, Some(&project.id), json!({"manifest": found}))
     }
     .await;

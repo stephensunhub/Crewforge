@@ -931,12 +931,16 @@ async fn declining_a_prerequisite_raised_while_splitting_goes_back_to_splitting(
     assert!(f.messages().contains("不要再提缺前置需求"));
 }
 
+/// 只有一个网页、随时算准备好的集成测试清单
+const WEB_ONLY: &str = r#"{"environments": [{"name": "本地", "ready": [{"name": "在运行", "command": "true"}]}], "surfaces": [{"name": "网页", "kind": "web", "environment": "本地", "url": "http://localhost:8088/"}]}"#;
+
 #[tokio::test]
 async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_not_match() {
     use crewforge_studio::{ai_test, cases};
     let mut f = fixture();
     std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
     std::fs::write(f.project.path.join("docs/用例/退款.md"), "# 退款\n\n## C-退款-001 页面上退款\n类型：集成　验证：自动　需求：001\n\n点退款按钮后看到已退款。\n\n## C-退款-002 好看\n类型：集成　验证：人工　需求：001\n\n画面好看。\n").unwrap();
+    std::fs::write(f.project.path.join("integration-tests.json"), WEB_ONLY).unwrap();
     commit_all(&f.project.path, "用例");
     let args = f.tmp.path().join("args");
     // 测试角色：记下启动参数，在工作区里乱改一通，再按格式回复
@@ -949,7 +953,7 @@ async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_no
     let scratch = crewforge_studio::session::ai_test_scratch(f.app.root(), &f.project.id);
     std::fs::create_dir_all(scratch.join("node_modules")).unwrap();
     std::fs::write(scratch.join("上次的截图.png"), "x").unwrap();
-    ai_test::run(&mut f.app, &f.project, &cases::Scope::All, &Deny, &Roles::default()).await.unwrap();
+    ai_test::run(&mut f.app, &f.project, &cases::Scope::All.into(), &Deny, &Roles::default()).await.unwrap();
     assert!(scratch.is_dir() && !scratch.join("上次的截图.png").exists() && !scratch.join("node_modules").exists(), "临时目录只留这一次的");
 
     let launched = std::fs::read_to_string(&args).unwrap();
@@ -977,7 +981,7 @@ async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_no
 
     // 再测还失败：不重复提，补一条记录
     f.fake(ARCHITECT, "true", &tester, SPLIT);
-    ai_test::run(&mut f.app, &f.project, &cases::Scope::Case("C-退款-001".into()), &Deny, &Roles::default()).await.unwrap();
+    ai_test::run(&mut f.app, &f.project, &cases::Scope::Case("C-退款-001".into()).into(), &Deny, &Roles::default()).await.unwrap();
     let bugs = crewforge_studio::bugs::view(&f.project).unwrap();
     assert_eq!(bugs.len(), 1);
     assert!(bugs[0].body.contains("仍然失败"), "{}", bugs[0].body);
@@ -987,14 +991,14 @@ async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_no
     commit_all(&f.project.path, "修好了");
     let passing = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"C-退款-001：通过：点了退款显示已退款","usage":{}}'; exit 0"#;
     f.fake(ARCHITECT, "true", passing, SPLIT);
-    ai_test::run(&mut f.app, &f.project, &cases::Scope::Case("C-退款-001".into()), &Deny, &Roles::default()).await.unwrap();
+    ai_test::run(&mut f.app, &f.project, &cases::Scope::Case("C-退款-001".into()).into(), &Deny, &Roles::default()).await.unwrap();
     assert_eq!(crewforge_studio::bugs::view(&f.project).unwrap()[0].status, "已关闭");
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
 
     // 回复没按格式写：记下没测成的原因
     let bad = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"都挺好","usage":{}}'; exit 0"#;
     f.fake(ARCHITECT, "true", bad, SPLIT);
-    assert!(ai_test::run(&mut f.app, &f.project, &cases::Scope::Case("C-退款-001".into()), &Deny, &Roles::default()).await.is_err());
+    assert!(ai_test::run(&mut f.app, &f.project, &cases::Scope::Case("C-退款-001".into()).into(), &Deny, &Roles::default()).await.is_err());
     let last = cases::view(&f.app, &f.project).unwrap().ai_last.unwrap();
     assert!(last.summary.starts_with("没测成") && !last.ok, "{last:?}");
 }
@@ -1268,6 +1272,7 @@ async fn a_running_ai_test_can_be_stopped() {
     let mut f = fixture();
     std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
     std::fs::write(f.project.path.join("docs/用例/退款.md"), "# 退款\n\n## C-退款-001 页面上退款\n类型：集成　验证：自动　需求：001\n\n点退款按钮后看到已退款。\n").unwrap();
+    std::fs::write(f.project.path.join("integration-tests.json"), WEB_ONLY).unwrap();
     commit_all(&f.project.path, "用例");
     // 测试角色：在工作区里留下改动，然后一直不回复
     f.fake(ARCHITECT, "true", "touch 测试留下的.txt; sleep 30", SPLIT);
@@ -1283,7 +1288,8 @@ async fn a_running_ai_test_can_be_stopped() {
     };
     let started = std::time::Instant::now();
     let seen = Roles::default();
-    let (result, stopped) = tokio::join!(ai_test::run(&mut f.app, &f.project, &cases::Scope::All, &Deny, &seen), stopper);
+    let ask = cases::Scope::All.into();
+    let (result, stopped) = tokio::join!(ai_test::run(&mut f.app, &f.project, &ask, &Deny, &seen), stopper);
     assert!(stopped, "跑起来后能停");
     assert!(started.elapsed() < std::time::Duration::from_secs(20), "没等它跑完");
     let err = format!("{:#}", result.unwrap_err());
