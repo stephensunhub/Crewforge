@@ -54,7 +54,7 @@ export function ManifestCard({ view, busy, drafting, hasCases, onDraft, onEnable
       <div className="hint">确认后，每次开测前系统会在你的电脑上运行上面的检查命令。产品没启动也可以确认。</div>
       <div className="btns"><button className="btn primary" disabled={busy} onClick={onEnable}><StateIcon name="check" /> 确认并启用</button></div>
       <textarea rows={2} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="哪里不对，写在这里让他们重新整理" />
-      <div className="btns"><button className="btn" disabled={busy || !comment.trim()} onClick={() => onDraft(comment)}><StateIcon name="refresh" /> 按意见重新整理</button></div>
+      <div className="btns"><button className="btn" disabled={busy || !comment.trim()} onClick={() => onDraft(comment)}><StateIcon name="refresh" /> 按意见重新整理</button>{!comment.trim() && <span className="hint">先在上面写意见</span>}{busy && <span className="hint">正在执行别的，等它结束</span>}</div>
     </div>
   );
 }

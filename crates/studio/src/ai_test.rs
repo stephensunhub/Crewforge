@@ -1,4 +1,4 @@
-//! 集成测试（AI 驱动，唯一的集成测试方式）：人点了才跑，把选中的用例按端和业务功能分批，交给测试角色逐条测，判断失败的提 bug。
+//! 集成测试（AI 驱动，唯一的集成测试方式）：人点了才跑，把选中的用例按业务功能分批，交给测试角色逐条测，判断失败的提 bug。
 //! 见 docs/design-integration-test.md、docs/决策记录/集成测试按端来测.md。
 //!
 //! - 测哪些、分几批、产品起没起来由 [`crate::integration`] 先定好，不调用模型。
@@ -187,7 +187,11 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
     let list: String = batch
         .cases
         .iter()
-        .map(|c| format!("## {} {}\n验证：{}\n\n{}\n", c.id, c.title, if c.verify == Verify::Manual { "人工（操作后看了再判断，比如画面、观感）" } else { "自动" }, c.body.trim()))
+        .map(|c| {
+            // 这一批只有一个端时不用每条都写
+            let on = if surfaces.len() > 1 { format!("在哪测：{}\n", manifest.places(&batch.feature, &c.id, &c.surfaces).join("、")) } else { String::new() };
+            format!("## {} {}\n{on}验证：{}\n\n{}\n", c.id, c.title, if c.verify == Verify::Manual { "人工（操作后看了再判断，比如画面、观感）" } else { "自动" }, c.body.trim())
+        })
         .collect::<Vec<_>>()
         .join("\n");
     format!(

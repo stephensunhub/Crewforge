@@ -78,6 +78,7 @@ impl From<Scope> for Ask {
 #[derive(Debug, Clone)]
 pub struct Batch {
     pub feature: String,
+    /// 这一批用到的全部端；每条各用哪些看清单
     pub surfaces: Vec<String>,
     pub cases: Vec<Case>,
 }
@@ -126,7 +127,7 @@ pub async fn preview(app: &AppData, project: &Project, ask: &Ask) -> Result<Prev
     Ok(Preview { batches, blocked: plan.blocked, logins })
 }
 
-/// 挑出要测的，按业务功能和端分批；端不支持、没写在哪测、环境没起来的不进批次，写明原因。`root`：读哪里的用例和清单。
+/// 挑出要测的，一个业务功能一批，太多才拆；端不支持、没写在哪测、环境没起来的不进批次，写明原因。`root`：读哪里的用例和清单。
 pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> Result<Plan> {
     let manifest = manifest::load(root)?.context("还没有集成测试清单：先在“业务用例”页让架构师和测试整理一份，写明产品有哪些端、怎么算启动好了")?;
     let results = if ask.left { crate::ai_test::events_of(app, project)? } else { Vec::new() };
@@ -177,10 +178,13 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
                 block(reason, manifest.environments.iter().find(|e| e.name == name));
                 continue;
             }
-            match batches.iter_mut().rev().find(|b| b.feature == feature && b.surfaces == surfaces && b.cases.len() < BATCH) {
-                Some(b) => b.cases.push(case),
-                None => batches.push(Batch { feature: feature.clone(), surfaces, cases: vec![case] }),
+            // 同一个功能的用例常要用同一个账户连着做（比如最后一条对前面几条的总账），用的端不同也不拆开
+            if batches.last().is_none_or(|b| b.feature != feature || b.cases.len() == BATCH) {
+                batches.push(Batch { feature: feature.clone(), surfaces: Vec::new(), cases: Vec::new() });
             }
+            let batch = batches.last_mut().context("没有批次")?;
+            batch.surfaces.extend(surfaces.iter().filter(|s| !batch.surfaces.contains(s)).cloned().collect::<Vec<_>>());
+            batch.cases.push(case);
         }
     }
     if !any {

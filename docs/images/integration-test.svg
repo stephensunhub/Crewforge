@@ -3,7 +3,7 @@
 <defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#52606d"/></marker><marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c0503a"/></marker></defs>
 <rect width="1000" height="470" fill="#fbfcfd"/>
 <rect x="30" y="130" width="150" height="56" rx="8" class="y"/><text x="105" y="154" class="t">你点测试</text><text x="105" y="173" class="s">全部、需求或一条</text>
-<rect x="230" y="130" width="150" height="56" rx="8" class="g"/><text x="305" y="154" class="t">分批</text><text x="305" y="173" class="s">按端和业务功能</text>
+<rect x="230" y="130" width="150" height="56" rx="8" class="g"/><text x="305" y="154" class="t">分批</text><text x="305" y="173" class="s">一个功能一批</text>
 <rect x="230" y="30" width="150" height="56" rx="8" class="y"/><text x="305" y="54" class="t">集成测试清单</text><text x="305" y="73" class="s">两个角色写，你确认</text>
 <rect x="430" y="130" width="150" height="56" rx="8" class="g"/><text x="505" y="154" class="t">查环境</text><text x="505" y="173" class="s">不调用模型</text>
 <rect x="630" y="130" width="150" height="56" rx="8" class="y"/><text x="705" y="154" class="t">你确认</text><text x="705" y="173" class="s">几条、约多少钱</text>

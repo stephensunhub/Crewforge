@@ -180,7 +180,7 @@ async fn nothing_is_spent_when_the_product_is_not_running() {
     assert!(f.test(all()).await.unwrap_err().to_string().contains("还没有集成测试清单"));
 }
 
-/// 按业务功能和端分批，一批最多 20 条、一个会话；每批只带用得到的说明和工具；测不了的写明，不挡别的。
+/// 一个业务功能一批，一批最多 20 条、一个会话；每批只带用得到的说明和工具；测不了的写明，不挡别的。
 #[tokio::test]
 async fn cases_are_tested_in_batches_by_feature_and_surface() {
     let mut f = fixture();
@@ -212,7 +212,7 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
 /// 个别用例单独指定端：只有它要等演练环境，同一个功能的别的照测；先后按清单写的来。
 #[tokio::test]
 async fn one_case_can_need_more_than_its_feature_and_order_is_followed() {
-    let f = fixture();
+    let mut f = fixture();
     f.up("up");
     let mut m = manifest(f.tmp.path());
     m["cases"]["C-下单-003"] = json!(["用户端", "演练后台"]);
@@ -225,7 +225,14 @@ async fn one_case_can_need_more_than_its_feature_and_order_is_followed() {
     assert_eq!(before.blocked.iter().find(|b| b.reason.contains("演练环境")).unwrap().count, 2);
     f.up("drill");
     let after = integration::preview(&f.app, &f.project, &all()).await.unwrap();
-    assert!(after.batches.iter().any(|b| b.surfaces == ["用户端", "演练后台"] && b.count == 1), "{:?}", after.batches);
+    // 用的端不同也在同一批里：后面的用例可能要接着前面的账户做
+    assert_eq!(after.batches[1].surfaces, ["用户端", "演练后台"]);
+    assert_eq!(shown(&after), [("对账".to_string(), 1), ("下单".into(), 20), ("下单".into(), 2), ("后台".into(), 2)]);
+    f.test(all()).await.unwrap();
+    let asked = f.asked();
+    let order: Vec<usize> = ["## C-下单-002 规则 C-下单-002\n在哪测：用户端\n", "## C-下单-003 规则 C-下单-003\n在哪测：用户端、演练后台\n", "## C-下单-004 规则 C-下单-004\n在哪测：用户端\n"].iter().map(|w| asked[1].find(w).unwrap_or_else(|| panic!("{w}\n{}", asked[1]))).collect();
+    assert!(order.is_sorted(), "按文件里的先后");
+    assert!(!asked[2].contains("在哪测：用户端\n"), "只有一个端不用每条都写");
 
     m["cases"]["C-下单-999"] = json!(["用户端"]);
     m["order"] = json!(["对账", "对账"]);
