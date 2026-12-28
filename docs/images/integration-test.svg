@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 470" font-family="-apple-system, PingFang SC, Microsoft YaHei, sans-serif">
+<style>.t{font-size:15px;font-weight:600;text-anchor:middle;fill:#1f2933}.s{font-size:12px;text-anchor:middle;fill:#52606d}.l{font-size:12px;fill:#52606d}.a{stroke:#52606d;stroke-width:1.6;fill:none;marker-end:url(#m)}.d{stroke:#c0503a;stroke-width:1.5;fill:none;stroke-dasharray:6 4;marker-end:url(#r)}.y{fill:#fde6c8;stroke:#c97a1a;stroke-width:1.5}.g{fill:#d9f0e1;stroke:#3a8a5c;stroke-width:1.5}.b{fill:#dbeafe;stroke:#3b6fb6;stroke-width:1.5}</style>
+<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#52606d"/></marker><marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#c0503a"/></marker></defs>
+<rect width="1000" height="470" fill="#fbfcfd"/>
+<rect x="30" y="130" width="150" height="56" rx="8" class="y"/><text x="105" y="154" class="t">你点测试</text><text x="105" y="173" class="s">全部、需求或一条</text>
+<rect x="230" y="130" width="150" height="56" rx="8" class="g"/><text x="305" y="154" class="t">分批</text><text x="305" y="173" class="s">按端和业务功能</text>
+<rect x="230" y="30" width="150" height="56" rx="8" class="y"/><text x="305" y="54" class="t">集成测试清单</text><text x="305" y="73" class="s">两个角色写，你确认</text>
+<rect x="430" y="130" width="150" height="56" rx="8" class="g"/><text x="505" y="154" class="t">查环境</text><text x="505" y="173" class="s">不调用模型</text>
+<rect x="630" y="130" width="150" height="56" rx="8" class="y"/><text x="705" y="154" class="t">你确认</text><text x="705" y="173" class="s">几条、约多少钱</text>
+<rect x="830" y="130" width="140" height="56" rx="8" class="b"/><text x="900" y="154" class="t">AI 测一批</text><text x="900" y="173" class="s">只带用到的工具</text>
+<rect x="830" y="270" width="140" height="56" rx="8" class="g"/><text x="900" y="294" class="t">记这一批</text><text x="900" y="313" class="s">逐条结果，提 bug</text>
+<rect x="630" y="270" width="150" height="56" rx="8" class="g"/><text x="705" y="294" class="t">测完</text><text x="705" y="313" class="s">用例页看结果</text>
+<rect x="430" y="270" width="150" height="56" rx="8" class="g"/><text x="505" y="294" class="t">没测成</text><text x="505" y="313" class="s">一条原因，不改结果</text>
+<rect x="230" y="270" width="150" height="56" rx="8" class="y"/><text x="305" y="294" class="t">启动产品</text><text x="305" y="313" class="s">你点了才启动</text>
+<path class="a" d="M180 158H228"/><path class="a" d="M380 158H428"/><path class="a" d="M580 158H628"/><path class="a" d="M780 158H828"/>
+<path class="a" d="M305 86V128"/>
+<path class="a" d="M885 186V268"/><path class="a" d="M925 270V188"/><text x="934" y="232" class="l">下一批</text>
+<path class="a" d="M830 298H782"/>
+<path class="d" d="M505 186V268"/><text x="514" y="232" class="l">没准备好</text>
+<path class="d" d="M430 298H382"/>
+<path class="d" d="M345 270V228H460V188"/><text x="352" y="221" class="l">再查一遍</text>
+<path class="d" d="M900 326V375H505V328"/><text x="640" y="393" class="l">中途环境坏了，后面的批次不再开始</text>
+<rect x="30" y="432" width="14" height="14" rx="3" class="y"/><text x="52" y="444" class="l">你</text><rect x="90" y="432" width="14" height="14" rx="3" class="b"/><text x="112" y="444" class="l">AI 测试员</text><rect x="190" y="432" width="14" height="14" rx="3" class="g"/><text x="212" y="444" class="l">Crewforge</text><path d="M300 439H340" stroke="#c0503a" stroke-width="1.5" stroke-dasharray="6 4"/><text x="348" y="444" class="l">没准备好时</text>
+</svg>
