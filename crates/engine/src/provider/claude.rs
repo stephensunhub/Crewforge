@@ -43,13 +43,15 @@ pub struct ClaudeSpec {
     /// 打开 Claude in Chrome（`--chrome`）：用用户开着的 Chrome 和它的插件操作浏览器，在自己的标签页里干活、不抢焦点。
     /// 集成测试用（docs/决策记录/集成测试用Chrome插件操作浏览器.md）；带 `--strict-mcp-config` 时照样可用
     pub chrome: bool,
+    /// 最后要交的报告的格式（`--json-schema`）：CLI 保证交上来的合格式，不合的让模型重交；None 是普通回复
+    pub schema: Option<String>,
     /// 续接的会话之前已经记过的累计费用和按模型用量
     pub counted: SessionTotal,
 }
 
 impl ClaudeSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into(), chrome: false, counted: SessionTotal::default() }
+        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into(), chrome: false, schema: None, counted: SessionTotal::default() }
     }
 
     pub fn args(&self) -> Vec<String> {
@@ -73,6 +75,10 @@ impl ClaudeSpec {
         a.push(self.mcp_config.clone().unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()));
         if self.chrome {
             a.push("--chrome".into());
+        }
+        if let Some(schema) = &self.schema {
+            a.push("--json-schema".into());
+            a.push(schema.clone());
         }
         if let Some(m) = self.model.as_deref().filter(|m| !m.is_empty()) {
             a.push("--model".into());
@@ -162,6 +168,8 @@ pub struct TurnResult {
     pub is_error: bool,
     pub subtype: String,
     pub text: String,
+    /// 按 `ClaudeSpec::schema` 交的报告
+    pub structured: Option<Value>,
     pub cost_usd: Option<f64>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
@@ -409,6 +417,7 @@ pub fn parse_line(line: &str) -> Vec<AgentEvent> {
                 is_error: v["is_error"].as_bool().unwrap_or(false),
                 subtype: v["subtype"].as_str().unwrap_or_default().into(),
                 text: v["result"].as_str().unwrap_or_default().into(),
+                structured: v.get("structured_output").filter(|s| !s.is_null()).cloned(),
                 cost_usd: v["total_cost_usd"].as_f64(),
                 input_tokens: u["input_tokens"].as_u64(),
                 output_tokens: u["output_tokens"].as_u64(),
@@ -600,6 +609,9 @@ mod tests {
         assert!(!a.contains(&"--chrome".to_string()), "默认不开 Chrome");
         with.chrome = true;
         assert!(with.args().contains(&"--chrome".to_string()), "集成测试打开 Claude in Chrome");
+        assert!(!a.contains(&"--json-schema".to_string()));
+        with.schema = Some("{}".into());
+        assert!(with.args().windows(2).any(|w| w == ["--json-schema", "{}"]));
         assert!(b.contains(&"--strict-mcp-config".to_string()), "带了自己的 MCP 也照样屏蔽用户的");
         assert!(a.windows(2).any(|w| w == ["--permission-mode", "default"]), "默认权限模式");
         with.permission_mode = "auto".into();
@@ -682,7 +694,9 @@ mod tests {
         assert_eq!((sonnet.output, sonnet.cache_read, sonnet.cache_creation, sonnet.cost_usd), (14, 100, 50, Some(0.25)));
         // 没有 modelUsage 的旧输出照常解析
         let AgentEvent::Result(r2) = &parse_line(r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#)[0] else { panic!() };
-        assert!(r2.models.is_empty() && r2.ttft_ms.is_none());
+        assert!(r2.models.is_empty() && r2.ttft_ms.is_none() && r2.structured.is_none());
+        let AgentEvent::Result(r3) = &parse_line(r#"{"type":"result","subtype":"success","is_error":false,"result":"x","structured_output":{"cases":[]}}"#)[0] else { panic!() };
+        assert_eq!(r3.structured, Some(serde_json::json!({"cases": []})));
     }
 
     #[test]

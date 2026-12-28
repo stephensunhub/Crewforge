@@ -5,7 +5,9 @@
 //! - 一批一个新会话，测完马上记 `ai_case_results`（同一次的 `run` 相同）、提 bug，再开始下一批；停下不丢已经测完的。
 //! - 在专用工作区（分支 `aitest`）里测：每批先重置到主分支，测完把改动撤掉，不碰人的主目录。
 //! - 测试角色用自动模式（`Mode::Test`，和 Claude Code 的 auto 一样不问人）：不开沙箱，危险操作直接拦下；要测网页的批次才带浏览器工具。
-//! - 回复里每条用例一行“C-编号：通过 / 失败 / 判断不了：看到的现象”；产品中途坏了写一行“环境不可用：原因”，后面的批次不再开始。
+//! - AI 只逐项报告“预期、实际看到、符不符合”，按固定格式交（CLI 的 `--json-schema`）；通过、失败、判断不了由 [`conclude`] 算。
+//!   不让 AI 自己下结论，也不从文字里猜它的意思：见 docs/决策记录/集成测试的结论由系统算.md。
+//! - 产品中途坏了，报告里写 `unavailable`，后面的批次不再开始。
 
 use crate::flow::Observer;
 use crate::integration::{self, Ask, Batch, Plan, manifest::Manifest};
@@ -14,7 +16,7 @@ use crate::session::{self, AI_TEST, Approver, Mode, Request, git, prepare_worktr
 use anyhow::{Result, bail};
 use crewforge_store::app::{AppData, Event, Project};
 use crewforge_store::repo::Verify;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,6 +32,90 @@ pub const FAILED: &str = "失败";
 pub const UNSURE: &str = "判断不了";
 
 /// AI 对一条用例的判断。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Seen {
+    #[serde(rename = "符合")]
+    Match,
+    #[serde(rename = "不符合")]
+    Mismatch,
+    #[serde(rename = "没看到")]
+    NotSeen,
+}
+
+/// 预期里的一项。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Check {
+    pub expect: String,
+    /// 实际看到的；没看到的写原因
+    pub saw: String,
+    pub result: Seen,
+}
+
+#[derive(Debug, Deserialize)]
+struct CaseReport {
+    id: String,
+    checks: Vec<Check>,
+}
+
+/// AI 测完一批交的报告。
+#[derive(Debug, Deserialize)]
+struct Report {
+    cases: Vec<CaseReport>,
+    /// 产品中途坏了的原因；没坏是空
+    #[serde(default)]
+    unavailable: String,
+}
+
+/// 报告的格式，交给 CLI 检查。
+pub(crate) fn schema() -> String {
+    let text = |what: &str| json!({"type": "string", "description": what});
+    json!({
+        "type": "object",
+        "required": ["cases", "unavailable"],
+        "properties": {
+            "cases": {"type": "array", "items": {
+                "type": "object",
+                "required": ["id", "checks"],
+                "properties": {
+                    "id": text("用例编号，如 C-下单-001"),
+                    "checks": {"type": "array", "minItems": 1, "description": "把这条用例的预期拆开，一项一条", "items": {
+                        "type": "object",
+                        "required": ["expect", "saw", "result"],
+                        "properties": {
+                            "expect": text("预期里的这一项"),
+                            "saw": text("实际看到的数字和文字；没看到的写原因"),
+                            "result": {"enum": ["符合", "不符合", "没看到"]}
+                        }
+                    }}
+                }
+            }},
+            "unavailable": text("产品打不开、服务停了、浏览器工具连不上，没法继续时写原因；正常测完写空字符串")
+        }
+    })
+    .to_string()
+}
+
+/// 一条用例的结论和说明。有一项不符合就是失败；否则有一项没看到就是判断不了；全部符合才是通过。
+/// 没写看到了什么的，当作没看到。
+fn conclude(checks: &[Check]) -> (&'static str, String) {
+    let of = |r: Seen| checks.iter().filter(move |c| if c.saw.trim().is_empty() { r == Seen::NotSeen } else { c.result == r });
+    let join = |list: Vec<String>| list.join("；");
+    let missing = join(of(Seen::NotSeen).map(|c| if c.saw.trim().is_empty() { format!("{}（没写看到了什么）", c.expect) } else { format!("{}（{}）", c.expect, c.saw) }).collect());
+    let missing = if missing.is_empty() { missing } else { format!("没看到：{missing}") };
+    let wrong = join(of(Seen::Mismatch).map(|c| format!("预期{}，实际{}", c.expect, c.saw)).collect());
+    if !wrong.is_empty() {
+        let rest = if missing.is_empty() { String::new() } else { format!("。{missing}") };
+        return (FAILED, format!("{wrong}{rest}"));
+    }
+    if checks.is_empty() {
+        return (UNSURE, "没有报告任何一项预期".into());
+    }
+    if !missing.is_empty() {
+        return (UNSURE, missing);
+    }
+    (PASSED, join(of(Seen::Match).map(|c| c.saw.clone()).collect()))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Verdict {
     /// 通过 | 失败 | 判断不了；没测过是空
@@ -40,6 +126,8 @@ pub struct Verdict {
     pub at: i64,
     /// 是人看过认可的，不是 AI 测的
     pub human: bool,
+    /// 逐项核对的；以前的记录和人认可的没有
+    pub checks: Vec<Check>,
 }
 
 /// 人看过了，算通过：AI 有的项在本地测不了，重测多少次都是“判断不了”。之后 AI 再测，以新的结果为准。
@@ -113,7 +201,7 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, id: 
         app.append_event(BATCH, Some(&project.id), json!({"run": id, "label": label}))?;
         observer.changed();
         let done = one(app, project, &manifest, batch, &worktree, &base, &scratch, approver, observer).await?;
-        let results: BTreeMap<_, _> = done.verdicts.into_iter().map(|(id, (result, note))| (id, json!({"result": result, "note": note}))).collect();
+        let results: BTreeMap<_, _> = done.verdicts.into_iter().map(|(id, v)| (id, json!({"result": v.result, "note": v.note, "checks": v.checks}))).collect();
         app.append_event(EVENT, Some(&project.id), json!({
             "scope": ask.scope.to_json(), "run": id, "planned": *planned, "results": results, "cost_usd": done.cost, "bugs": done.bugs, "left_out": left_out,
         }))?;
@@ -125,8 +213,14 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, id: 
     Ok(())
 }
 
+struct Judged {
+    result: &'static str,
+    note: String,
+    checks: Vec<Check>,
+}
+
 struct Done {
-    verdicts: BTreeMap<String, (String, String)>,
+    verdicts: BTreeMap<String, Judged>,
     cost: Option<f64>,
     bugs: Vec<String>,
     /// 产品中途坏了的原因
@@ -146,25 +240,33 @@ async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manif
     if out.result.is_error {
         bail!("测试角色的会话以错误结束：{}", out.result.error_reason());
     }
-    let ids: Vec<String> = batch.cases.iter().map(|c| c.id.clone()).collect();
-    let mut verdicts = parse(&out.result.text, &ids);
-    let mut down = down(&out.result.text);
-    if down.is_none() && verdicts.len() > 1 && verdicts.values().all(|(r, _)| r == UNSURE) {
+    let report: Report = match &out.result.structured {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| anyhow::anyhow!("AI 交的报告读不出来：{e}"))?,
+        None => bail!("AI 没有按格式交报告。它的回复：{}", out.result.text),
+    };
+    let mut verdicts: BTreeMap<String, Judged> = BTreeMap::new();
+    for c in report.cases.into_iter().filter(|c| batch.cases.iter().any(|x| x.id == c.id)) {
+        let (result, note) = conclude(&c.checks);
+        verdicts.insert(c.id, Judged { result, note, checks: c.checks });
+    }
+    let mut down = Some(report.unavailable.trim().to_string()).filter(|w| !w.is_empty());
+    if down.is_none() && verdicts.is_empty() {
+        bail!("AI 的报告里没有这一批的任何一条用例");
+    }
+    if down.is_none() && verdicts.len() > 1 && verdicts.values().all(|v| v.result == UNSURE) {
         // 一条都判断不了，说明不了哪条用例有问题，多半是产品或工具不对：不往下测了
-        down = Some(format!("这一批一条都判断不了：{}", verdicts.values().next().map(|v| v.1.as_str()).unwrap_or_default()));
+        down = Some(format!("这一批一条都判断不了：{}", verdicts.values().next().map(|v| v.note.as_str()).unwrap_or_default()));
     }
     if down.is_some() {
         // 产品坏了之后的“判断不了”说明不了用例什么
-        verdicts.retain(|_, (result, _)| result != UNSURE);
-    } else if verdicts.is_empty() {
-        bail!("AI 的回复里没有按“C-编号：通过 / 失败 / 判断不了：现象”写出任何一条结果。它的回复：{}", out.result.text);
+        verdicts.retain(|_, v| v.result != UNSURE);
     }
     // 和用例不一致的提 bug，通过的关掉这条用例没关闭的 bug
     let findings: Vec<crate::bugs::Finding> = verdicts
         .iter()
-        .filter_map(|(id, (result, note))| {
+        .filter_map(|(id, v)| {
             let case = batch.cases.iter().find(|c| &c.id == id)?;
-            Some(crate::bugs::Finding { case: &case.id, title: &case.title, result, note })
+            Some(crate::bugs::Finding { case: &case.id, title: &case.title, result: v.result, note: &v.note })
         })
         .collect();
     let bugs = crate::bugs::record_findings(project, &findings, &scratch.to_string_lossy()).await?;
@@ -197,8 +299,8 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
         .map(|a| {
             let how = match a.how.as_str() {
                 "register" => "你自己在本地产品里注册测试账户，密码现生成，不写进回复",
-                "login" => "提出人已经在 Chrome 里登录好，直接用；发现没登录就把要用它的用例写“判断不了：某某没登录”，不要找密码、不要自己登录；备注和这里说的不一样时，以这里为准",
-                _ => "还不能给你，要用它的用例写“判断不了”",
+                "login" => "提出人已经在 Chrome 里登录好，直接用；发现没登录，要用它的那几项写“没看到”，原因写没登录，接着测不用它的；不要找密码、不要自己登录；备注和这里说的不一样时，以这里为准",
+                _ => "还不能给你，要用它的那几项写“没看到”",
             };
             format!("- {}：{how}{}\n", a.name, if a.note.is_empty() { String::new() } else { format!("（{}）", a.note) })
         })
@@ -216,85 +318,30 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
         .collect::<Vec<_>>()
         .join("\n");
     format!(
-        "你是测试，这次由你亲自测试下面这些用例（业务功能：{feature}），逐条判断产品现在是否符合。系统按你的结果给判断失败的用例提 bug，所以失败要写清楚看到了什么、和用例哪里不一致；你不改任何文件和状态。\n\n\
+        "你是测试，这次由你亲自测试下面这些用例（业务功能：{feature}），逐项核对产品现在是不是符合预期。你只报告实际看到了什么，结论由系统算；你不改任何文件和状态。\n\n\
          产品已经在运行，系统刚检查过，不要自己部署或重装它。用例的前置或步骤写明要改配置、停启某个服务的，照做，测完这一条马上恢复，并确认产品又正常了；没写明的不要动。\n\n\
          {places}{how}{accounts}{rules}\
          规矩：\n\
          - 只访问上面写的本地地址，只用测试账号；别的网站一律不打开、不登录。\n\
          - 一条一条测：满足前置、照步骤操作、逐项核对预期、做完清理，再测下一条。\n\
          - 不要改项目里的任何文件（改了也会被撤掉）；临时脚本、截图写到 {scratch}。你已经在项目的工作区里，不用先 cd。\n\
-         - 拿不准的操作会被拦下，被拒绝了就换个办法或写“判断不了”。不要推送代码、不要改工作区以外的东西。\n\n\
-         回复里每条用例单独一行，格式固定：`C-编号：通过：实际看到的内容；没核对：无`、`C-编号：失败：不符合：预期……，实际看到……；没核对：……`、`C-编号：判断不了：原因；没核对：……`。\
-         预期常有好几项，要逐项核对，全部核对过、都符合才能写通过。“没核对”后面写预期里你没有实际看过的每一项（包括做不了的、忘了做的、只看了一部分的），一项都没有才写“无”；用例写明由别的用例核对的不算。\
-         有没核对的就回去补，补不了就写“判断不了”，不要写通过。\
-         只有亲眼看到和预期不一样才写失败，并写出哪一条预期、实际是什么；没测完、测不了、看到的都符合只是有没核对的，都不是失败，写“判断不了”。失败会直接提 bug 给开发。都写在这一行里，不要另起一行补充。\
-         写看到的实际数字和文字，不要只写“正常”“符合预期”；没有真的操作过就不能写通过。\n\
-         测的时候发现产品打不开了、服务停了、浏览器工具连不上：已经测完的照写，剩下的不用逐条写，另起一行写 `{DOWN}：原因`，然后结束。只是某一条测不了时不要这样写。\n\n\
+         - 拿不准的操作会被拦下，被拒绝了就换个办法，换不了的那几项写“没看到”。不要推送代码、不要改工作区以外的东西。\n\n\
+         测完按规定的格式交报告。每条用例都要有，把它的“预期”拆成一项一项，每项写预期是什么、实际看到什么，再从三个里选一个：\n\
+         - 符合：亲眼看到了，和预期一样。因为环境不同换了价格、账户这类测试数据，但预期照样成立的，仍是符合，在看到的内容里写明换了什么。\n\
+         - 不符合：亲眼看到了，和预期不一样。先重做一次，再次出现才写。系统会直接给开发提 bug。\n\
+         - 没看到：没有亲眼看到，不管是没做、做不了、前置做不出来、没登录、没截到，还是从别处推断的。原因写清楚。交报告前先回去补一次。\n\
+         预期里“可能会……”“如果……就……”这类有条件的，条件没出现就不用列；用例写明由别的用例核对的也不用列。\
+         看到的内容写实际的数字和文字，不要只写“正常”“符合预期”。\n\
+         项目规矩里说“记没测”“记阻塞”“停下来请提出人”的，都写成“没看到”和原因，然后接着测别的。\
+         产品打不开了、服务停了、浏览器工具连不上，没法继续时：在 unavailable 里写原因，已经测完的照常报告，剩下的不用写。\n\n\
          要测的用例：\n\n{list}",
         feature = batch.feature,
         places = section("在哪测：", &places),
         how = section("怎么测：", &how),
         accounts = section("账号：", &accounts),
-        rules = section("项目自己的规矩：", &rules),
+        rules = section("项目自己的规矩（只看和这一批有关的）：", &rules),
         scratch = scratch.display()
     )
-}
-
-/// 回复里的“环境不可用：原因”。
-fn down(text: &str) -> Option<String> {
-    text.lines().find_map(|l| {
-        let rest = l.trim().trim_start_matches(['-', '*', ' ', '`']).strip_prefix(DOWN)?;
-        let why = rest.strip_prefix(['：', ':'])?.trim().trim_end_matches('`').trim();
-        Some(if why.is_empty() { "AI 没写原因".into() } else { why.to_string() })
-    })
-}
-
-/// 写没写出哪里不符合。
-fn mismatch(note: &str) -> bool {
-    ["不符合：", "不符合:"].iter().filter_map(|m| note.split_once(m)).any(|(_, what)| {
-        let what = what.trim_matches(|c: char| c.is_whitespace() || "；;。．.，,｜|`".contains(c));
-        !what.is_empty() && !["无", "没有"].contains(&what)
-    })
-}
-
-/// 把行尾的“没核对：……”分出来；写“无”或没写是空。
-fn unchecked(note: &str) -> (String, String) {
-    const MARK: &str = "没核对";
-    let at = [format!("{MARK}："), format!("{MARK}:")].iter().filter_map(|m| note.rfind(m.as_str()).map(|i| (i, i + m.len()))).max();
-    let Some((start, end)) = at else { return (note.to_string(), String::new()) };
-    let ends = |c: char| c.is_whitespace() || "；;。．.，,｜|`".contains(c);
-    let left = note[end..].trim_matches(ends);
-    let left = if ["无", "没有", "暂无"].contains(&left) { "" } else { left };
-    (note[..start].trim_end_matches(ends).to_string(), left.to_string())
-}
-
-/// 回复里“C-编号：结论：现象”的各行；只认要测的用例，同一条写了多次取最后一次。
-fn parse(text: &str, ids: &[String]) -> BTreeMap<String, (String, String)> {
-    let mut out = BTreeMap::new();
-    for line in text.lines() {
-        let line = line.trim().trim_start_matches(['-', '*', ' ']).trim_matches('`').trim();
-        let Some(id) = ids.iter().find(|id| line.starts_with(id.as_str())) else { continue };
-        let rest = line[id.len()..].trim_start_matches(['：', ':', ' ']);
-        let Some(result) = [PASSED, FAILED, UNSURE].into_iter().find(|r| rest.starts_with(r)) else { continue };
-        let note = rest[result.len()..].trim_start_matches(['：', ':', '，', ',', ' ']).trim().to_string();
-        let (note, unchecked) = unchecked(&note);
-        let against = mismatch(&note);
-        // 说不出看到了什么、或预期还有没核对的“通过”不能算
-        let one = if result == PASSED && !unchecked.is_empty() {
-            (UNSURE.to_string(), format!("AI 写了通过，但预期没有全部核对。没核对：{unchecked}。已看到：{note}"))
-        } else if result == PASSED && note.is_empty() {
-            (UNSURE.to_string(), "AI 写了通过，但没写看到了什么".to_string())
-        } else if result == FAILED && !against {
-            // 没测完也写成失败的，不能当 bug 提出去
-            (UNSURE.to_string(), format!("AI 写了失败，但没写出哪里和预期不符，没有提 bug。它写的：{note}{}", if unchecked.is_empty() { String::new() } else { format!("。没核对：{unchecked}") }))
-        } else if unchecked.is_empty() {
-            (result.to_string(), note)
-        } else {
-            (result.to_string(), format!("{note}。没核对：{unchecked}"))
-        };
-        out.insert(id.clone(), one);
-    }
-    out
 }
 
 /// 一次测了几条、一条都判断不了：当时产品多半没起来，不算测过（以前会逐条记下来）。返回写的原因。
@@ -311,7 +358,7 @@ pub fn latest(events: &[Event], case: &str) -> Verdict {
         .filter(|e| told_nothing(e).is_none())
         .find_map(|e| {
             let r = &e.data["results"][case];
-            Some(Verdict { result: r["result"].as_str()?.to_string(), note: r["note"].as_str().unwrap_or_default().to_string(), at: e.at, human: e.kind == ACCEPTED })
+            Some(Verdict { result: r["result"].as_str()?.to_string(), note: r["note"].as_str().unwrap_or_default().to_string(), at: e.at, human: e.kind == ACCEPTED, checks: serde_json::from_value(r["checks"].clone()).unwrap_or_default() })
         })
         .unwrap_or_default()
 }
@@ -320,27 +367,34 @@ pub fn latest(events: &[Event], case: &str) -> Verdict {
 mod tests {
     use super::*;
 
+    fn check(expect: &str, saw: &str, result: Seen) -> Check {
+        Check { expect: expect.into(), saw: saw.into(), result }
+    }
+
     #[test]
-    fn each_case_line_is_read_and_others_are_ignored() {
-        let ids = vec!["C-小镇迷宫-009".to_string(), "C-小镇迷宫-022".to_string(), "C-小镇迷宫-030".to_string()];
-        let text = "测完了。\n- C-小镇迷宫-009：通过：点现成问法后出现回答\n`C-小镇迷宫-022：失败：不符合：预期回到起点，实际通关画面还在`\nC-小镇迷宫-030: 判断不了: 浏览器打不开\nC-别的-001：通过：不在这次要测的里\n总结：一条失败。";
-        let r = parse(text, &ids);
-        assert_eq!(r["C-小镇迷宫-009"], ("通过".to_string(), "点现成问法后出现回答".to_string()));
-        assert_eq!(r["C-小镇迷宫-022"].0, "失败");
-        assert_eq!(r["C-小镇迷宫-030"], ("判断不了".to_string(), "浏览器打不开".to_string()));
-        assert_eq!(r.len(), 3, "不在这次要测的不算");
-        assert_eq!(parse("C-小镇迷宫-009：通过", &ids)["C-小镇迷宫-009"].0, "判断不了", "没写看到了什么不算通过");
-        let one = |line: &str| parse(line, &ids)["C-小镇迷宫-009"].clone();
-        assert_eq!(one("C-小镇迷宫-009：通过：看到 3 分；没核对：无。"), ("通过".to_string(), "看到 3 分".to_string()));
-        let (result, note) = one("C-小镇迷宫-009：通过：返回 200；没核对：英文界面、登录失效");
-        assert!(result == "判断不了" && note.contains("没核对：英文界面、登录失效") && note.contains("已看到：返回 200"), "{note}");
-        assert_eq!(one("C-小镇迷宫-009：失败：不符合：预期 3 分，实际 2 分；没核对: 英文界面"), ("失败".to_string(), "不符合：预期 3 分，实际 2 分。没核对：英文界面".to_string()));
-        for hedged in ["C-小镇迷宫-009：失败：看到的都符合，只是没测完；没核对：老用户", "C-小镇迷宫-009：失败：不符合：无；没核对：老用户"] {
-            let (result, note) = one(hedged);
-            assert!(result == "判断不了" && note.contains("没有提 bug") && note.contains("没核对：老用户"), "{note}");
+    fn the_conclusion_follows_from_the_checks() {
+        use Seen::*;
+        let (ok, bad, no) = (check("余额减少", "减少 2417.5265", Match), check("手续费 0", "手续费 0.0001", Mismatch), check("英文提示", "没有英文界面", NotSeen));
+        let of = |c: &[&Check]| conclude(&c.iter().map(|c| (*c).clone()).collect::<Vec<_>>());
+        assert_eq!(of(&[&ok]), (PASSED, "减少 2417.5265".into()));
+        assert_eq!(of(&[&ok, &no]), (UNSURE, "没看到：英文提示（没有英文界面）".into()));
+        assert_eq!(of(&[&ok, &bad]), (FAILED, "预期手续费 0，实际手续费 0.0001".into()));
+        assert_eq!(of(&[&no, &bad, &ok]), (FAILED, "预期手续费 0，实际手续费 0.0001。没看到：英文提示（没有英文界面）".into()), "不符合的优先");
+        // 没写看到了什么，说符合、不符合都不算
+        assert_eq!(of(&[&ok, &check("总计", " ", Match)]), (UNSURE, "没看到：总计（没写看到了什么）".into()));
+        assert_eq!(of(&[&check("总计", "", Mismatch)]).0, UNSURE);
+        assert_eq!(conclude(&[]).0, UNSURE);
+    }
+
+    #[test]
+    fn the_schema_and_the_report_agree() {
+        let schema: serde_json::Value = serde_json::from_str(&schema()).unwrap();
+        let results = &schema["properties"]["cases"]["items"]["properties"]["checks"]["items"]["properties"]["result"]["enum"];
+        for r in results.as_array().unwrap() {
+            serde_json::from_value::<Seen>(r.clone()).unwrap();
         }
-        assert_eq!(one("C-小镇迷宫-009：判断不了：后台没登录；没核对：无").1, "后台没登录");
-        assert_eq!(down("C-小镇迷宫-009：通过：好\n- `环境不可用：8088 连不上`").as_deref(), Some("8088 连不上"));
-        assert_eq!(down("C-小镇迷宫-009：判断不了：环境不可用"), None);
+        assert_eq!(results.as_array().unwrap().len(), 3);
+        let r: Report = serde_json::from_value(json!({"cases": [{"id": "C-甲-001", "checks": [{"expect": "a", "saw": "b", "result": "没看到"}]}], "unavailable": ""})).unwrap();
+        assert_eq!(r.cases[0].checks[0].result, Seen::NotSeen);
     }
 }

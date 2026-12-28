@@ -93,7 +93,7 @@ fn fixture() -> Fixture {
 }
 
 impl Fixture {
-    /// 角色每次执行按顺序回复下一段；用完了按提示里的用例全部写通过。
+    /// 角色每次执行按顺序回复下一段：`{` 开头的是集成测试的报告，别的是普通回复；用完了按提示里的用例全部报符合。
     fn replies(&self, replies: &[String]) {
         for old in std::fs::read_dir(self.tmp.path()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with("reply-")) {
             std::fs::remove_file(old.path()).unwrap();
@@ -112,10 +112,13 @@ open(t + '/count', 'w').write(str(n))
 asked = json.loads(line)['message']['content']
 asked = asked if isinstance(asked, str) else asked[0]['text']
 path = f'{t}/reply-{n}'
-text = open(path).read() if os.path.exists(path) else '\n'.join(f'{i}：通过：看到 {i}；没核对：无' for i in re.findall(r'^## (C-\S+)', asked, re.M))
+full = lambda ids: json.dumps({'cases': [{'id': i, 'checks': [{'expect': f'预期 {i}', 'saw': f'看到 {i}', 'result': '符合'}]} for i in ids], 'unavailable': ''})
+text = open(path).read() if os.path.exists(path) else full(re.findall(r'^## (C-\S+)', asked, re.M))
 if '产品停了' in text: os.remove(t + '/up')
+out = {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': text, 'usage': {}, 'total_cost_usd': 0.5}
+if text.startswith('{'): out['structured_output'] = json.loads(text)
 print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'x'}))
-print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': text, 'usage': {}, 'total_cost_usd': 0.5}))
+print(json.dumps(out))
 "##;
         let path = self.tmp.path().join("fake");
         std::fs::write(&path, script.replace("TMP", &self.tmp.path().display().to_string())).unwrap();
@@ -143,6 +146,12 @@ print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 're
     fn result(&self, id: &str) -> String {
         cases::view(&self.app, &self.project).unwrap().groups.iter().flat_map(|g| &g.items).find(|c| c.id == id).unwrap().ai.result.clone()
     }
+}
+
+/// AI 交的报告：每条用例逐项（预期、看到、结果）。
+fn report(cases: &[(&str, &[(&str, &str, &str)])], unavailable: &str) -> String {
+    let cases: Vec<Value> = cases.iter().map(|(id, checks)| json!({"id": id, "checks": checks.iter().map(|(e, s, r)| json!({"expect": e, "saw": s, "result": r})).collect::<Vec<_>>()})).collect();
+    json!({"cases": cases, "unavailable": unavailable}).to_string()
 }
 
 fn all() -> Ask {
@@ -194,7 +203,7 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     f.test(all()).await.unwrap();
     let asked = f.asked();
     assert_eq!(asked.len(), 4);
-    assert!(asked[0].contains("照做，测完这一条马上恢复"));
+    assert!(asked[0].contains("照做，测完这一条马上恢复") && !asked[0].contains("判断不了"), "只让它报告看到什么，不让它下结论");
     assert!(asked[0].contains("tabs_create_mcp") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在本地产品里注册"));
     assert!(asked[2].contains("http://admin.localhost:8088/") && asked[2].contains("提出人已经在 Chrome 里登录好"));
     assert!(asked[3].contains("后端接口：") && !asked[3].contains("tabs_create_mcp"));
@@ -245,7 +254,7 @@ async fn one_case_can_need_more_than_its_feature_and_order_is_followed() {
 async fn stopping_half_way_keeps_what_was_tested() {
     let mut f = fixture();
     f.up("up");
-    f.replies(&["C-下单-001：失败：不符合：预期已冻结，实际余额没变\nC-下单-002：通过：看到已冻结\nC-下单-003：判断不了：打不开\n环境不可用：产品停了，8088 连不上".into()]);
+    f.replies(&[report(&[("C-下单-001", &[("已冻结", "余额没变", "不符合")]), ("C-下单-002", &[("已冻结", "看到已冻结", "符合")]), ("C-下单-003", &[("已冻结", "打不开", "没看到")])], "产品停了，8088 连不上")]);
     let error = f.test(all()).await.unwrap_err().to_string();
     assert!(error.contains("环境不可用：产品停了"), "{error}");
     assert_eq!(f.asked().len(), 1, "后面的批次不再开始");
@@ -255,8 +264,9 @@ async fn stopping_half_way_keeps_what_was_tested() {
 
     // 两批之间停的：下一批开始前就发现
     f.up("up");
-    let rest = (4..=20).map(|n| format!("C-下单-{n:03}：通过：好")).collect::<Vec<_>>().join("\n");
-    f.replies(&[format!("{rest}\n（测完后产品停了）")]);
+    let ids: Vec<String> = (4..=20).map(|n| format!("C-下单-{n:03}")).collect();
+    let rest: Vec<(&str, &[(&str, &str, &str)])> = ids.iter().map(|id| (id.as_str(), &[("好", "好（测完后产品停了）", "符合")][..])).collect();
+    f.replies(&[report(&rest, "")]);
     let error = f.test(all()).await.unwrap_err().to_string();
     assert!(error.contains("环境不可用：“本地整套”服务都在（up 没起来）"), "{error}");
     assert_eq!(f.asked().len(), 2);
@@ -284,44 +294,47 @@ async fn a_batch_nobody_could_judge_says_nothing_about_the_cases() {
     assert_eq!(f.last().summary, "没测成：一条都判断不了：产品没在运行");
 
     f.up("up");
-    f.replies(&["C-下单-001：判断不了：页面全白\nC-下单-002：判断不了：同上".into()]);
-    assert!(f.test(all()).await.unwrap_err().to_string().contains("一条都判断不了：页面全白"));
+    f.replies(&[report(&[("C-下单-001", &[("已冻结", "页面全白", "没看到")]), ("C-下单-002", &[("已冻结", "同上", "没看到")])], "")]);
+    assert!(f.test(all()).await.unwrap_err().to_string().contains("一条都判断不了：没看到：已冻结（页面全白）"));
     assert_eq!((f.asked().len(), f.result("C-下单-001").as_str()), (1, ""));
     // 只测一条时，判断不了就是这一条的结论
     // 预期没全部核对的“通过”不算，也还会列在“没通过的”里等着重测
-    f.replies(&["C-下单-002：通过：看到已冻结；没核对：英文提示".into()]);
+    f.replies(&[report(&[("C-下单-002", &[("已冻结", "看到已冻结", "符合"), ("英文提示", "没有英文界面", "没看到")])], "")]);
     f.test(Scope::Case("C-下单-002".into()).into()).await.unwrap();
     assert_eq!(f.result("C-下单-002"), "判断不了");
-    f.replies(&["C-下单-001：判断不了：看不清".into()]);
+    f.replies(&[report(&[("C-下单-001", &[("已冻结", "看不清", "没看到")])], "")]);
     f.test(Scope::Case("C-下单-001".into()).into()).await.unwrap();
     assert_eq!(f.result("C-下单-001"), "判断不了");
 }
 
-/// 写了失败却说不出哪里不符的不提 bug；测不了的那一项由人看过认可，AI 再测时以新的为准。
+/// 测不了的那一项由人看过认可，AI 再测时以新的为准；没按格式交的写明，不当成结果。
 #[tokio::test]
 async fn you_can_accept_what_the_ai_could_not_judge() {
     let mut f = fixture();
     f.up("up");
     let one = |id: &str| -> Ask { Scope::Case(id.into()).into() };
-    f.replies(&["C-下单-001：失败：看到的都符合，只是没有老用户可测；没核对：老用户".into()]);
+    f.replies(&["都挺好，全部通过".into()]);
+    let error = f.test(one("C-下单-001")).await.unwrap_err().to_string();
+    assert!(error.contains("没有按格式交报告") && error.contains("都挺好"), "{error}");
+    f.replies(&[report(&[("C-下单-001", &[("新用户有邀请码", "DC0XVU", "符合"), ("老用户自动补一个", "本地没有老用户", "没看到")])], "")]);
     f.test(one("C-下单-001")).await.unwrap();
     assert_eq!(f.result("C-下单-001"), "判断不了");
-    assert!(bugs::view(&f.project).unwrap().is_empty(), "不提误报的 bug");
+    assert!(bugs::view(&f.project).unwrap().is_empty(), "没测完不提 bug");
 
     let summary = f.last().summary;
     ai_test::accept(&mut f.app, &f.project, "C-下单-001").unwrap();
     let item = |f: &Fixture| cases::view(&f.app, &f.project).unwrap().groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-下单-001").unwrap().ai.clone();
     let now = item(&f);
-    assert!(now.result == "通过" && now.human && now.note.contains("没核对：老用户"), "{now:?}");
+    assert!(now.result == "通过" && now.human && now.note.contains("没看到：老用户自动补一个（本地没有老用户）"), "{now:?}");
     assert_eq!(f.last().summary, summary, "认可一条不改上次测试的概况");
     assert!(ai_test::accept(&mut f.app, &f.project, "C-下单-001").is_err() && ai_test::accept(&mut f.app, &f.project, "C-没有-001").is_err());
     let left = integration::preview(&f.app, &f.project, &Ask { left: true, ..one("C-下单-001") }).await;
     assert!(left.unwrap_err().to_string().contains("都通过了"), "只测剩下的时不再测它");
 
-    f.replies(&["C-下单-001：失败：不符合：预期冻结 100，实际 90；没核对：无".into()]);
+    f.replies(&[report(&[("C-下单-001", &[("冻结 100", "冻结 90", "不符合")])], "")]);
     f.test(one("C-下单-001")).await.unwrap();
     let now = item(&f);
-    assert!(now.result == "失败" && !now.human);
+    assert!(now.result == "失败" && !now.human && now.note == "预期冻结 100，实际冻结 90" && now.checks.len() == 1, "{now:?}");
     let error = ai_test::accept(&mut f.app, &f.project, "C-下单-001").unwrap_err().to_string();
     assert!(error.contains("B001"), "有没关闭的 bug 不能直接算通过：{error}");
     bugs::close(&f.project, "B001").await.unwrap();

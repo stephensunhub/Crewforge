@@ -482,6 +482,7 @@ async fn execute<A: Approver>(
             let scratch = ai_test_scratch(app.root(), project_id);
             std::fs::create_dir_all(&scratch)?;
             spec.chrome = browser;
+            spec.schema = Some(crate::ai_test::schema());
             // auto 模式：由 Claude Code 自带的检查判断操作安不安全，大多数命令不再问人（docs/决策记录/让AI测试改用auto模式.md）
             spec.permission_mode = "auto".into();
             Policy::testing(worktree, scratch)

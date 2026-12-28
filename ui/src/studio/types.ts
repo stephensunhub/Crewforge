@@ -21,7 +21,7 @@ export interface Assessment { verdict: string; text: string; error: string }
 /** 业务用例：整个项目的用例，按业务功能分组（读主分支） */
 export interface CaseBug { id: string; name: string; status: string }
 /** AI 集成测试的判断：result 是 通过 | 失败 | 判断不了，没测过是空 */
-export interface AiVerdict { result: string; note: string; at: number; /** 你看过认可的，不是 AI 测的 */ human: boolean }
+export interface AiVerdict { result: string; note: string; at: number; /** 你看过认可的，不是 AI 测的 */ human: boolean; /** 逐项核对的；以前的记录没有 */ checks: { expect: string; saw: string; result: "符合" | "不符合" | "没看到" }[] }
 /** result：单元用例是单元测试的结果，集成用例是 AI 的判断；unit 是单元测试，ai 是 AI 集成测试 */
 export interface ProjectCase { id: string; title: string; kind: string; verify: string; requirements: string[]; body: string; /** 在哪些端测 */ surfaces: string[]; result: string; unit: LayerResult; ai: AiVerdict; bugs: CaseBug[] }
 export interface CaseGroup { name: string; path: string; items: ProjectCase[] }

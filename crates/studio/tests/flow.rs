@@ -945,7 +945,7 @@ async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_no
     let args = f.tmp.path().join("args");
     // 测试角色：记下启动参数，在工作区里乱改一通，再按格式回复
     let tester = format!(
-        r#"printf '%s' "$*" > '{}'; touch 测试留下的.txt; echo 改了 >> docs/用例/退款.md; printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"C-退款-001：失败：不符合：预期已退款，实际点了退款按钮没反应\nC-退款-002：通过：画面整齐","usage":{{}},"total_cost_usd":0.42}}'; exit 0"#,
+        r#"printf '%s' "$*" > '{}'; touch 测试留下的.txt; echo 改了 >> docs/用例/退款.md; printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"x","structured_output":{{"cases":[{{"id":"C-退款-001","checks":[{{"expect":"已退款","saw":"点了退款按钮没反应","result":"不符合"}}]}},{{"id":"C-退款-002","checks":[{{"expect":"好看","saw":"画面整齐","result":"符合"}}]}}],"unavailable":""}},"usage":{{}},"total_cost_usd":0.42}}'; exit 0"#,
         args.display()
     );
     f.fake(ARCHITECT, "true", &tester, SPLIT);
@@ -962,7 +962,7 @@ async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_no
     assert!(launched.contains("--permission-mode auto"), "让 AI 测试用 Claude Code 的 auto 模式：{launched}");
     let view = cases::view(&f.app, &f.project).unwrap();
     let item = |id: &str| view.groups[0].items.iter().find(|c| c.id == id).unwrap().ai.clone();
-    assert_eq!((item("C-退款-001").result.as_str(), item("C-退款-001").note.as_str()), ("失败", "不符合：预期已退款，实际点了退款按钮没反应"));
+    assert_eq!((item("C-退款-001").result.as_str(), item("C-退款-001").note.as_str()), ("失败", "预期已退款，实际点了退款按钮没反应"));
     assert_eq!(item("C-退款-002").result, "通过", "人工验证的用例也能交给 AI 看");
     let last = view.ai_last.unwrap();
     assert_eq!((last.summary.as_str(), last.ok, last.cost_usd), ("通过 1，失败 1，判断不了 0", false, Some(0.42)));
@@ -989,7 +989,7 @@ async fn integration_testing_is_driven_by_the_ai_and_files_bugs_for_what_does_no
     // 修好了（待验证），再测通过：关闭
     crewforge_store::repo::Repo::open(&f.project.path).unwrap().set_bug_status("B001", "待验证").unwrap();
     commit_all(&f.project.path, "修好了");
-    let passing = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"C-退款-001：通过：点了退款显示已退款","usage":{}}'; exit 0"#;
+    let passing = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"x","structured_output":{"cases":[{"id":"C-退款-001","checks":[{"expect":"已退款","saw":"点了退款显示已退款","result":"符合"}]}],"unavailable":""},"usage":{}}'; exit 0"#;
     f.fake(ARCHITECT, "true", passing, SPLIT);
     ai_test::run(&mut f.app, &f.project, &cases::Scope::Case("C-退款-001".into()).into(), &Deny, &Roles::default()).await.unwrap();
     assert_eq!(crewforge_studio::bugs::view(&f.project).unwrap()[0].status, "已关闭");
