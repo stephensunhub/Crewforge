@@ -7,6 +7,7 @@ use crate::proc_registry;
 use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -14,7 +15,7 @@ pub struct Output {
     /// None：超时，已终止
     pub code: Option<i32>,
     pub timed_out: bool,
-    /// 标准输出在前，错误输出在后
+    /// 标准输出和错误输出按出现的先后排，一行不会拆开：最后几行就是命令结束前说的话
     pub text: String,
 }
 
@@ -29,8 +30,17 @@ impl Drop for Group {
     }
 }
 
-/// 读到结束，原样返回；期间每凑够一行就交出去。只用回车刷新同一行的进度也算一行。
-async fn read_lines(mut from: impl AsyncRead + Unpin, on_line: &(dyn Fn(&str) + Sync)) -> std::io::Result<Vec<u8>> {
+/// 接上一整行。上一段没有换行就结束了的，先补一个，免得两行连在一起。
+fn append(text: &Mutex<Vec<u8>>, line: &[u8]) {
+    let mut text = text.lock().unwrap_or_else(|e| e.into_inner());
+    if text.last().is_some_and(|b| !matches!(b, b'\n' | b'\r')) {
+        text.push(b'\n');
+    }
+    text.extend_from_slice(line);
+}
+
+/// 读到结束；期间每凑够一行就原样接到 `text` 后面，并交出去。只用回车刷新同一行的进度也算一行。
+async fn read_lines(mut from: impl AsyncRead + Unpin, text: &Mutex<Vec<u8>>, on_line: &(dyn Fn(&str) + Sync)) -> std::io::Result<()> {
     let (mut all, mut start) = (Vec::new(), 0);
     let mut chunk = [0u8; 8192];
     loop {
@@ -42,14 +52,16 @@ async fn read_lines(mut from: impl AsyncRead + Unpin, on_line: &(dyn Fn(&str) + 
                 if i > start {
                     on_line(&String::from_utf8_lossy(&all[start..i]));
                 }
+                append(text, &all[start..=i]);
                 start = i + 1;
             }
         }
         if n == 0 {
             if start < all.len() {
+                append(text, &all[start..]);
                 on_line(&String::from_utf8_lossy(&all[start..]));
             }
-            return Ok(all);
+            return Ok(());
         }
     }
 }
@@ -89,11 +101,12 @@ pub async fn run_watched(dir: &Path, argv: &[String], envs: &[(String, String)],
     let _group = Group(pid);
     let Some(_registered) = proc_registry::register(pid) else { bail!("应用正在退出") };
     let (stdout, stderr) = (child.stdout.take().context("读不到标准输出")?, child.stderr.take().context("读不到错误输出")?);
-    let all = async { tokio::try_join!(read_lines(stdout, on_line), read_lines(stderr, on_line), child.wait()) };
+    let text = Mutex::new(Vec::new());
+    let all = async { tokio::try_join!(read_lines(stdout, &text, on_line), read_lines(stderr, &text, on_line), child.wait()) };
     match tokio::time::timeout(timeout, all).await {
         Ok(out) => {
-            let (stdout, stderr, status) = out.with_context(|| format!("等待 {shown} 结束时出错"))?;
-            let text = String::from_utf8_lossy(&stdout).into_owned() + &String::from_utf8_lossy(&stderr);
+            let ((), (), status) = out.with_context(|| format!("等待 {shown} 结束时出错"))?;
+            let text = String::from_utf8_lossy(&text.into_inner().unwrap_or_else(|e| e.into_inner())).into_owned();
             Ok(Output { code: status.code(), timed_out: false, text })
         }
         Err(_) => Ok(Output { code: None, timed_out: true, text: String::new() }),
