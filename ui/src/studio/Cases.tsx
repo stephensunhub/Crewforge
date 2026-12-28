@@ -1,6 +1,7 @@
 // 业务用例页：产品该有什么表现，按业务功能折叠，能按需求筛选、能搜。每条只显示一个结论和挂在它下面的 bug。读主分支。
 // 声明成“集成”的由 AI 像用户一样操作真实的产品来测，和用例不一致就提 bug（见 docs/决策记录/集成测试只由AI驱动.md）。
 // 声明成“单元”的由带编号的测试代码验证，跑整套单元测试时顺带记下结果；跑单元测试只在“单元测试”页（UnitTests.tsx）。
+import { ifConfirmed } from "../confirm";
 import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
 import { ManifestCard, StartDialog, type AiScope } from "./Integration";
@@ -197,7 +198,7 @@ function CaseTable({ items, busy, picked, onPick, onAccept, onRun, onOpenUnit }:
                 <td style={{ whiteSpace: "nowrap" }}>{c.result
                   ? <span className={`nav-state ${s.tone}`} title={s.label}><StateIcon name={s.icon} label={s.label} /> {c.result}{c.kind !== "单元" && c.ai.human && "（你认可的）"}{at > 0 && ` ${short(at)}`}</span>
                   : <span className="hint">{c.verify === "人工" ? "—" : "没测过"}</span>}
-                  {c.kind === "集成" && (c.result === "判断不了" || (c.result === "失败" && !c.bugs.some((b) => b.status !== "已关闭")) || (c.verify === "人工" && !c.result)) && <div><button className="link" onClick={(e) => { e.stopPropagation(); if (window.confirm(`${c.id} 算通过？\n\n${c.ai.note || "还没测过，按你自己看过的算。"}\n\n请先确认上面没核对的部分没有问题。之后 AI 再测这条，以新的结果为准。`)) onAccept(c.id); }}>我看过了，算通过</button></div>}</td>
+                  {c.kind === "集成" && (c.result === "判断不了" || (c.result === "失败" && !c.bugs.some((b) => b.status !== "已关闭")) || (c.verify === "人工" && !c.result)) && <div><button className="link" onClick={(e) => { e.stopPropagation(); void ifConfirmed(`${c.id} 算通过？\n\n${c.ai.note || "还没测过，按你自己看过的算。"}\n\n请先确认上面没核对的部分没有问题。之后 AI 再测这条，以新的结果为准。`, () => onAccept(c.id)); }}>我看过了，算通过</button></div>}</td>
                 <td style={{ whiteSpace: "nowrap" }}>{c.verify === "人工" ? null : c.kind === "单元"
                   ? <button className="link" onClick={(e) => { e.stopPropagation(); onOpenUnit(); }} title="由带编号的测试代码验证：在“单元测试”里跑整套，会顺带更新这里" aria-label={`${c.id}：去单元测试`}><StateIcon name="forward" /></button>
                   : <button className="link" disabled={!!busy} onClick={(e) => { e.stopPropagation(); onRun(c.id); }} title={busy || `只测这一条。${AI_HINT}`} aria-label={`让 AI 测 ${c.id}`}><StateIcon name="play" /></button>}</td>

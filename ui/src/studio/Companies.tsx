@@ -1,5 +1,6 @@
 // 公司和项目的管理（左下角“公司”打开）：基础资料属于 Crewforge，增删改查都在这里；不动项目仓库里的文档。
 // 见 docs/决策记录/公司和项目的基础资料归Crewforge.md。
+import { ifConfirmed } from "../confirm";
 import { useState } from "react";
 import { Field, Modal, StateIcon } from "../common";
 import { api } from "./api";
@@ -52,7 +53,7 @@ export function CompanyManager({ companies, projects, current, currentProject, o
             : <>
               <CompanyForm key={company.id} company={company} isCurrent={company.id === current}
                 onSave={(name, text) => run(() => api.updateCompany(company.id, name, text))}
-                onDelete={() => { if (window.confirm(`删除公司“${company.name}”？名下还有项目时不能删；公司规范会一起删。`)) void run(async () => { await api.deleteCompany(company.id); setPicked(companies.find((c) => c.id !== company.id)?.id ?? ""); }); }}
+                onDelete={() => { void ifConfirmed(`删除公司“${company.name}”？名下还有项目时不能删；公司规范会一起删。`, () => run(async () => { await api.deleteCompany(company.id); setPicked(companies.find((c) => c.id !== company.id)?.id ?? ""); })); }}
                 onSwitch={() => onSwitch(company.id)}
                 onStandards={() => onStandards(company)} />
               <div className="manager-section">
@@ -65,7 +66,7 @@ export function CompanyManager({ companies, projects, current, currentProject, o
                 <ProjectRow key={p.id} project={p} companies={companies} isCurrent={p.id === currentProject}
                   onOpen={() => onOpenProject(company.id, p.id)}
                   onSave={(name, text, scope, owner) => run(() => api.updateProject(p.id, name, text, scope, owner))}
-                  onDelete={() => { if (window.confirm(`从 Crewforge 移除项目“${p.name}”？\n\n项目仓库（${p.path}）里的文件、分支和提交都不动；Crewforge 建的需求工作区会删掉，里面没提交的改动会丢。`)) void run(() => api.deleteProject(p.id)); }} />
+                  onDelete={() => { void ifConfirmed(`从 Crewforge 移除项目“${p.name}”？\n\n项目仓库（${p.path}）里的文件、分支和提交都不动；Crewforge 建的需求工作区会删掉，里面没提交的改动会丢。`, () => run(() => api.deleteProject(p.id))); }} />
               ))}
             </>}
         </div>

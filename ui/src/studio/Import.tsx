@@ -1,5 +1,6 @@
 // 导入普通仓库：只读调查 → 你确认结论和命令 → 跑基线 → 起草接入文档并检查 → 你看差异 → 合并。
 // 见 docs/design-import-project.md。
+import { ifConfirmed } from "../confirm";
 import { useState } from "react";
 import { Md, StateIcon } from "../common";
 import { Transcript } from "./Transcript";
@@ -50,7 +51,8 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
   const accept = () => {
     const open = state.reviews.filter(unresolved);
     const list = open.map((r) => `· ${r.role}：${r.error ? "没核对成" : "仍有分歧"}`).join("\n");
-    if (open.length === 0 || window.confirm(`还有没解决的核对意见，确定这样合并？\n\n${list}\n\n合并不会处理它们。想先改，就取消后写意见点“按意见修改”。合并后可以在“规范”标签的“导入记录”里回看。`)) onAccept();
+    if (open.length === 0) onAccept();
+    else void ifConfirmed(`还有没解决的核对意见，确定这样合并？\n\n${list}\n\n合并不会处理它们。想先改，就取消后写意见点“按意见修改”。合并后可以在“规范”标签的“导入记录”里回看。`, onAccept);
   };
   const confirming = !running && (state.step === "confirm" || editing);
 

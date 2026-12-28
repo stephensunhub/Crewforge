@@ -1,5 +1,6 @@
 // 整理需求：架构师判断每个没结束的需求该撤掉、保留还是要你定，你勾选后一次撤掉。架构师只给建议，不会自己撤。
 // 只能撤架构师建议撤掉或要你定的需求，没有手动撤掉的入口：撤不撤由架构师建议、人拍板。
+import { ifConfirmed } from "../confirm";
 import { useEffect, useState } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
@@ -32,13 +33,12 @@ export function TidyPage({ projectId, onOpen, onError }: { projectId: string; on
   const chosen = items.filter((i) => picked.has(i.id)).map((i) => i.id);
   const toggle = (id: string) => setPicked((old) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const start = () => api.tidy(projectId).then(load).catch(onError);
-  const apply = async () => {
-    if (!window.confirm(`撤掉这 ${chosen.length} 个需求？\n\n${chosen.map((id) => { const i = items.find((x) => x.id === id)!; return `· ${id} ${i.name}`; }).join("\n")}\n\n主分支上只留占位，编号不再分配；它们的工作区删掉，分支留着。`)) return;
+  const apply = () => ifConfirmed(`撤掉这 ${chosen.length} 个需求？\n\n${chosen.map((id) => { const i = items.find((x) => x.id === id)!; return `· ${id} ${i.name}`; }).join("\n")}\n\n主分支上只留占位，编号不再分配；它们的工作区删掉，分支留着。`, async () => {
     setBusy(true);
     try { await api.tidyApply(projectId, chosen); } catch (e) { onError(e); }
     setBusy(false);
     void load();
-  };
+  }, "撤掉");
 
   return (
     <>

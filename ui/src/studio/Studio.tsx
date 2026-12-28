@@ -1,4 +1,5 @@
 // 左边用图标标签切换需求、文档、目录、规范；中间看内容；右边是 Spec / Vibe 对话窗口。
+import { ifConfirmed } from "../confirm";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Field, Modal, RunInTerminal, StateIcon, formatApprovalInput } from "../common";
@@ -409,8 +410,7 @@ export default function Studio() {
   /** 一次允许所有审批：先列出要放行的操作给你确认。提问要选答案，不在里面；已经失效的跳过 */
   const approveAll = () => {
     const list = plain.map((a) => `· ${a.role}（${nameOf(a.project_id)}）${a.tool}：${formatApprovalInput(a.tool, a.input).split("\n")[0].slice(0, 80)}`);
-    if (!window.confirm(`全部通过这 ${plain.length} 个审批？\n\n${list.join("\n")}`)) return;
-    void act(() => Promise.allSettled(plain.map((a) => api.respondApproval(a.id, true))));
+    void ifConfirmed(`全部通过这 ${plain.length} 个审批？\n\n${list.join("\n")}`, () => act(() => Promise.allSettled(plain.map((a) => api.respondApproval(a.id, true)))), "全部通过");
   };
   /** 模型的提问：选项按钮卡片，放在对话输入框上方（样式里用 order 排在输入框前） */
   const questions = asks.length > 0 && (
@@ -633,7 +633,7 @@ export default function Studio() {
                   onAdopt={(comment) => act(() => api.importAdopt(project.id, comment))}
                   onAccept={() => act(() => api.importAccept(project.id))}
                   onStop={() => act(() => api.stop(project.id, IMPORT))}
-                  onAbandon={() => { if (window.confirm(`放弃导入“${project.name}”？\n\n删掉这次建的工作区、import 分支（包括起草好还没合并的文档）、调查报告和基线，仓库里的文件不动。`)) void act(async () => { await api.deleteProject(project.id); forget(); setProjectId(""); }); }} />
+                  onAbandon={() => { void ifConfirmed(`放弃导入“${project.name}”？\n\n删掉这次建的工作区、import 分支（包括起草好还没合并的文档）、调查报告和基线，仓库里的文件不动。`, () => act(async () => { await api.deleteProject(project.id); forget(); setProjectId(""); })); }} />
               : <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>)
             : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
             : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />

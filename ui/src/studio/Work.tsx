@@ -1,4 +1,5 @@
 // 中间看需求的内容；右边是对话窗口：Spec（围绕一个需求）和 Vibe（小改动）。
+import { ifConfirmed } from "../confirm";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -28,7 +29,7 @@ function Caches({ found, after, onClear }: { found: Bulk[]; after: string; onCle
       工作区里多出了成批的文件，不该提交：
       <ul>{found.map((b) => <li key={b.dir}>{line(b)}</li>)}</ul>
       清掉后写好的内容都还在，{after}。以后还会生成的话，把目录加进项目的 .gitignore。
-      <div><button className="btn primary" onClick={() => { if (window.confirm(ask)) onClear(found.map((b) => b.dir)); }} title="只删上面这些目录，其他内容不动"><StateIcon name="trash" /> 只清掉这些</button></div>
+      <div><button className="btn primary" onClick={() => { void ifConfirmed(ask, () => onClear(found.map((b) => b.dir))); }} title="只删上面这些目录，其他内容不动"><StateIcon name="trash" /> 只清掉这些</button></div>
     </div>
   );
 }
@@ -604,7 +605,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
               <li>不想要，或点了继续还是停在这里：点“{view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}”，回到上次保存的样子。丢掉的找不回来，已保存的内容不受影响。</li>
             </ul>
             {view.leftover.length > 0 && <details className="chat-fold"><summary>查看这 {view.leftover.length} 个文件</summary><pre>{view.leftover.map((l) => l.slice(3)).join("\n")}</pre></details>}
-            <button className="btn danger" onClick={() => { if (window.confirm(`${view.merging ? "中止这次合并，并" : ""}丢弃需求工作区里没提交的改动？\n\n${view.leftover.slice(0, 20).join("\n")}${view.leftover.length > 20 ? `\n……共 ${view.leftover.length} 个` : ""}${view.caches.map((b) => `\n${b.dir}（${b.count} 个文件）`).join("")}\n\n这些改动找不回来；已经提交的内容和主目录都不动。`)) onDiscardLeftover(); }} title="丢弃没提交的改动" aria-label="丢弃没提交的改动"><StateIcon name="trash" /> {view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}</button>
+            <button className="btn danger" onClick={() => { void ifConfirmed(`${view.merging ? "中止这次合并，并" : ""}丢弃需求工作区里没提交的改动？\n\n${view.leftover.slice(0, 20).join("\n")}${view.leftover.length > 20 ? `\n……共 ${view.leftover.length} 个` : ""}${view.caches.map((b) => `\n${b.dir}（${b.count} 个文件）`).join("")}\n\n这些改动找不回来；已经提交的内容和主目录都不动。`, () => onDiscardLeftover()); }} title="丢弃没提交的改动" aria-label="丢弃没提交的改动"><StateIcon name="trash" /> {view.merging ? "中止合并并丢弃改动" : "丢弃这些改动"}</button>
           </div>
         )}
         {running ? <Running entries={entries} thread={view.summary.id} onStop={onStop} /> : status === "待确认前置" && view.proposals.length > 0
@@ -695,7 +696,7 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
           <div><StateIcon name="arch" label="架构师改了这些文件，还没写进项目" /> <StateIcon name="pencil" label="改了，还没写进项目" />：{view.files.join("、")}。看过上面的改动，没问题就写进项目。</div>
           <div className="studio-actions">
             <button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /> 写进项目</button>
-            <button className="btn" onClick={() => { if (window.confirm("放弃这次的改动？讨论和会话保留。")) onDiscard(); }} title="放弃改动" aria-label="放弃改动"><StateIcon name="trash" /> 放弃改动</button>
+            <button className="btn" onClick={() => { void ifConfirmed("放弃这次的改动？讨论和会话保留。", () => onDiscard()); }} title="放弃改动" aria-label="放弃改动"><StateIcon name="trash" /> 放弃改动</button>
           </div>
         </div>
       )}
