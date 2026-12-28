@@ -26,6 +26,8 @@ pub struct Policy {
     sandboxed: bool,
     /// 让 AI 测试（自动模式，没有沙箱、不问人）：可以随便写的临时目录；None 是别的方式
     testing: Option<Testing>,
+    /// 这次执行给了 Crewforge 自己的调试工具（见 debug::mcp），直接放行
+    debugging: bool,
 }
 
 struct Testing {
@@ -62,7 +64,7 @@ impl Policy {
 
     fn build(workdir: PathBuf, read_only: bool) -> Self {
         let real = std::fs::canonicalize(&workdir).ok().map(|p| normalize(&p));
-        Self { workdir: normalize(&workdir), real_workdir: real, read_only, sandboxed: false, testing: None }
+        Self { workdir: normalize(&workdir), real_workdir: real, read_only, sandboxed: false, testing: None, debugging: false }
     }
 
     /// 只读策略（复核、讨论）：只能查看代码，任何写入或其他操作都被直接拒绝。
@@ -74,6 +76,12 @@ impl Policy {
     /// 也无法访问白名单之外的网络，所以这里放行；高风险命令（提权、推送、远程登录、管道执行下载内容）仍需审批。
     pub fn sandboxed(mut self) -> Self {
         self.sandboxed = true;
+        self
+    }
+
+    /// 给了调试工具：它们只能操作本工作区的服务和浏览器，启动命令人已经确认过，不再逐次问。
+    pub fn debugging(mut self) -> Self {
+        self.debugging = true;
         self
     }
 
@@ -110,6 +118,9 @@ impl Policy {
                 return PolicyDecision::Deny("这次是只读模式：只能执行单条查看类命令（ls、cat、head、tail、wc、grep、rg、git status/diff/log/show），不能用 ; & | 等串联，不能构建、测试或运行程序。没法验证的事请在回复里写“未验证：原因”，不要再重试命令。".to_string());
             }
             return PolicyDecision::Deny(format!("这次是只读模式，不允许使用 {tool}（只能读文件、查 git 记录）；没法验证的事请写“未验证：原因”"));
+        }
+        if self.debugging && tool.starts_with(crate::debug::TOOL_PREFIX) {
+            return PolicyDecision::Allow("本工作区的调试工具");
         }
         if WRITE_TOOLS.contains(&tool) {
             let path = ["file_path", "notebook_path", "path"]
@@ -348,6 +359,11 @@ mod tests {
     #[test]
     fn mcp_tools_are_never_allowed_on_their_own() {
         assert!(matches!(Policy::new("/w").decide("mcp__crewforge__x", &json!({})), PolicyDecision::Ask(_)));
+        // 给了调试工具的那次执行才放行，别的 MCP 工具照旧要问；只读时不放行
+        let p = Policy::new("/w").debugging();
+        assert!(matches!(p.decide("mcp__crewforge__browser_click", &json!({"number": 1})), PolicyDecision::Allow(_)));
+        assert!(matches!(p.decide("mcp__other__browser_click", &json!({})), PolicyDecision::Ask(_)));
+        assert!(matches!(Policy::read_only("/w").debugging().decide("mcp__crewforge__browser_click", &json!({})), PolicyDecision::Deny(_)));
         assert!(matches!(Policy::read_only("/w").decide("mcp__other__thing", &json!({})), PolicyDecision::Deny(_)));
     }
 

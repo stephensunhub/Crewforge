@@ -6,7 +6,7 @@
 use crate::proc_registry;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::Stdio;
@@ -19,10 +19,31 @@ use tokio::sync::{broadcast, oneshot, watch};
 
 /// 固定大小：不跟着面板变，否则人拖一下宽度，模型看到的布局就变了
 const SIZE: (u32, u32) = (1280, 800);
+pub(super) const SIZE_CSS: (f64, f64) = (SIZE.0 as f64, SIZE.1 as f64);
+/// 页面的报错最多记几条
+const PROBLEMS: usize = 50;
 const ANSWER: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_secs(3);
 
-/// Chrome 主动发来的消息。
+/// 页面弹着的框（alert、confirm、prompt、离开确认）。不处理它，页面什么都不回应。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Dialog {
+    pub session: String,
+    pub kind: String,
+    pub message: String,
+}
+
+/// 上一次读页面得到的编号。
+#[derive(Default)]
+pub(super) struct Refs {
+    pub session: String,
+    /// 当时那个文档；换了文档，编号就作废
+    pub document: String,
+    /// (元素, 给人看的那一行)
+    pub lines: Vec<(i64, String)>,
+}
+
+/// Chrome 主动发来的消息（只有页面一类的）。
 #[derive(Debug, Clone)]
 pub struct Event {
     pub session: String,
@@ -47,13 +68,21 @@ struct Link {
     /// 打开着的标签页，最后一个是当前的
     tabs: watch::Sender<Vec<Tab>>,
     origin: String,
+    /// 产品的首页
+    home: String,
     /// 最近一次被拦下的地址
     blocked: Mutex<Option<String>>,
+    dialog: watch::Sender<Option<Dialog>>,
+    /// 控制台报错和失败的请求，取走就清掉
+    problems: Mutex<VecDeque<String>>,
+    /// 还没有结果的请求 → 地址
+    requests: Mutex<HashMap<String, String>>,
 }
 
 pub struct Chrome {
     group: i32,
     link: Arc<Link>,
+    pub(super) refs: Mutex<Refs>,
     exited: watch::Receiver<bool>,
 }
 
@@ -116,15 +145,66 @@ impl Link {
             }
             "Target.detachedFromTarget" => {
                 self.tabs.send_modify(|tabs| tabs.retain(|t| params["sessionId"] != t.session.as_str()));
+                self.dialog.send_if_modified(|d| d.take_if(|d| params["sessionId"] == d.session.as_str()).is_some());
             }
             "Fetch.requestPaused" => {
                 let (link, params, session) = (self.clone(), params.clone(), session.clone());
                 tokio::spawn(async move { link.judge(&session, &params).await });
             }
-            _ => {}
+            "Page.javascriptDialogOpening" => {
+                let text = |name: &str| params[name].as_str().unwrap_or_default().to_string();
+                self.dialog.send_replace(Some(Dialog { session: session.clone(), kind: text("type"), message: text("message") }));
+            }
+            "Page.javascriptDialogClosed" => {
+                self.dialog.send_replace(None);
+            }
+            _ => self.watch_problems(method, params),
         }
-        // 没有人在听也正常
-        let _ = self.events.send(Event { session, method: method.into(), params: params.clone() });
+        if method.starts_with("Page.") {
+            // 没有人在听也正常
+            let _ = self.events.send(Event { session, method: method.into(), params: params.clone() });
+        }
+    }
+
+    fn watch_problems(&self, method: &str, params: &Value) {
+        let id = || params["requestId"].as_str().unwrap_or_default().to_string();
+        let found = match method {
+            "Network.requestWillBeSent" => {
+                let url = params["request"]["url"].as_str().unwrap_or_default();
+                let line = format!("{} {}", params["request"]["method"].as_str().unwrap_or("GET"), url.chars().take(300).collect::<String>());
+                self.requests.lock().unwrap().insert(id(), line);
+                None
+            }
+            "Network.responseReceived" => {
+                let request = self.requests.lock().unwrap().remove(&id());
+                let status = params["response"]["status"].as_i64().unwrap_or(0);
+                request.filter(|r| status >= 400 && !r.ends_with("/favicon.ico")).map(|r| format!("请求返回 {status}：{r}"))
+            }
+            "Network.loadingFailed" => {
+                let request = self.requests.lock().unwrap().remove(&id());
+                request.filter(|_| params["canceled"] != true).map(|r| format!("请求失败：{r}（{}）", params["errorText"].as_str().unwrap_or("没有说明")))
+            }
+            "Runtime.exceptionThrown" => {
+                let detail = &params["exceptionDetails"];
+                Some(format!("没有处理的错误：{}", detail["exception"]["description"].as_str().or(detail["text"].as_str()).unwrap_or("没有说明")))
+            }
+            "Runtime.consoleAPICalled" if params["type"] == "error" => {
+                let said = params["args"].as_array().into_iter().flatten().map(|a| match &a["value"] {
+                    Value::String(text) => text.clone(),
+                    Value::Null => a["description"].as_str().unwrap_or("").to_string(),
+                    other => other.to_string(),
+                });
+                Some(format!("控制台报错：{}", said.collect::<Vec<_>>().join(" ")))
+            }
+            _ => None,
+        };
+        if let Some(problem) = found {
+            let mut all = self.problems.lock().unwrap();
+            all.push_back(problem.chars().take(1000).collect());
+            if all.len() > PROBLEMS {
+                all.pop_front();
+            }
+        }
     }
 
     /// 新标签页：先装好拦截和窗口大小，再让它开始加载。
@@ -133,7 +213,11 @@ impl Link {
         if target["type"] == "page" {
             let setup = async {
                 self.send(Some(session), "Fetch.enable", json!({"patterns": [{"resourceType": "Document"}]})).await?;
-                self.send(Some(session), "Page.enable", json!({})).await?;
+                for domain in ["Page", "DOM", "Runtime", "Network", "Accessibility"] {
+                    self.send(Some(session), &format!("{domain}.enable"), json!({})).await?;
+                }
+                // 几个标签页都当作在前台，动画和定时器不会变慢
+                self.send(Some(session), "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
                 self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": SIZE.0, "height": SIZE.1, "deviceScaleFactor": 1, "mobile": false})).await
             };
             if setup.await.is_err() {
@@ -228,7 +312,11 @@ impl Chrome {
             events: broadcast::channel(256).0,
             tabs: watch::channel(Vec::new()).0,
             origin: origin_of(url).to_string(),
+            home: url.to_string(),
             blocked: Mutex::new(None),
+            dialog: watch::channel(None).0,
+            problems: Mutex::default(),
+            requests: Mutex::default(),
         });
         let reading = link.clone();
         tokio::spawn(async move {
@@ -256,7 +344,7 @@ impl Chrome {
             ended.close();
             tell.send_replace(true);
         });
-        let mut chrome = Self { group, link, exited };
+        let mut chrome = Self { group, link, refs: Mutex::default(), exited };
         if let Err(e) = chrome.connect().await {
             chrome.stop().await;
             return Err(e.context("浏览器没有启动成功"));
@@ -282,10 +370,52 @@ impl Chrome {
         &self.link.origin
     }
 
+    pub(super) fn home(&self) -> &str {
+        &self.link.home
+    }
+
     /// 在当前标签页执行一条调试命令。
     pub async fn send(&self, method: &str, params: Value) -> Result<Value> {
         let session = self.link.tabs.borrow().last().map(|t| t.session.clone()).context("没有打开着的标签页")?;
         self.link.send(Some(&session), method, params).await
+    }
+
+    /// 同 [`Chrome::send`]，但期间页面弹了框就不等了：有框时页面不会回应，要先处理它。
+    pub(super) async fn act(&self, method: &str, params: Value) -> Result<Option<Value>> {
+        let mut dialog = self.link.dialog.subscribe();
+        tokio::select! {
+            done = self.send(method, params) => done.map(Some),
+            _ = dialog.wait_for(|d| d.is_some()) => Ok(None),
+        }
+    }
+
+    pub fn dialog(&self) -> Option<Dialog> {
+        self.link.dialog.borrow().clone()
+    }
+
+    pub async fn answer_dialog(&self, accept: bool, text: Option<&str>) -> Result<Dialog> {
+        let dialog = self.dialog().context("页面上没有弹着的框")?;
+        let mut params = json!({"accept": accept});
+        if let Some(text) = text {
+            params["promptText"] = json!(text);
+        }
+        self.link.send(Some(&dialog.session), "Page.handleJavaScriptDialog", params).await?;
+        Ok(dialog)
+    }
+
+    /// 上次取走之后的报错。
+    pub fn take_problems(&self) -> Vec<String> {
+        self.link.problems.lock().unwrap().drain(..).collect()
+    }
+
+    pub(super) fn problem_count(&self) -> usize {
+        self.link.problems.lock().unwrap().len()
+    }
+
+    /// 当前标签页，和一共几个。
+    pub(super) fn tab(&self) -> Result<(String, usize)> {
+        let tabs = self.link.tabs.borrow();
+        Ok((tabs.last().context("没有打开着的标签页")?.session.clone(), tabs.len()))
     }
 
     pub fn events(&self) -> broadcast::Receiver<Event> {
@@ -297,7 +427,7 @@ impl Chrome {
         self.link.blocked.lock().unwrap().take()
     }
 
-    /// 打开页面，等到加载完。
+    /// 打开页面，等到加载完；加载时弹了框就先返回。
     pub async fn open(&self, url: &str) -> Result<()> {
         if !same_origin(url, &self.link.origin) {
             bail!("只能打开本工作区的地址 {}，不能打开 {url}", self.link.origin);
@@ -305,7 +435,7 @@ impl Chrome {
         let session = self.link.tabs.borrow().last().map(|t| t.session.clone()).context("没有打开着的标签页")?;
         let mut events = self.events();
         let _ = self.take_blocked();
-        let went = self.link.send(Some(&session), "Page.navigate", json!({"url": url})).await?;
+        let Some(went) = self.act("Page.navigate", json!({"url": url})).await? else { return Ok(()) };
         if let Some(why) = went["errorText"].as_str().filter(|w| !w.is_empty()) {
             if let Some(blocked) = self.take_blocked() {
                 bail!("页面要跳到别的地址，已经拦下：{blocked}");
@@ -325,7 +455,11 @@ impl Chrome {
                 }
             }
         };
-        tokio::time::timeout(ANSWER, loaded).await.with_context(|| format!("{url} 过了 {} 秒还没加载完", ANSWER.as_secs()))?
+        let mut dialog = self.link.dialog.subscribe();
+        tokio::select! {
+            done = tokio::time::timeout(ANSWER, loaded) => done.with_context(|| format!("{url} 过了 {} 秒还没加载完", ANSWER.as_secs()))?,
+            _ = dialog.wait_for(|d| d.is_some()) => Ok(()),
+        }
     }
 
     /// 先请它正常退出（登录状态才会写完），过一会还在就强制结束。

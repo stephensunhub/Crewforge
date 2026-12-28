@@ -437,6 +437,8 @@ async fn execute<A: Approver>(
     if matches!(mode, Mode::Test { .. }) && config.engine != "claude" {
         bail!("集成测试（AI 驱动）目前只支持 Claude（要用浏览器操作工具）：请在“模型”页把测试角色换成 Claude");
     }
+    // 拿着它，凭证在这次执行里一直有效；函数结束时失效
+    let debugging = debug_tools(app.root(), config, role, mode, worktree).await?;
     let (mut process, policy) = if config.engine == "copilot" {
         let mut spec = CopilotSpec::new(session_id.into(), resume, system, worktree.into());
         if !config.program.is_empty() {
@@ -492,7 +494,9 @@ async fn execute<A: Approver>(
         } else {
             spec.sandbox = Some(sandbox_writable_dirs(worktree));
             spec.extra_domains = settings.sandbox_domains.clone();
-            Policy::new(worktree).sandboxed()
+            spec.mcp_config = debugging.as_ref().map(|access| access.claude_config());
+            let policy = Policy::new(worktree).sandboxed();
+            if debugging.is_some() { policy.debugging() } else { policy }
         };
         (AgentProcess::Claude(ClaudeProcess::spawn(&spec, message).await?), policy)
     };
@@ -569,6 +573,19 @@ async fn execute<A: Approver>(
             Err(e)
         }
     }
+}
+
+/// 开发实现任务、在对话里改东西时，给它本工作区的产品服务和浏览器（docs/design-workspace-debug.md 第 7 节）。
+/// 先只接 Claude。项目没写启动命令、人还没确认，或文件写坏了，就没有这些工具，不影响执行。
+async fn debug_tools(data_root: &Path, config: &role::RoleConfig, role: Role, mode: Mode, worktree: &Path) -> Result<Option<crewforge_engine::debug::Access>> {
+    if config.engine != "claude" || role != Role::Developer || !matches!(mode, Mode::Normal | Mode::Vibe) || !worktree.join(crewforge_engine::debug::FILE).exists() {
+        return Ok(None);
+    }
+    let host = crewforge_engine::debug::host(data_root)?;
+    if !host.is_ready(worktree).await.unwrap_or(false) {
+        return Ok(None);
+    }
+    host.grant(worktree).await.map(Some)
 }
 
 /// 可以在终端里接着对话的会话。

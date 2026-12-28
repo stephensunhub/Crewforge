@@ -10,8 +10,8 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 
 ## 汇总
 
-### Rust 依赖（423 个）
-- `MIT OR Apache-2.0`：187 个
+### Rust 依赖（424 个）
+- `MIT OR Apache-2.0`：188 个
 - `MIT`：105 个
 - `Apache-2.0 OR MIT`：33 个
 - `Unicode-3.0`：18 个
@@ -187,6 +187,7 @@ Crewforge 本身采用 [MIT 许可证](LICENSE)。本项目依赖的第三方包
 | http-body | 1.1.0 | MIT |
 | http-body-util | 0.1.5 | MIT |
 | httparse | 1.10.1 | MIT OR Apache-2.0 |
+| httpdate | 1.0.3 | MIT OR Apache-2.0 |
 | hyper | 1.12.0 | MIT |
 | hyper-util | 0.1.21 | MIT |
 | iana-time-zone | 0.1.65 | MIT OR Apache-2.0 |

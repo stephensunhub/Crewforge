@@ -11,6 +11,13 @@ struct Fixture {
     host: Arc<Host>,
 }
 
+/// 测试失败时也不留下进程：丢掉服务和浏览器就会结束它们。
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.host.spaces.lock().unwrap().clear();
+    }
+}
+
 impl Fixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
@@ -346,4 +353,182 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve
     f.host.with_chrome(&a, async |c| { c.open(&ua).await?; assert_eq!(eval(c, "localStorage.login + document.cookie").await?, "yeswho=a"); Ok(()) }).await.unwrap();
     release_project(f.tmp.path(), a.parent().unwrap()).await.unwrap();
     assert!(!f.profile("001").exists() && !f.profile("v1").exists());
+}
+
+/// 像 CLI 那样调一次：返回状态码和回应。
+async fn ask(access: &Access, token: Option<&str>, message: serde_json::Value) -> (u16, serde_json::Value) {
+    let config: serde_json::Value = serde_json::from_str(&access.claude_config()).unwrap();
+    let server = &config["mcpServers"]["crewforge"];
+    let at = server["url"].as_str().unwrap().trim_start_matches("http://").trim_end_matches("/mcp").to_string();
+    let auth = token.map_or(server["headers"]["Authorization"].as_str().unwrap().to_string(), |t| format!("Bearer {t}"));
+    tokio::task::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        let body = message.to_string();
+        let mut s = std::net::TcpStream::connect(&at).unwrap();
+        write!(s, "POST /mcp HTTP/1.1\r\nHost: {at}\r\nAuthorization: {auth}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        let mut text = String::new();
+        s.read_to_string(&mut text).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        (head.split(' ').nth(1).unwrap().parse().unwrap(), serde_json::from_str(body).unwrap_or_default())
+    })
+    .await
+    .unwrap()
+}
+
+/// 调一个工具：成功是 Ok(文字)，工具报错是 Err(文字)；图片返回 base64。
+async fn tool(access: &Access, name: &str, args: serde_json::Value) -> Result<String, String> {
+    let (status, reply) = ask(access, None, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}})).await;
+    assert_eq!(status, 200);
+    let one = &reply["result"]["content"][0];
+    let text = one["text"].as_str().or(one["data"].as_str()).unwrap_or_else(|| panic!("{reply}")).to_string();
+    if reply["result"]["isError"] == true { Err(text) } else { Ok(text) }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_opens_only_its_own_workspace_and_ends_with_the_run() {
+    let f = Fixture::new();
+    f.install(FAKE_CHROME);
+    let (a, b) = (f.space("001", SERVE, 30), f.space("v1", SERVE, 30));
+    let bare = f.bare("002", "别的命令", 30);
+    assert!(f.host.is_ready(&a).await.unwrap() && !f.host.is_ready(&bare).await.unwrap(), "没确认过的不给工具");
+    let (ta, tb) = (f.host.grant(&a).await.unwrap(), f.host.grant(&b).await.unwrap());
+
+    let (_, hello) = ask(&ta, None, json!({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})).await;
+    assert_eq!((&hello["id"], &hello["result"]["protocolVersion"]), (&json!(7), &json!("2025-06-18")));
+    assert!(hello["result"]["instructions"].as_str().unwrap().contains("service_start"));
+    assert_eq!(ask(&ta, None, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await.0, 202);
+    let (_, list) = ask(&ta, None, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})).await;
+    assert!(list["result"]["tools"].as_array().unwrap().iter().all(|t| t["inputSchema"]["properties"].as_object().unwrap().keys().all(|k| k != "workspace")));
+    assert_eq!(ask(&ta, Some("猜的"), json!({"id": 1})).await.0, 401);
+
+    assert!(tool(&ta, "browser_open", json!({})).await.unwrap_err().contains("先启动它"));
+    let (sa, sb) = tokio::join!(tool(&ta, "service_start", json!({})), tool(&tb, "service_start", json!({})));
+    let (sa, sb) = (sa.unwrap(), sb.unwrap());
+    assert!(sa.contains("正在运行：http://127.0.0.1:") && sa != sb);
+    assert!(tool(&ta, "service_logs", json!({})).await.unwrap().contains(sa.lines().next().unwrap().trim_start_matches("产品服务")));
+    assert!(tool(&ta, "browser_open", json!({"url": "http://127.0.0.1:1/"})).await.unwrap_err().contains("只能打开本工作区的地址"));
+    assert!(tool(&ta, "browser_click", json!({})).await.unwrap_err().contains("编号"));
+    let e = tool(&ta, "browser_open", json!({"path": "/a"})).await.unwrap_err();
+    assert!(e.contains("没有参数 path") && e.contains("url"), "写错的参数不能悄悄忽略：{e}");
+    assert!(tool(&ta, "browser_click", json!({"ref": "4"})).await.unwrap_err().contains("browser_read"), "写成文字的编号也认");
+    assert!(tool(&ta, "没有的", json!({})).await.unwrap_err().contains("没有这个工具"));
+
+    // 执行中的不算闲置；结束后凭证失效，服务留着给人看，过一会才收
+    f.host.sweep_idle(Duration::ZERO).await;
+    assert!(matches!(f.host.service_state(&a).await.unwrap(), ServiceState::Running { .. }));
+    let secret = serde_json::from_str::<serde_json::Value>(&ta.claude_config()).unwrap()["mcpServers"]["crewforge"]["headers"]["Authorization"].as_str().unwrap()[7..].to_string();
+    assert_eq!(ask(&tb, Some(&secret), json!({"id": 1, "method": "ping"})).await.0, 200);
+    drop(ta);
+    assert_eq!(ask(&tb, Some(&secret), json!({"id": 1, "method": "ping"})).await.0, 401);
+    assert!(matches!(f.host.service_state(&a).await.unwrap(), ServiceState::Running { .. }));
+    f.host.sweep_idle(Duration::ZERO).await;
+    assert_eq!(f.host.service_state(&a).await.unwrap(), ServiceState::Stopped);
+    assert!(tool(&tb, "service_stop", json!({})).await.is_ok());
+}
+
+const SHOP: &str = r#"<!doctype html><meta charset=utf8><title>商店</title><style>#cover{position:fixed;left:0;top:700px;width:300px;height:100px;background:#eee}</style>
+<h1>我的订单</h1>
+<div id=plain style="cursor:pointer;width:80px" onclick="out.textContent='点了普通文字'">普通按钮</div>
+<form onsubmit="event.preventDefault();out.textContent='提交 '+n.value+'/'+city.value+'/'+day.value+'/'+agree.checked">
+<label>姓名 <input id=n value="旧名字"></label>
+<label>城市 <select id=city><option value=bj>北京</option><option value=sh>上海</option></select></label>
+<label>日期 <input id=day type=date></label>
+<label>同意 <input id=agree type=checkbox></label>
+<label>密码 <input type=password value="secret-9"></label><button>提交</button></form>
+<div id=edit contenteditable aria-label="备注" role=textbox>原来的</div>
+<button onclick="out.textContent=confirm('真的删除？')?'删了':'没删'">删除</button>
+<button onclick="out.textContent='你好 '+prompt('叫什么')">问名字</button>
+<button onclick="console.error('算错了',{a:1});fetch('/没有');setTimeout(()=>{throw new Error('炸了')})">出错</button>
+<button onclick="window.open('/two.html')">新窗口</button>
+<button style="position:fixed;left:20px;top:720px">被挡住的</button><div id=cover>横幅</div>
+<iframe src="/frame.html" title="小窗"></iframe>
+<p id=out></p><div style="height:3000px"></div><p>页尾</p>"#;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要本机有 Chrome for Testing"]
+async fn real_chrome_can_be_read_and_operated_like_a_person_would() {
+    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
+    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    let dir = f.space("001", SERVE, 30);
+    std::fs::write(dir.join("index.html"), SHOP).unwrap();
+    std::fs::write(dir.join("two.html"), "<meta charset=utf8><title>第二页</title><p>新窗口的内容</p><button onclick='window.close()'>关掉</button>").unwrap();
+    std::fs::write(dir.join("frame.html"), "<meta charset=utf8><button onclick=\"this.textContent='框里点到了'\">框里的按钮</button>").unwrap();
+    std::fs::write(dir.join("hello.html"), "<meta charset=utf8><title>弹</title><script>alert('一打开就弹')</script><p>弹完了</p>").unwrap();
+    let access = f.host.grant(&dir).await.unwrap();
+    let t = async |name: &str, args: serde_json::Value| tool(&access, name, args).await;
+    t("service_start", json!({})).await.unwrap();
+    println!("{}", t("browser_open", json!({})).await.unwrap());
+    let page = t("browser_read", json!({})).await.unwrap();
+    println!("{page}");
+    assert!(page.contains("标题“我的订单”") && page.contains("框里的按钮") && page.contains("值“旧名字”") && !page.contains("secret-9"), "密码不给看");
+    // 按文字找编号，每次操作前重新读
+    let find = async |what: &str| -> serde_json::Value {
+        let page = t("browser_read", json!({})).await.unwrap();
+        let line = page.lines().find(|l| l.starts_with('[') && l.contains(what)).unwrap_or_else(|| panic!("没有 {what}：{page}"));
+        json!({"ref": line[1..].split(']').next().unwrap().parse::<u64>().unwrap()})
+    };
+    let click = async |what: &str| t("browser_click", find(what).await).await;
+    let fill = async |what: &str, text: &str| { let mut a = find(what).await; a["text"] = json!(text); t("browser_type", a).await };
+    let shows = async |what: &str| { let page = t("browser_read", json!({})).await.unwrap(); assert!(page.contains(what), "要有 {what}：{page}") };
+
+    assert!(click("普通按钮").await.unwrap().contains("点了 普通按钮"));
+    shows("点了普通文字").await;
+    fill("框“姓名”", "张三").await.unwrap();
+    fill("框“城市”", "上海").await.unwrap();
+    assert!(fill("框“城市”", "火星").await.unwrap_err().contains("有：北京、上海"));
+    fill("框“日期”", "2026-12-28").await.unwrap();
+    assert!(fill("框“日期”", "明天").await.unwrap_err().contains("格式不对"));
+    click("复选框“同意”").await.unwrap();
+    fill("框“姓名”", "李四").await.unwrap();
+    t("browser_key", json!({"key": "Enter"})).await.unwrap();
+    shows("提交 李四/sh/2026-12-28/true").await;
+    fill("框“姓名”", "").await.unwrap();
+    click("按钮“提交”").await.unwrap();
+    shows("提交 /sh/").await;
+    fill("框“备注”", "新的备注").await.unwrap();
+    shows("新的备注").await;
+    assert!(!t("browser_read", json!({})).await.unwrap().contains("原来的"));
+
+    let asked = click("按钮“删除”").await.unwrap();
+    assert!(asked.contains("确认框") && asked.contains("真的删除？"), "{asked}");
+    assert!(t("browser_read", json!({})).await.unwrap_err().contains("browser_dialog"), "弹着框时说明要先处理，不能卡住");
+    assert!(t("browser_dialog", json!({"accept": false})).await.unwrap().contains("取消"));
+    shows("没删").await;
+    click("问名字").await.unwrap();
+    t("browser_dialog", json!({"accept": true, "text": "王五"})).await.unwrap();
+    shows("你好 王五").await;
+    assert!(t("browser_dialog", json!({"accept": true})).await.is_err());
+
+    t("browser_problems", json!({})).await.unwrap();
+    assert!(click("出错").await.unwrap().contains("条新的报错"));
+    let problems = t("browser_problems", json!({})).await.unwrap();
+    assert!(problems.contains("控制台报错：算错了") && problems.contains("请求返回 404") && problems.contains("炸了"), "{problems}");
+    assert_eq!(t("browser_problems", json!({})).await.unwrap(), "没有新的报错");
+
+    let covered = click("被挡住的").await.unwrap_err();
+    assert!(covered.contains("盖着") && covered.contains("横幅"), "{covered}");
+    click("框里的按钮").await.unwrap();
+    shows("框里点到了").await;
+
+    let old = find("按钮“删除”").await;
+    assert!(click("新窗口").await.unwrap().contains("2 个标签页"));
+    assert!(t("browser_click", old.clone()).await.unwrap_err().contains("重新读"), "换了页面，旧编号不能用");
+    shows("新窗口的内容").await;
+    click("关掉").await.unwrap();
+    shows("我的订单").await;
+
+    t("browser_scroll", json!({"direction": "down"})).await.unwrap();
+    assert!(!t("browser_read", json!({})).await.unwrap().contains("滚动位置：0 /"));
+    let picture = t("browser_screenshot", json!({})).await.unwrap();
+    assert!(picture.starts_with("/9j/") && picture.len() > 5000);
+
+    let old = find("按钮“删除”").await;
+    let opened = t("browser_open", json!({"url": "hello.html"})).await.unwrap();
+    assert!(opened.contains("一打开就弹"), "{opened}");
+    t("browser_dialog", json!({"accept": true})).await.unwrap();
+    assert!(t("browser_click", old).await.unwrap_err().contains("重新读"));
+    shows("弹完了").await;
+    release(f.tmp.path(), &dir).await.unwrap();
 }

@@ -485,3 +485,25 @@ async fn bulk_caches_left_by_a_chat_can_be_cleared_on_their_own() {
     f.send("继续").await.unwrap();
     assert!(f.main_has("src/a.py") && !f.project.path.join("node_modules").exists());
 }
+
+/// 项目写了启动命令、人也确认过，开发才有调试工具；凭证每次执行一换。
+#[tokio::test]
+async fn the_developer_gets_the_debug_tools_once_the_command_is_confirmed() {
+    let mut f = fixture(true);
+    let command = "npm run dev -- --port {port}";
+    write(&f.project.path, "dev-service.json", &serde_json::json!({"command": command, "url": "http://127.0.0.1:{port}/"}).to_string());
+    commit(&f.project.path, "启动命令");
+    f.fake("printf '%s ' \"$@\" > \"$T/args\"", "好的");
+    let args = |f: &Fixture| std::fs::read_to_string(f.tmp.path().join("args")).unwrap();
+    f.send("看看").await.unwrap();
+    assert!(args(&f).contains(r#"--mcp-config {"mcpServers":{}}"#), "没确认过：{}", args(&f));
+
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, &f.view().id);
+    crewforge_engine::debug::host(f.app.root()).unwrap().confirm(&worktree, command).unwrap();
+    f.send("再看看").await.unwrap();
+    let first = args(&f);
+    assert!(first.contains(r#""crewforge":{"#) && first.contains("Bearer ") && first.contains("--strict-mcp-config"), "{first}");
+    f.send("还看").await.unwrap();
+    let token = |text: &str| text.split("Bearer ").nth(1).unwrap()[..64].to_string();
+    assert_ne!(token(&first), token(&args(&f)));
+}

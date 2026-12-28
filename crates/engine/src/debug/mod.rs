@@ -5,10 +5,13 @@
 
 mod chrome;
 mod config;
+mod mcp;
+mod page;
 mod service;
 
-pub use chrome::{Chrome, Event};
+pub use chrome::{Chrome, Dialog, Event};
 pub use config::{FILE, Manifest};
+pub use mcp::{Access, TOOL_PREFIX};
 
 use anyhow::{Context, Result, bail};
 use config::Records;
@@ -105,6 +108,7 @@ pub struct Host {
     spaces: Mutex<HashMap<String, Arc<Space>>>,
     /// 数开着几个和再开一个要连着做
     opening: tokio::sync::Mutex<()>,
+    entry: mcp::Entry,
 }
 
 /// 工作区的编号：`<项目>/<工作区>`。
@@ -129,7 +133,7 @@ fn host_on(root: &Path, ports: std::ops::RangeInclusive<u16>) -> Result<Arc<Host
     if let Some(host) = hosts.get(root) {
         return Ok(host.clone());
     }
-    let host = Arc::new(Host { root: root.into(), records: Records::open(root, ports)?, spaces: Default::default(), opening: Default::default() });
+    let host = Arc::new(Host { root: root.into(), records: Records::open(root, ports)?, spaces: Default::default(), opening: Default::default(), entry: Default::default() });
     // 只是清理，没清掉不影响使用，下次再试
     let _ = host.drop_leftover_profiles();
     hosts.insert(root.into(), host.clone());
