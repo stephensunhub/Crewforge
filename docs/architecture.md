@@ -6,7 +6,7 @@
 
 | 模块 | 负责 | 不负责 |
 |---|---|---|
-| `crates/engine` | 启动 Claude / Copilot / Codex / Antigravity CLI 并解析事件流、审批策略、进程登记、git 工作区、沙箱域名、运行项目命令、防睡眠、各工作区自己的产品服务和浏览器（`debug/`，见 [设计](design-workspace-debug.md)） | 业务流程、存储 |
+| `crates/engine` | 启动 Claude / Copilot / Codex / Antigravity CLI 并解析事件流、审批策略、进程登记、git 工作区、沙箱域名、运行项目命令、防睡眠、各工作区自己的产品服务、浏览器和虚拟 iPhone（`debug/`，见[浏览器](design-workspace-debug.md)、[模拟器](design-simulator-debug.md)） | 业务流程、存储 |
 | `crates/store` | 应用数据（TOML / JSONL）、项目模板、需求与任务等文档的读写、地图解析与出图 | 启动模型 |
 | `crates/studio` | 三个角色、一次执行、需求流程、实施、对话模式、已有目录的预检、登记和导入（`import.rs`）、地图页数据、用量汇总 | 界面 |
 | `src-tauri` | 把 studio 的函数包成命令，后台跑流程并通知界面；应用内终端（`terminal.rs`） | 业务判断 |

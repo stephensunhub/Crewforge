@@ -1691,6 +1691,54 @@ pub async fn studio_browser_go(project_id: String, workspace: String, go: debug:
     host.go(&dir, &go).await.map_err(text)
 }
 
+// ---- 模拟器页：工作区自己的虚拟 iPhone ----
+
+#[tauri::command]
+pub async fn studio_phone(project_id: String, workspace: String) -> Result<debug::PhoneOverview> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.phone_overview(&dir).map_err(text)
+}
+
+/// `command` 是人看着确认的那条。
+#[tauri::command]
+pub async fn studio_phone_confirm(project_id: String, workspace: String, command: String) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.confirm_mobile_shown(&dir, &command).map_err(text)
+}
+
+/// 编译、安装、打开，做完才返回；进度看 `studio_phone`。
+#[tauri::command]
+pub async fn studio_phone_run(project_id: String, workspace: String) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.run_app(&dir).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_phone_stop(project_id: String, workspace: String) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.stop_phone(&dir).await.map_err(text)
+}
+
+/// 编译输出和应用最近的日志。
+#[tauri::command]
+pub async fn studio_phone_log(project_id: String, workspace: String) -> Result<String> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.phone_log(&dir, 200).await.map_err(text)
+}
+
+/// 现在的画面；和 `seen` 一样是 null。
+#[tauri::command]
+pub async fn studio_phone_picture(project_id: String, workspace: String, seen: String) -> Result<Option<debug::Picture>> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.phone_picture(&dir, &seen).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_phone_touch(project_id: String, workspace: String, touch: debug::Touch) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.touch_phone(&dir, &touch).await.map_err(text)
+}
+
 // ---- 终端 ----
 
 #[tauri::command]

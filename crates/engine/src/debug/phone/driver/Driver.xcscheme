@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version="1.7">
+  <BuildAction>
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="TD" BuildableName="Driver.xctest" BlueprintName="Driver" ReferencedContainer="container:Driver.xcodeproj"/>
+      </BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <TestAction buildConfiguration="Debug" systemAttachmentLifetime="keepNever">
+    <Testables>
+      <TestableReference skipped="NO">
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="TD" BuildableName="Driver.xctest" BlueprintName="Driver" ReferencedContainer="container:Driver.xcodeproj"/>
+      </TestableReference>
+    </Testables>
+  </TestAction>
+</Scheme>

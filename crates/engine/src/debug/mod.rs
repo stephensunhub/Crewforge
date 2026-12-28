@@ -7,12 +7,14 @@ mod chrome;
 mod config;
 mod mcp;
 mod person;
+mod phone;
 mod page;
 mod service;
 
 pub use chrome::{Chrome, Dialog, Event};
-pub use config::{FILE, Manifest};
+pub use config::{FILE, MOBILE_FILE, Manifest, Mobile};
 pub use mcp::{Access, TOOL_PREFIX};
+pub use phone::{PhoneOverview, PhoneState, Picture, Touch};
 pub use person::{Go, Input, Overview, PageState};
 
 use anyhow::{Context, Result, bail};
@@ -80,6 +82,7 @@ struct Space {
     /// 人最近一次操作页面、最近一次看画面
     person: Mutex<Option<Instant>>,
     watched: Mutex<Option<Instant>>,
+    phone: phone::Phone,
     /// 每要求停一次加一：正在等服务启动的看到变化就放弃
     stops: tokio::sync::watch::Sender<u64>,
 }
@@ -100,6 +103,10 @@ impl Space {
 
     fn touch(&self) {
         *self.used.lock().unwrap() = Instant::now();
+    }
+
+    fn watch(&self) {
+        *self.watched.lock().unwrap() = Some(Instant::now());
     }
 
     fn idle_for(&self) -> Option<Duration> {
@@ -126,6 +133,7 @@ pub struct Host {
     /// 数开着几个和再开一个要连着做
     opening: tokio::sync::Mutex<()>,
     entry: mcp::Entry,
+    phones: phone::Phones,
 }
 
 /// 工作区的编号：`<项目>/<工作区>`。
@@ -141,16 +149,16 @@ fn project_of(key: &str) -> &str {
 
 /// 这个应用数据目录的调试环境；整个进程共用一份。
 pub fn host(root: &Path) -> Result<Arc<Host>> {
-    host_on(root, config::PORTS)
+    host_on(root, config::PORTS, "/usr/bin/xcrun".into())
 }
 
-fn host_on(root: &Path, ports: std::ops::RangeInclusive<u16>) -> Result<Arc<Host>> {
+fn host_on(root: &Path, ports: std::ops::RangeInclusive<u16>, xcrun: PathBuf) -> Result<Arc<Host>> {
     static HOSTS: LazyLock<Mutex<HashMap<PathBuf, Arc<Host>>>> = LazyLock::new(Default::default);
     let mut hosts = HOSTS.lock().unwrap();
     if let Some(host) = hosts.get(root) {
         return Ok(host.clone());
     }
-    let host = Arc::new(Host { root: root.into(), records: Records::open(root, ports)?, spaces: Default::default(), opening: Default::default(), entry: Default::default() });
+    let host = Arc::new(Host { root: root.into(), records: Records::open(root, ports)?, spaces: Default::default(), opening: Default::default(), entry: Default::default(), phones: phone::Phones::new(root, xcrun) });
     // 只是清理，没清掉不影响使用，下次再试
     let _ = host.drop_leftover_profiles();
     hosts.insert(root.into(), host.clone());
@@ -384,6 +392,7 @@ impl Host {
                 shut(&space, &mut live).await;
             }
         }
+        self.sweep_phones(limit).await;
     }
 
     fn space(&self, key: &str) -> Arc<Space> {
@@ -402,6 +411,7 @@ impl Host {
                     chrome: Default::default(),
                     person: Default::default(),
                     watched: Default::default(),
+                    phone: Default::default(),
                     stops: Default::default(),
                 })
             })
@@ -410,6 +420,8 @@ impl Host {
 
     async fn release(&self, key: &str) -> Result<()> {
         let space = self.spaces.lock().unwrap().remove(key);
+        // 设备没删成也要接着清别的，最后再报
+        let phone = self.release_phone(key, space.as_deref()).await;
         if let Some(space) = space {
             space.ask_to_stop();
             let mut live = space.live.lock().await;
@@ -418,7 +430,8 @@ impl Host {
         }
         // 先忘掉端口：万一目录没删掉，下次启动时按“没有端口记录”认出来再删
         self.records.forget(key)?;
-        remove_dir(&self.root.join(PROFILES).join(key))
+        remove_dir(&self.root.join(PROFILES).join(key))?;
+        phone
     }
 
     /// 没有端口记录的浏览器数据是上次没删完的。

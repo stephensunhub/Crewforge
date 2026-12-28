@@ -5,6 +5,9 @@ mod terminal;
 
 use crewforge_store::app::AppData;
 
+/// 应用数据目录，退出时要用。
+struct DataRoot(std::path::PathBuf);
+
 pub fn run() {
     // 从 Finder 启动时 PATH 极简，先还原成用户登录 shell 的 PATH，子进程才找得到 claude、git、python3 等
     crewforge_engine::shell_env::fix_path();
@@ -17,7 +20,12 @@ pub fn run() {
             std::fs::create_dir_all(data_dir)?;
             let _reaped = crewforge_engine::proc_registry::init(data_dir);
             // 各工作区闲置的产品服务和浏览器定时关掉
+            let data_root = root.clone();
             tauri::async_runtime::spawn(async move {
+                // 上次没关掉的虚拟手机先关掉；没成不影响别的，用到时会报出来
+                if let Ok(debug) = crewforge_engine::debug::host(&root) {
+                    let _ = debug.tidy_phones().await;
+                }
                 loop {
                     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     // 记录文件坏了时这里打不开，也就没有东西在运行；启动服务时会报出来
@@ -26,6 +34,7 @@ pub fn run() {
                     }
                 }
             });
+            tauri::Manager::manage(app, DataRoot(data_root));
             let shared = studio::Studio::default();
             tauri::Manager::manage(app, shared.clone());
             tauri::Manager::manage(app, terminal::Terminals::default());
@@ -59,6 +68,13 @@ pub fn run() {
             studio::studio_browser_input,
             studio::studio_browser_copy,
             studio::studio_browser_go,
+            studio::studio_phone,
+            studio::studio_phone_confirm,
+            studio::studio_phone_run,
+            studio::studio_phone_stop,
+            studio::studio_phone_log,
+            studio::studio_phone_picture,
+            studio::studio_phone_touch,
             studio::studio_term_open,
             studio::studio_term_write,
             studio::studio_term_resize,
@@ -170,6 +186,11 @@ pub fn run() {
             // 应用退出：把 CLI 进程、各工作区的产品服务和浏览器、终端一起终止，不留下还在改文件的孤儿
             if let tauri::RunEvent::Exit = event {
                 crewforge_engine::proc_registry::terminate_all();
+                if let Some(root) = tauri::Manager::try_state::<DataRoot>(app)
+                    && let Ok(debug) = crewforge_engine::debug::host(&root.0)
+                {
+                    debug.shut_phones_on_exit();
+                }
                 if let Some(terminals) = tauri::Manager::try_state::<terminal::Terminals>(app) {
                     terminals.close_all();
                 }

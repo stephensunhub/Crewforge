@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { FileChange, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
+import type { PhonePicture, PhoneTouch, PhoneView, FileChange, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -166,6 +166,15 @@ export const api = {
   browserInput: (projectId: string, workspace: string, events: BrowserInput[]) => invoke<void>("studio_browser_input", { projectId, workspace, events }),
   browserCopy: (projectId: string, workspace: string, cut: boolean) => invoke<string>("studio_browser_copy", { projectId, workspace, cut }),
   browserGo: (projectId: string, workspace: string, go: BrowserGo) => invoke<void>("studio_browser_go", { projectId, workspace, go }),
+  /** 工作区自己的虚拟 iPhone */
+  phone: (projectId: string, workspace: string) => invoke<PhoneView>("studio_phone", { projectId, workspace }),
+  phoneConfirm: (projectId: string, workspace: string, command: string) => invoke<void>("studio_phone_confirm", { projectId, workspace, command }),
+  phoneRun: (projectId: string, workspace: string) => invoke<void>("studio_phone_run", { projectId, workspace }),
+  phoneStop: (projectId: string, workspace: string) => invoke<void>("studio_phone_stop", { projectId, workspace }),
+  phoneLog: (projectId: string, workspace: string) => invoke<string>("studio_phone_log", { projectId, workspace }),
+  /** 现在的画面；和 seen 一样是 null */
+  phonePicture: (projectId: string, workspace: string, seen: string) => invoke<PhonePicture | null>("studio_phone_picture", { projectId, workspace, seen }),
+  phoneTouch: (projectId: string, workspace: string, touch: PhoneTouch) => invoke<void>("studio_phone_touch", { projectId, workspace, touch }),
   termOpen: (projectId: string, workspace: string, cols: number, rows: number, takeover = false) => invoke<string>("studio_term_open", { projectId, workspace, cols, rows, takeover }),
   termWrite: (id: string, data: string) => invoke<void>("studio_term_write", { id, data }),
   termResize: (id: string, cols: number, rows: number) => invoke<void>("studio_term_resize", { id, cols, rows }),

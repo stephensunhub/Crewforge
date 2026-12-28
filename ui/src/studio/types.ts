@@ -280,3 +280,19 @@ export type BrowserGo = { kind: "back" | "forward" | "reload" | "close_tab" } | 
 
 /** 一个改过的文件（crates/studio/src/files.rs 的 Change） */
 export interface FileChange { path: string; status: string; added: number; removed: number; text: string; note: string }
+
+/** 工作区自己的虚拟 iPhone（crates/engine/src/debug/phone/） */
+export interface PhoneView {
+  state: { kind: "not_set" | "off" | "running" } | { kind: "unconfirmed"; command: string } | { kind: "working"; step: string } | { kind: "failed"; why: string };
+  /** 编译输出 */
+  log: string;
+  /** 人正在操作，模型在等 */
+  person: boolean;
+}
+/** width、height 是操作用的坐标范围，和图片像素不同 */
+export interface PhonePicture { mark: string; data: string; width: number; height: number }
+export type PhoneTouch =
+  | { kind: "tap"; x: number; y: number; /** 按住的秒数 */ hold: number }
+  | { kind: "swipe"; x: number; y: number; x2: number; y2: number }
+  | { kind: "type"; /** 先往回删几个字 */ clear: number; text: string }
+  | { kind: "home" };

@@ -1,0 +1,15 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; classes = {}; objectVersion = 77; objects = {
+ P = { isa = PBXProject; buildConfigurationList = PL; mainGroup = G; productRefGroup = PG; targets = (TD); compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = (en, Base); projectDirPath = ""; projectRoot = ""; };
+ G = { isa = PBXGroup; children = (FD, PG); sourceTree = "<group>"; };
+ PG = { isa = PBXGroup; children = (RD); name = Products; sourceTree = "<group>"; };
+ FD = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Driver.swift; sourceTree = "<group>"; };
+ BD = { isa = PBXBuildFile; fileRef = FD; };
+ RD = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = Driver.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+ SD = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (BD); runOnlyForDeploymentPostprocessing = 0; };
+ TD = { isa = PBXNativeTarget; name = Driver; productName = Driver; productReference = RD; productType = "com.apple.product-type.bundle.ui-testing"; buildPhases = (SD); buildRules = (); dependencies = (); buildConfigurationList = DL; };
+ PL = { isa = XCConfigurationList; buildConfigurations = (PC); defaultConfigurationName = Debug; };
+ DL = { isa = XCConfigurationList; buildConfigurations = (DC); defaultConfigurationName = Debug; };
+ PC = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; GENERATE_INFOPLIST_FILE = YES; CODE_SIGNING_ALLOWED = NO; ALWAYS_SEARCH_USER_PATHS = NO; TARGETED_DEVICE_FAMILY = "1,2"; }; };
+ DC = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = Driver; PRODUCT_BUNDLE_IDENTIFIER = com.crewforge.driver; }; };
+}; rootObject = P; }

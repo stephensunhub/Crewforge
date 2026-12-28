@@ -129,7 +129,7 @@ function Bar({ view, label, starting, busy, logOpen, onLog, onService, onGo }: {
   );
 }
 
-function Log({ text }: { text: string }) {
+export function Log({ text }: { text: string }) {
   const box = useRef<HTMLPreElement>(null);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [text]);
   return <pre ref={box} className="tool-pre browser-log">{text || "还没有输出"}</pre>;

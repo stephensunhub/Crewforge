@@ -36,17 +36,18 @@ const DEBUG: Record<string, string> = {
   service_start: "启动产品服务", service_restart: "重启产品服务", service_stop: "停止产品服务", service_logs: "看服务日志",
   browser_open: "打开页面", browser_read: "读页面", browser_click: "点击", browser_type: "输入", browser_key: "按键", browser_scroll: "滚动",
   browser_dialog: "处理弹窗", browser_screenshot: "截图", browser_problems: "看页面报错",
+  app_run: "编译并打开应用", app_read: "读手机界面", app_tap: "点手机", app_type: "手机输入", app_scroll: "手机滚动", app_home: "回手机桌面", app_screenshot: "手机截图", app_logs: "看应用日志",
 };
 /** 工具的中文名字 */
 const label = (name: string) => VERB[name] ?? (OWN.test(name) ? DEBUG[name.replace(OWN, "")] ?? name.replace(OWN, "") : name.replace(BROWSER, "浏览器 "));
 /** 调试工具的参数：点的是什么在结果里写着，这里只说第几项 */
 function debugSummary(input: Record<string, unknown>) {
   const flag = typeof input.accept === "boolean" ? (input.accept ? "确定" : "取消") : "";
-  const way = input.direction === "up" ? "向上" : input.direction === "down" ? "向下" : "";
+  const way = input.direction === "up" ? "向上" : input.direction === "down" ? "向下" : input.direction === "left" ? "向左" : input.direction === "right" ? "向右" : "";
   return [input.url, input.ref === undefined ? "" : `第 ${text(input.ref)} 项`, input.key, flag, way, input.text].map((v) => text(v ?? "")).filter(Boolean).join(" ");
 }
 /** 这一步是哪类操作 */
-const verb = (name: string) => VERB[name] ?? (BROWSER.test(name) || OWN.test(name) && name.includes("browser_") ? "操作浏览器" : OWN.test(name) ? "产品服务" : "其他");
+const verb = (name: string) => VERB[name] ?? (BROWSER.test(name) || OWN.test(name) && name.includes("browser_") ? "操作浏览器" : OWN.test(name) && name.includes("__app_") ? "操作手机" : OWN.test(name) ? "产品服务" : "其他");
 const VERB: Record<string, string> = { Read: "读取", Write: "写入", Edit: "修改", MultiEdit: "修改", Bash: "运行", Grep: "搜索", Glob: "查找文件", TodoWrite: "更新计划" };
 
 function Lines({ value, tone }: { value: string; tone: "add" | "del" }) {

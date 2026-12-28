@@ -149,7 +149,7 @@ impl Host {
         let log = self.service_log(worktree, LOG_LINES)?;
         let space = self.spaces.lock().unwrap().get(&key(worktree)?).cloned();
         if let Some(space) = space {
-            *space.watched.lock().unwrap() = Some(Instant::now());
+            space.watch();
         }
         let mut person = false;
         let page = match self.open_browser(worktree)? {
@@ -177,7 +177,7 @@ impl Host {
     /// 比 `after` 新的一帧画面；暂时没有变化返回 None。
     pub async fn frame(&self, worktree: &Path, after: u64) -> Result<Option<(u64, Arc<str>)>> {
         let (space, chrome) = self.browser(worktree)?;
-        *space.watched.lock().unwrap() = Some(Instant::now());
+        space.watch();
         chrome.frame(after).await
     }
 

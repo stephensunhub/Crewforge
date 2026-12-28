@@ -25,11 +25,10 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-async fn fix(root: &Path, project: &Project, chat: &str, title: &str) {
+async fn fix(root: &Path, project: &Project, chat: &str, instruction: &str, used: &[&str]) {
     let mut app = AppData::open(root).unwrap();
     let deny = Deny::default();
-    let instruction = format!("页面上点“加一”，数字变得不对。修好它，并把一级标题改成“{title}”。改完在浏览器里点两次“加一”，确认数字是 3。");
-    let request = Request { project, target: chat, role: Role::Developer, instruction: &instruction, mode: Mode::Vibe, purpose: "vibe" };
+    let request = Request { project, target: chat, role: Role::Developer, instruction, mode: Mode::Vibe, purpose: "vibe" };
     let began = std::time::Instant::now();
     let out = session::run(&mut app, &request, &deny, &|_| {}).await.unwrap();
     let log = std::fs::read_to_string(find(&root.join("transcripts"), chat)).unwrap();
@@ -42,7 +41,7 @@ async fn fix(root: &Path, project: &Project, chat: &str, title: &str) {
     println!("== {chat} {:?} ${:?}\n{}\n改了 {:?}，越界 {:?}\n问了人 {:?}\n{}\n", began.elapsed(), out.result.cost_usd, steps.join("\n"), out.changed, out.forbidden, deny.0.lock().unwrap(), out.result.text);
     assert!(!out.result.is_error && out.commit.is_some() && out.forbidden.is_empty());
     assert!(deny.0.lock().unwrap().iter().all(|asked| !asked.contains(debug::TOOL_PREFIX)), "调试工具不用问人");
-    for tool in ["service_start", "browser_open", "browser_click"] {
+    for tool in used {
         assert!(log.contains(&format!("{}{tool}", debug::TOOL_PREFIX)), "没有用 {tool}");
     }
 }
@@ -91,7 +90,10 @@ async fn two_real_developers_debug_their_own_pages_at_the_same_time() {
     let host = debug::host(&root).unwrap();
     host.confirm(&at("v1"), &debug::Manifest::load(&project.path).unwrap().unwrap()).unwrap();
 
-    tokio::join!(fix(&root, &project, "v1", "甲的计数器"), fix(&root, &project, "v2", "乙的计数器"));
+    let ask = |title: &str| format!("页面上点“加一”，数字变得不对。修好它，并把一级标题改成“{title}”。改完在浏览器里点两次“加一”，确认数字是 3。");
+    let used = ["service_start", "browser_open", "browser_click"];
+    let (one, two) = (ask("甲的计数器"), ask("乙的计数器"));
+    tokio::join!(fix(&root, &project, "v1", &one, &used), fix(&root, &project, "v2", &two, &used));
 
     // 执行结束后服务和浏览器还在，各是各的页面，数字也对
     for (name, title, other) in [("v1", "甲的计数器", "乙的"), ("v2", "乙的计数器", "甲的")] {
@@ -102,5 +104,87 @@ async fn two_real_developers_debug_their_own_pages_at_the_same_time() {
         let after = host.with_chrome(&at(name), async |c| { c.click(number).await?; c.click(number).await?; c.read().await }).await.unwrap();
         assert!(after.lines().any(|l| l.ends_with("] 3")), "{after}");
         debug::release(&root, &at(name)).await.unwrap();
+    }
+}
+
+const COUNTER: &str = r#"import 'package:flutter/material.dart';
+
+void main() => runApp(const MaterialApp(home: Counter()));
+
+class Counter extends StatefulWidget {
+  const Counter({super.key});
+  @override
+  State<Counter> createState() => _CounterState();
+}
+
+class _CounterState extends State<Counter> {
+  String n = '1';
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('计数器')),
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('现在是 $n'),
+            ElevatedButton(onPressed: () => setState(() => n = n + '1'), child: const Text('加一')),
+          ]),
+        ),
+      );
+}
+"#;
+
+/// 测完把这个数据目录建的虚拟设备都删掉，失败了也删。
+struct RemovePhones(String);
+
+impl RemovePhones {
+    fn of(root: &Path) -> Self {
+        let mark = root.to_string_lossy().bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193));
+        Self(format!("crewforge-{mark:08x}-"))
+    }
+}
+
+impl Drop for RemovePhones {
+    fn drop(&mut self) {
+        let simctl = |args: &[&str]| Command::new("xcrun").arg("simctl").args(args).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        for line in simctl(&["list", "devices"]).lines().filter(|l| l.trim_start().starts_with(&self.0)) {
+            if let Some(udid) = line.split(['(', ')']).find(|w| w.len() == 36 && w.matches('-').count() == 4) {
+                simctl(&["shutdown", udid]);
+                simctl(&["delete", udid]);
+            }
+        }
+    }
+}
+
+/// 两个真的 Claude 同时在各自的虚拟 iPhone 上改同一个 Flutter 应用：
+/// `CREWFORGE_TEST_FLUTTER=<flutter 程序> cargo test -p crewforge-studio --test debug_real phones -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要用真的 Claude、Xcode 和 Flutter，花额度，约 4 分钟"]
+async fn two_real_developers_debug_their_own_phones_at_the_same_time() {
+    let flutter = std::env::var("CREWFORGE_TEST_FLUTTER").expect("设置 CREWFORGE_TEST_FLUTTER");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let mut app = AppData::open(&root).unwrap();
+    let _clean = RemovePhones::of(&root);
+    std::fs::write(root.join("roles.toml"), "[developer]\nmodel = \"claude-sonnet-5-5\"\n").unwrap();
+    let company = app.create_company("示例公司", "").unwrap();
+    let project = app.create_project(&company.id, "计数", "手机计数器", &tmp.path().join("counter")).unwrap();
+    let made = Command::new(&flutter).current_dir(&project.path).args(["create", "--platforms=ios", "--org", "com.example", "-e", "--offline", "counter_app"]).output().unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    std::fs::write(project.path.join("counter_app/lib/main.dart"), COUNTER).unwrap();
+    let build = format!("{flutter} build ios --simulator --debug");
+    std::fs::write(project.path.join(debug::MOBILE_FILE), serde_json::json!({"dir": "counter_app", "build": build, "app": "build/ios/iphonesimulator/Runner.app"}).to_string()).unwrap();
+    git(&project.path, &["add", "-A"]);
+    git(&project.path, &["commit", "-q", "-m", "计数器"]);
+    let at = |name: &str| WorkspaceManager::new(&root).worktree_path(&project.path, name);
+    let host = debug::host(&root).unwrap();
+    host.confirm_mobile(&at("v1"), &debug::Mobile::load(&project.path).unwrap().unwrap()).unwrap();
+
+    let ask = |title: &str| format!("手机应用里点“加一”，数字变得不对。修好它，并把顶部标题改成“{title}”。改完在虚拟 iPhone 上点两次“加一”，确认显示“现在是 3”。");
+    let used = ["app_run", "app_read", "app_tap"];
+    let (one, two) = (ask("甲的计数器"), ask("乙的计数器"));
+    tokio::join!(fix(&root, &project, "v1", &one, &used), fix(&root, &project, "v2", &two, &used));
+    for (name, title, other) in [("v1", "甲的计数器", "乙的"), ("v2", "乙的计数器", "甲的")] {
+        assert_eq!(host.phone_state(&at(name)).unwrap(), debug::PhoneState::Running);
+        let page = host.read_phone(&at(name)).await.unwrap();
+        assert!(page.contains(title) && page.contains("现在是 3") && !page.contains(other), "{page}");
     }
 }

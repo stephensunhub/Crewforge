@@ -231,7 +231,7 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .splitter { flex: none; width: 6px; margin: 0 -3px; position: relative; z-index: 5; cursor: col-resize; }
 .splitter:hover, body.resizing .splitter { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 body.resizing { cursor: col-resize; user-select: none; }
-body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-screen { pointer-events: none; }
+body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-screen, body.resizing .phone-screen { pointer-events: none; }
 .chat { width: clamp(420px, 40vw, 640px); flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-left: 1px solid var(--line); }
 .chat-head { flex: none; padding: 10px 14px 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
 .wide-seg { display: flex; }
@@ -375,6 +375,9 @@ body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-scree
 .browser > .browser-log { flex: none; border-top: 1px solid var(--line); border-radius: 0; }
 .browser-screen { position: relative; margin: auto; width: min(100cqw, 160cqh); aspect-ratio: 1280 / 800; }
 .browser-screen canvas { display: block; width: 100%; height: 100%; background: #fff; cursor: default; }
+.phone-screen { position: relative; margin: auto; width: 240px; aspect-ratio: 402 / 874; border-radius: 28px; overflow: hidden; border: 1px solid var(--line-strong); flex: none; }
+.phone-screen canvas { display: block; width: 100%; height: 100%; cursor: default; }
+.phone-sending { position: absolute; right: 12px; bottom: 12px; padding: 4px; border-radius: var(--radius); background: var(--panel-2); color: var(--accent); line-height: 0; pointer-events: none; }
 .browser-typing { position: absolute; width: 1px; height: 18px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; }
 .browser-loading { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); }
 .browser-person { position: absolute; right: 12px; bottom: 12px; padding: 4px 10px; font-size: 12px; border-radius: var(--radius); background: var(--panel-2); color: var(--accent); pointer-events: none; }

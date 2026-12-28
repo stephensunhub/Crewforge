@@ -582,7 +582,7 @@ async fn debug_tools(data_root: &Path, config: &role::RoleConfig, role: Role, mo
         return Ok(None);
     }
     let host = crewforge_engine::debug::host(data_root)?;
-    if !host.is_ready(worktree).await.unwrap_or(false) {
+    if host.ready(worktree).await == (false, false) {
         return Ok(None);
     }
     host.grant(worktree).await.map(Some)

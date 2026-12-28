@@ -2,7 +2,7 @@
 //!
 //! 每次执行开始时发一个凭证，凭它认出是哪个工作区，执行结束就失效。模型看不到、也不能指定工作区。
 
-use super::{Host, Hold, ServiceState, page};
+use super::{Host, Hold, PhoneState, ServiceState, page};
 use anyhow::{Context, Result, bail};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -22,13 +22,15 @@ const PATIENCE: Duration = Duration::from_secs(50);
 const LOG_LINES: usize = 100;
 const BODY_LIMIT: usize = 1 << 20;
 
-const GUIDE: &str = "这些工具操作你这个工作区自己的产品服务和浏览器，和别的需求互不影响。改了界面或网页的行为，就用它们实际打开看一遍，再说做完了。\n\
-顺序：service_start 启动服务 → browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。\n\
-- 核对文字和数字用 browser_read；看布局、颜色、画布时才用 browser_screenshot。\n\
-- 编号来自最近一次 browser_read，页面变了要重新读。\n\
-- 改完代码：有热更新的直接重读；改了依赖或配置用 service_restart。服务起不来先看它给的日志，缺依赖就自己安装。\n\
-- 不要用命令自己另起一个服务，也不要用别的浏览器或脚本代替。\n\
-- 数据库等后端可能和别的需求共用，不要清空或批量改数据。测试账号自己在本地产品里注册。";
+const GUIDE: &str = "这些工具操作你这个工作区自己的产品和设备，和别的需求互不影响。改了界面或行为，就用它们实际打开看一遍，再说做完了。\n\
+- 数据库等后端可能和别的需求共用，不要清空或批量改数据。测试账号自己在本地产品里注册。\n\
+- 编号来自最近一次读到的内容，变了要重新读。核对文字和数字用读的，看布局、颜色时才截图。\n\
+- 不要用命令自己另起服务、模拟器或浏览器代替。";
+const WEB_GUIDE: &str = "\n网页：service_start 启动服务 → browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。\n\
+- 改完代码：有热更新的直接重读；改了依赖或配置用 service_restart。服务起不来先看它给的日志，缺依赖就自己安装。";
+const PHONE_GUIDE: &str = "\n手机应用：app_run 编译、装进本工作区的虚拟 iPhone 并打开 → app_read 读界面 → 按编号点、输入 → 再读一遍核对。\n\
+- 改完代码要再 app_run 一次才看得到。编译要几十秒到几分钟，先把要改的改完再编译；没编译过先看它给的错误，缺依赖就自己安装。\n\
+- 系统弹窗（比如要通知权限）也在 app_read 里，要先处理。";
 
 #[derive(Default)]
 pub(super) struct Entry {
@@ -59,9 +61,11 @@ impl Drop for Access {
 }
 
 impl Host {
-    /// 这个工作区能不能给模型用：项目写了启动命令，并且人确认过。
-    pub async fn is_ready(&self, worktree: &Path) -> Result<bool> {
-        Ok(!matches!(self.service_state(worktree).await?, ServiceState::NotSet | ServiceState::Unconfirmed { .. }))
+    /// 这个工作区能给模型用哪些：（网页，手机应用）。项目写了命令，并且人确认过才行；文件写坏了的那一项不给。
+    pub async fn ready(&self, worktree: &Path) -> (bool, bool) {
+        let web = self.service_state(worktree).await.is_ok_and(|s| !matches!(s, ServiceState::NotSet | ServiceState::Unconfirmed { .. }));
+        let phone = self.phone_state(worktree).is_ok_and(|s| !matches!(s, PhoneState::NotSet | PhoneState::Unconfirmed { .. }));
+        (web, phone)
     }
 
     /// 给一次执行发凭证。
@@ -108,13 +112,14 @@ async fn answer(host: &Arc<Host>, request: Request<Incoming>) -> Result<Response
     // 没有编号的是通知，不用回
     let Some(id) = message.get("id").filter(|id| !id.is_null()) else { return plain(StatusCode::ACCEPTED) };
     let params = &message["params"];
+    let (web, phone) = host.ready(&worktree).await;
     let outcome = match message["method"].as_str().unwrap_or_default() {
         "initialize" => json!({"result": {
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-03-26"),
-            "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": GUIDE,
+            "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": format!("{GUIDE}{}{}", if web { WEB_GUIDE } else { "" }, if phone { PHONE_GUIDE } else { "" }),
         }}),
         "ping" => json!({"result": {}}),
-        "tools/list" => json!({"result": {"tools": tools()}}),
+        "tools/list" => json!({"result": {"tools": tools().into_iter().filter(|t| if t["name"].as_str().is_some_and(|n| n.starts_with("app_")) { phone } else { web }).collect::<Vec<_>>()}}),
         "tools/call" => {
             let args = &params["arguments"];
             let result = match call(host, &worktree, params["name"].as_str().unwrap_or_default(), args).await {
@@ -153,6 +158,14 @@ fn tools() -> Vec<Value> {
         tool("browser_dialog", "处理页面弹出的提示框、确认框、输入框", json!({"accept": {"type": "boolean", "description": "true 是确定，false 是取消"}, "text": {"type": "string", "description": "输入框要填的内容"}}), &["accept"]),
         tool("browser_screenshot", "截当前看得见的画面，用来看布局、颜色和画布", json!({}), &[]),
         tool("browser_problems", "看上次查看以后的控制台报错和失败的请求", json!({}), &[]),
+        tool("app_run", "编译手机应用，装进本工作区的虚拟 iPhone 并打开；已经开着就换成新编译的。没编译过时返回输出", json!({}), &[]),
+        tool("app_read", "读手机当前界面：一行一项，每项都有编号，可以按编号操作", json!({}), &[]),
+        tool("app_tap", "点一项；读不到的东西看截图按坐标点", json!({"ref": {"type": "integer", "description": "app_read 给的编号"}, "x": {"type": "number", "description": "横坐标，和截图上的位置不同：先除以 1.5"}, "y": {"type": "number"}}), &[]),
+        tool("app_type", "把输入框的内容换成 text", json!({"ref": {"type": "integer", "description": "app_read 给的编号"}, "text": {"type": "string"}}), &["ref", "text"]),
+        tool("app_scroll", "滚动半屏，direction 是想看哪边的内容", json!({"direction": {"type": "string", "enum": ["down", "up", "left", "right"]}, "ref": {"type": "integer", "description": "只滚某个区域时，写其中一项的编号"}}), &["direction"]),
+        tool("app_home", "回到手机桌面", json!({}), &[]),
+        tool("app_screenshot", "截手机屏幕，用来看布局和颜色", json!({}), &[]),
+        tool("app_logs", "看编译输出和应用最近的日志", json!({}), &[]),
     ]
 }
 
@@ -167,16 +180,58 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
         match &args["ref"] {
             Value::Null if !required => Ok(None),
             // 模型有时把编号写成文字
-            v => Ok(Some(v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()).context("ref 要写 browser_read 给的编号")? as usize)),
+            v => Ok(Some(v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()).context("ref 要写最近一次读到的编号")? as usize)),
         }
     };
     let text = |name: &str| args[name].as_str().with_context(|| format!("要写 {name}"));
     if name.starts_with("browser_") {
         host.wait_for_person(worktree, PATIENCE).await?;
     }
+    if name.starts_with("app_") && !matches!(name, "app_run" | "app_logs") {
+        host.wait_for_hands(worktree, PATIENCE).await?;
+    }
     // 操作之后说明做了什么、页面现在怎么样
     let done = async |c: &super::Chrome, what: String| Ok(Reply::Text(format!("{what}\n{}", c.state().await?)));
     match name {
+        "app_run" => run_app(host, worktree).await.map(Reply::Text),
+        "app_read" => host.with_phone(worktree, async |h| h.read().await.map(Reply::Text)).await,
+        "app_tap" => {
+            let at = (args["x"].as_f64(), args["y"].as_f64());
+            let n = number(false)?;
+            host.with_phone(worktree, async |h| {
+                let what = match (n, at) {
+                    (Some(n), _) => h.tap(n).await?,
+                    (None, (Some(x), Some(y))) => {
+                        h.tap_at(x, y).await?;
+                        format!("({x}, {y})")
+                    }
+                    _ => bail!("写编号 ref，或坐标 x 和 y"),
+                };
+                Ok(Reply::Text(format!("点了 {what}\n{}", h.state().await?)))
+            })
+            .await
+        }
+        "app_type" => {
+            let (n, value) = (number(true)?.unwrap_or_default(), text("text")?);
+            host.with_phone(worktree, async |h| { let what = h.fill(n, value).await?; Ok(Reply::Text(format!("填好了 {what}\n{}", h.state().await?))) }).await
+        }
+        "app_scroll" => {
+            let (way, n) = (text("direction")?, number(false)?);
+            host.with_phone(worktree, async |h| { h.scroll(way, n).await?; Ok(Reply::Text(format!("滚好了，重新读看内容\n{}", h.state().await?))) }).await
+        }
+        "app_home" => host.with_phone(worktree, async |h| { h.home().await?; Ok(Reply::Text(h.state().await?)) }).await,
+        "app_screenshot" => host.with_phone(worktree, async |h| h.screenshot().await.map(Reply::Picture)).await,
+        "app_logs" => {
+            let state = match host.phone_state(worktree)? {
+                PhoneState::NotSet => "项目里没有编译命令".into(),
+                PhoneState::Unconfirmed { command } => format!("编译命令改过，要提出人在 Crewforge 里重新确认才能运行：{command}"),
+                PhoneState::Off => "没有打开".into(),
+                PhoneState::Working { step } => format!("正在{step}"),
+                PhoneState::Running => "正在运行".into(),
+                PhoneState::Failed { .. } => "上次没有成功".into(),
+            };
+            Ok(Reply::Text(format!("状态：{state}\n\n{}", host.phone_log(worktree, LOG_LINES).await?)))
+        }
         "service_start" | "service_restart" => start(host, worktree, name == "service_restart").await.map(Reply::Text),
         "service_stop" => {
             host.stop_service(worktree).await?;
@@ -254,5 +309,34 @@ async fn start(host: &Arc<Host>, worktree: &Path, again: bool) -> Result<String>
             Ok(format!("产品服务正在运行：{}{}", started.url, if started.moved { "\n原来的端口被别的程序占了，换了一个，以前的登录状态用不上了" } else { "" }))
         }
         Err(_) => Ok(format!("等了 {} 秒还没启动好，在后台接着启动。过一会再用 service_start 或 service_logs 看", PATIENCE.as_secs())),
+    }
+}
+
+/// 同 [`start`]：编译放在后台做。
+async fn run_app(host: &Arc<Host>, worktree: &Path) -> Result<String> {
+    if let PhoneState::Working { step } = host.phone_state(worktree)? {
+        // 已经在做，不排第二次
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        if matches!(host.phone_state(worktree)?, PhoneState::Working { .. }) {
+            return Ok(format!("还在{step}，过一会再用 app_run 或 app_logs 看"));
+        }
+        return finished(host, worktree);
+    }
+    let (background, at) = (host.clone(), worktree.to_path_buf());
+    let running = tokio::spawn(async move { background.run_app(&at).await });
+    match tokio::time::timeout(PATIENCE, running).await {
+        Ok(done) => {
+            done.context("运行中断了")??;
+            finished(host, worktree)
+        }
+        Err(_) => Ok(format!("等了 {} 秒还没好，在后台接着做。过一会再用 app_run 看", PATIENCE.as_secs())),
+    }
+}
+
+fn finished(host: &Host, worktree: &Path) -> Result<String> {
+    match host.phone_state(worktree)? {
+        PhoneState::Running => Ok("应用已经在虚拟 iPhone 上打开，用 app_read 看".into()),
+        PhoneState::Failed { why } => bail!("{why}"),
+        _ => bail!("应用没有打开，再试一次"),
     }
 }

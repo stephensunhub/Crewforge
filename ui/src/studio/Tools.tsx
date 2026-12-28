@@ -8,11 +8,11 @@ import { Diff } from "./Work";
 
 export type Tool = "changes" | "browser" | "terminal" | "simulator";
 /** `match` 用按键的位置认，不受输入法和 Shift 影响 */
-export const TOOLS: { tool: Tool; name: string; icon: string; keys: string; match?: (e: KeyboardEvent) => boolean; missing?: string }[] = [
+export const TOOLS: { tool: Tool; name: string; icon: string; keys: string; match: (e: KeyboardEvent) => boolean }[] = [
   { tool: "changes", name: "变更", icon: "changes", keys: "⇧⌘D", match: (e) => e.metaKey && e.shiftKey && e.code === "KeyD" },
   { tool: "browser", name: "浏览器", icon: "browser", keys: "⇧⌘B", match: (e) => e.metaKey && e.shiftKey && e.code === "KeyB" },
   { tool: "terminal", name: "终端", icon: "terminal", keys: "⌘J", match: (e) => e.metaKey && !e.shiftKey && e.code === "KeyJ" || e.ctrlKey && e.key === "`" },
-  { tool: "simulator", name: "iOS 模拟器", icon: "phone", keys: "", missing: "还没接入" },
+  { tool: "simulator", name: "iOS 模拟器", icon: "phone", keys: "⇧⌘S", match: (e) => e.metaKey && e.shiftKey && e.code === "KeyS" },
 ];
 
 export function ToolsPanel({ tabs, active, onOpen, onPick, onCloseTab, onClose, width, children }: {
@@ -44,8 +44,8 @@ export function ToolsPanel({ tabs, active, onOpen, onPick, onCloseTab, onClose, 
       {active === "" && (
         <div className="tools-list">
           {TOOLS.map((t) => (
-            <button key={t.tool} disabled={!!t.missing} onClick={() => onOpen(t.tool)}>
-              <StateIcon name={t.icon} /><span>{t.name}</span><span className="hint">{t.missing ?? t.keys}</span>
+            <button key={t.tool} onClick={() => onOpen(t.tool)}>
+              <StateIcon name={t.icon} /><span>{t.name}</span><span className="hint">{t.keys}</span>
             </button>
           ))}
         </div>

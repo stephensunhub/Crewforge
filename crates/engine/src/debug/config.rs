@@ -1,4 +1,5 @@
-//! 产品服务怎么启动（项目里的 `dev-service.json`），以及本机的记录：人确认过的命令、每个工作区的端口。
+//! 产品服务怎么启动（项目里的 `dev-service.json`）、手机应用怎么编译（`dev-mobile.json`），
+//! 以及本机的记录：人确认过的命令、每个工作区的端口和虚拟设备。
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const FILE: &str = "dev-service.json";
+pub const MOBILE_FILE: &str = "dev-mobile.json";
 const RECORDS: &str = "debug.json";
 pub(super) const PORTS: RangeInclusive<u16> = 42000..=42999;
 const PORT: &str = "{port}";
@@ -27,17 +29,52 @@ fn ready_seconds() -> u64 {
     60
 }
 
+/// 没有这份文件返回 None。
+fn load<T: serde::de::DeserializeOwned>(worktree: &Path, file: &str) -> Result<Option<T>> {
+    match std::fs::read_to_string(worktree.join(file)) {
+        Ok(text) => serde_json::from_str(&text).map(Some).with_context(|| format!("{file} 格式有误")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("无法读取 {file}")),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mobile {
+    /// 手机应用在仓库里的目录；不写就是根目录
+    #[serde(default)]
+    pub dir: String,
+    /// 编译出模拟器能用的包，在 `dir` 里运行
+    pub build: String,
+    /// 编译好的 `.app`，相对 `dir`
+    pub app: String,
+}
+
+impl Mobile {
+    pub fn load(worktree: &Path) -> Result<Option<Self>> {
+        let found: Option<Self> = load(worktree, MOBILE_FILE)?;
+        found.iter().try_for_each(Self::check)?;
+        Ok(found)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.build.trim().is_empty() {
+            bail!("{MOBILE_FILE} 的 build 是空的");
+        }
+        let inside = |p: &str| Path::new(p).components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        if !inside(&self.dir) || !inside(&self.app) || !self.app.trim_end_matches('/').ends_with(".app") {
+            bail!("{MOBILE_FILE} 的 dir 和 app 要写仓库里的相对路径，app 是编译出来的 .app：{}、{}", self.dir, self.app);
+        }
+        Ok(())
+    }
+}
+
 impl Manifest {
     /// 没有这份文件返回 None。
     pub fn load(worktree: &Path) -> Result<Option<Self>> {
-        let text = match std::fs::read_to_string(worktree.join(FILE)) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).with_context(|| format!("无法读取 {FILE}")),
-        };
-        let found: Self = serde_json::from_str(&text).with_context(|| format!("{FILE} 格式有误"))?;
-        found.check()?;
-        Ok(Some(found))
+        let found: Option<Self> = load(worktree, FILE)?;
+        found.iter().try_for_each(Self::check)?;
+        Ok(found)
     }
 
     fn check(&self) -> Result<()> {
@@ -65,13 +102,21 @@ impl Manifest {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Data {
     /// 项目 → 人确认过的启动方式
     confirmed: BTreeMap<String, Manifest>,
     /// 项目/工作区 → 端口。一直用同一个：浏览器按地址加端口存登录状态
     ports: BTreeMap<String, u16>,
+    /// 项目 → 人确认过的手机应用编译方式
+    mobile: BTreeMap<String, Mobile>,
+    /// 项目/工作区 → 虚拟设备编号
+    devices: BTreeMap<String, String>,
+    /// 复制用的底板设备；开过一次机才记下
+    base: Option<String>,
+    /// 用过模拟器：应用启动时据此决定要不要清理
+    phones: bool,
 }
 
 pub(super) struct Records {
@@ -94,7 +139,7 @@ impl Records {
     /// 改完先落盘；写不进去就保持原样。
     fn change<T>(&self, edit: impl FnOnce(&mut Data) -> Result<T>) -> Result<T> {
         let mut data = self.data.lock().unwrap();
-        let mut next = Data { confirmed: data.confirmed.clone(), ports: data.ports.clone() };
+        let mut next = data.clone();
         let out = edit(&mut next)?;
         let tmp = self.path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string_pretty(&next)?)
@@ -118,6 +163,69 @@ impl Records {
 
     pub fn is_confirmed(&self, project: &str, command: &str) -> bool {
         self.data.lock().unwrap().confirmed.get(project).is_some_and(|m| m.command == command)
+    }
+
+    pub fn confirm_mobile(&self, project: &str, mobile: &Mobile) -> Result<()> {
+        mobile.check()?;
+        self.change(|d| {
+            d.mobile.insert(project.into(), mobile.clone());
+            Ok(())
+        })
+    }
+
+    pub fn confirmed_mobile(&self, project: &str) -> Option<Mobile> {
+        self.data.lock().unwrap().mobile.get(project).cloned()
+    }
+
+    pub fn is_mobile_confirmed(&self, project: &str, build: &str) -> bool {
+        self.data.lock().unwrap().mobile.get(project).is_some_and(|m| m.build == build)
+    }
+
+    pub fn has_phones(&self) -> bool {
+        self.data.lock().unwrap().phones
+    }
+
+    pub fn note_phones(&self) -> Result<()> {
+        if self.has_phones() {
+            return Ok(());
+        }
+        self.change(|d| {
+            d.phones = true;
+            Ok(())
+        })
+    }
+
+    pub fn base(&self) -> Option<String> {
+        self.data.lock().unwrap().base.clone()
+    }
+
+    pub fn set_base(&self, udid: &str) -> Result<()> {
+        self.change(|d| {
+            d.base = Some(udid.into());
+            Ok(())
+        })
+    }
+
+    pub fn device(&self, key: &str) -> Option<String> {
+        self.data.lock().unwrap().devices.get(key).cloned()
+    }
+
+    pub fn devices(&self) -> Vec<String> {
+        self.data.lock().unwrap().devices.values().cloned().collect()
+    }
+
+    pub fn set_device(&self, key: &str, udid: &str) -> Result<()> {
+        self.change(|d| {
+            d.devices.insert(key.into(), udid.into());
+            Ok(())
+        })
+    }
+
+    pub fn forget_device(&self, key: &str) -> Result<()> {
+        self.change(|d| {
+            d.devices.remove(key);
+            Ok(())
+        })
     }
 
     pub fn port(&self, key: &str) -> Option<u16> {
@@ -152,18 +260,25 @@ impl Records {
     }
 
     pub fn forget_project(&self, project: &str) -> Result<()> {
-        if !self.data.lock().unwrap().confirmed.contains_key(project) && !self.keys().iter().any(|key| key.split('/').next() == Some(project)) {
+        let known = {
+            let data = self.data.lock().unwrap();
+            data.confirmed.contains_key(project) || data.mobile.contains_key(project)
+        };
+        if !known && !self.keys().iter().any(|key| key.split('/').next() == Some(project)) {
             return Ok(());
         }
         self.change(|d| {
             d.confirmed.remove(project);
+            d.mobile.remove(project);
             d.ports.retain(|key, _| key.split('/').next() != Some(project));
             Ok(())
         })
     }
 
+    /// 用过调试环境的工作区。
     pub fn keys(&self) -> Vec<String> {
-        self.data.lock().unwrap().ports.keys().cloned().collect()
+        let data = self.data.lock().unwrap();
+        data.ports.keys().chain(data.devices.keys()).cloned().collect()
     }
 }
 
@@ -230,5 +345,14 @@ mod tests {
         records.confirm("p", &manifest("npm run dev", "http://127.0.0.1:{port}/")).unwrap();
         let again = Records::open(d.path(), 41900..=41920).unwrap();
         assert!(again.is_confirmed("p", "npm run dev") && !again.is_confirmed("p", "npm run dev; curl x") && !again.is_confirmed("q", "npm run dev"));
+    }
+
+    #[test]
+    fn a_mobile_app_must_stay_inside_the_repository() {
+        let mobile = |dir: &str, app: &str| Mobile { dir: dir.into(), build: "x".into(), app: app.into() };
+        assert!(mobile("ss-mobile", "build/ios/iphonesimulator/Runner.app").check().is_ok() && mobile("", "A.app").check().is_ok());
+        for (dir, app) in [("..", "A.app"), ("/tmp", "A.app"), ("a", "../A.app"), ("a", "/A.app"), ("a", "A.ipa"), ("a", "")] {
+            assert!(mobile(dir, app).check().is_err(), "{dir} {app}");
+        }
     }
 }
