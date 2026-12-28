@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 430" width="760" height="430" font-family="sans-serif" font-size="13">
+<rect width="760" height="430" fill="#ffffff"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#8a8f98"/></marker></defs>
+<g fill="#f2f5fa" stroke="#4a6fa5">
+<rect x="30" y="30" width="170" height="50" rx="6"/>
+<rect x="295" y="30" width="170" height="50" rx="6"/>
+<rect x="560" y="30" width="170" height="50" rx="6"/>
+</g>
+<rect x="30" y="140" width="700" height="80" rx="8" fill="#ffffff" stroke="#4a6fa5"/>
+<g fill="#f2f5fa" stroke="#4a6fa5">
+<rect x="50" y="165" width="130" height="40" rx="6"/>
+<rect x="315" y="165" width="130" height="40" rx="6"/>
+<rect x="580" y="165" width="130" height="40" rx="6"/>
+</g>
+<g fill="#eef7f0" stroke="#4d8f62">
+<rect x="30" y="280" width="335" height="105" rx="8"/>
+<rect x="395" y="280" width="335" height="105" rx="8"/>
+</g>
+<g fill="#ffffff" stroke="#4d8f62">
+<rect x="45" y="320" width="140" height="48" rx="6"/>
+<rect x="210" y="320" width="140" height="48" rx="6"/>
+<rect x="410" y="320" width="140" height="48" rx="6"/>
+<rect x="575" y="320" width="140" height="48" rx="6"/>
+</g>
+<g fill="#1f2933" text-anchor="middle">
+<text x="115" y="60">需求 001 的 Claude</text>
+<text x="380" y="60">你（中间的浏览器页）</text>
+<text x="645" y="60">对话 v3 的 Claude</text>
+<text x="250" y="158" font-size="12">Crewforge 的调试模块</text>
+<text x="115" y="190">MCP 入口</text>
+<text x="380" y="190">工作区登记</text>
+<text x="645" y="190">操作记录</text>
+<text x="197" y="304">工作区 001</text>
+<text x="562" y="304">工作区 v3</text>
+<text x="115" y="349">Chrome</text>
+<text x="280" y="349">产品服务 :42001</text>
+<text x="480" y="349">Chrome</text>
+<text x="645" y="349">产品服务 :42002</text>
+</g>
+<g stroke="#8a8f98" fill="none" marker-end="url(#a)">
+<path d="M115 80 V165"/>
+<path d="M645 80 V112 H150 V165"/>
+<path d="M180 185 H315"/>
+<path d="M185 344 H210"/>
+<path d="M550 344 H575"/>
+<path d="M350 205 L220 280"/>
+<path d="M410 205 L540 280"/>
+</g>
+<path d="M380 80 V165" stroke="#8a8f98" fill="none" marker-start="url(#a)" marker-end="url(#a)"/>
+<path d="M445 185 H580" stroke="#8a8f98" fill="none" stroke-dasharray="5 4" marker-end="url(#a)"/>
+<text x="380" y="414" text-anchor="middle" fill="#8a8f98" font-size="12">实线：操作和画面；虚线：记录。每个工作区一个 Chrome、一个产品服务，互相看不到。</text>
+</svg>
