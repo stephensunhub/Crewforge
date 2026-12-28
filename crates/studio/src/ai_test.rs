@@ -203,7 +203,9 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
          - 一条一条测：满足前置、照步骤操作、逐项核对预期、做完清理，再测下一条。\n\
          - 不要改项目里的任何文件（改了也会被撤掉）；临时脚本、截图写到 {scratch}。你已经在项目的工作区里，不用先 cd。\n\
          - 拿不准的操作会被拦下，被拒绝了就换个办法或写“判断不了”。不要推送代码、不要改工作区以外的东西。\n\n\
-         回复里每条用例单独一行，格式固定：`C-编号：通过：实际看到的内容`、`C-编号：失败：看到的现象和哪里不符合`、`C-编号：判断不了：原因`。\
+         回复里每条用例单独一行，格式固定：`C-编号：通过：实际看到的内容；没核对：无`、`C-编号：失败：看到的现象和哪里不符合；没核对：……`、`C-编号：判断不了：原因；没核对：……`。\
+         预期常有好几项，要逐项核对，全部核对过、都符合才能写通过。“没核对”后面写预期里你没有实际看过的每一项（包括做不了的、忘了做的、只看了一部分的），一项都没有才写“无”；用例写明由别的用例核对的不算。\
+         有没核对的就回去补，补不了就写“判断不了”，不要写通过。都写在这一行里，不要另起一行补充。\
          写看到的实际数字和文字，不要只写“正常”“符合预期”；没有真的操作过就不能写通过。\n\
          测的时候发现产品打不开了、服务停了、浏览器工具连不上：已经测完的照写，剩下的不用逐条写，另起一行写 `{DOWN}：原因`，然后结束。只是某一条测不了时不要这样写。\n\n\
          要测的用例：\n\n{list}",
@@ -225,6 +227,17 @@ fn down(text: &str) -> Option<String> {
     })
 }
 
+/// 把行尾的“没核对：……”分出来；写“无”或没写是空。
+fn unchecked(note: &str) -> (String, String) {
+    const MARK: &str = "没核对";
+    let at = [format!("{MARK}："), format!("{MARK}:")].iter().filter_map(|m| note.rfind(m.as_str()).map(|i| (i, i + m.len()))).max();
+    let Some((start, end)) = at else { return (note.to_string(), String::new()) };
+    let ends = |c: char| c.is_whitespace() || "；;。．.，,｜|`".contains(c);
+    let left = note[end..].trim_matches(ends);
+    let left = if ["无", "没有", "暂无"].contains(&left) { "" } else { left };
+    (note[..start].trim_end_matches(ends).to_string(), left.to_string())
+}
+
 /// 回复里“C-编号：结论：现象”的各行；只认要测的用例，同一条写了多次取最后一次。
 fn parse(text: &str, ids: &[String]) -> BTreeMap<String, (String, String)> {
     let mut out = BTreeMap::new();
@@ -234,9 +247,18 @@ fn parse(text: &str, ids: &[String]) -> BTreeMap<String, (String, String)> {
         let rest = line[id.len()..].trim_start_matches(['：', ':', ' ']);
         let Some(result) = [PASSED, FAILED, UNSURE].into_iter().find(|r| rest.starts_with(r)) else { continue };
         let note = rest[result.len()..].trim_start_matches(['：', ':', '，', ',', ' ']).trim().to_string();
-        // 说不出看到了什么的“通过”不能算
-        let empty = result == PASSED && note.is_empty();
-        out.insert(id.clone(), if empty { (UNSURE.to_string(), "AI 写了通过，但没写看到了什么".to_string()) } else { (result.to_string(), note) });
+        let (note, unchecked) = unchecked(&note);
+        // 说不出看到了什么、或预期还有没核对的“通过”不能算
+        let one = if result == PASSED && !unchecked.is_empty() {
+            (UNSURE.to_string(), format!("AI 写了通过，但预期没有全部核对。没核对：{unchecked}。已看到：{note}"))
+        } else if result == PASSED && note.is_empty() {
+            (UNSURE.to_string(), "AI 写了通过，但没写看到了什么".to_string())
+        } else if unchecked.is_empty() {
+            (result.to_string(), note)
+        } else {
+            (result.to_string(), format!("{note}。没核对：{unchecked}"))
+        };
+        out.insert(id.clone(), one);
     }
     out
 }
@@ -274,6 +296,12 @@ mod tests {
         assert_eq!(r["C-小镇迷宫-030"], ("判断不了".to_string(), "浏览器打不开".to_string()));
         assert_eq!(r.len(), 3, "不在这次要测的不算");
         assert_eq!(parse("C-小镇迷宫-009：通过", &ids)["C-小镇迷宫-009"].0, "判断不了", "没写看到了什么不算通过");
+        let one = |line: &str| parse(line, &ids)["C-小镇迷宫-009"].clone();
+        assert_eq!(one("C-小镇迷宫-009：通过：看到 3 分；没核对：无。"), ("通过".to_string(), "看到 3 分".to_string()));
+        let (result, note) = one("C-小镇迷宫-009：通过：返回 200；没核对：英文界面、登录失效");
+        assert!(result == "判断不了" && note.contains("没核对：英文界面、登录失效") && note.contains("已看到：返回 200"), "{note}");
+        assert_eq!(one("C-小镇迷宫-009：失败：分数是 2；没核对: 英文界面"), ("失败".to_string(), "分数是 2。没核对：英文界面".to_string()));
+        assert_eq!(one("C-小镇迷宫-009：判断不了：后台没登录；没核对：无").1, "后台没登录");
         assert_eq!(down("C-小镇迷宫-009：通过：好\n- `环境不可用：8088 连不上`").as_deref(), Some("8088 连不上"));
         assert_eq!(down("C-小镇迷宫-009：判断不了：环境不可用"), None);
     }

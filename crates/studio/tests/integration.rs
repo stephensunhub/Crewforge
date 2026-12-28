@@ -112,7 +112,7 @@ open(t + '/count', 'w').write(str(n))
 asked = json.loads(line)['message']['content']
 asked = asked if isinstance(asked, str) else asked[0]['text']
 path = f'{t}/reply-{n}'
-text = open(path).read() if os.path.exists(path) else '\n'.join(f'{i}：通过：看到 {i}' for i in re.findall(r'^## (C-\S+)', asked, re.M))
+text = open(path).read() if os.path.exists(path) else '\n'.join(f'{i}：通过：看到 {i}；没核对：无' for i in re.findall(r'^## (C-\S+)', asked, re.M))
 if '产品停了' in text: os.remove(t + '/up')
 print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 'x'}))
 print(json.dumps({'type': 'result', 'subtype': 'success', 'is_error': False, 'result': text, 'usage': {}, 'total_cost_usd': 0.5}))
@@ -288,6 +288,10 @@ async fn a_batch_nobody_could_judge_says_nothing_about_the_cases() {
     assert!(f.test(all()).await.unwrap_err().to_string().contains("一条都判断不了：页面全白"));
     assert_eq!((f.asked().len(), f.result("C-下单-001").as_str()), (1, ""));
     // 只测一条时，判断不了就是这一条的结论
+    // 预期没全部核对的“通过”不算，也还会列在“没通过的”里等着重测
+    f.replies(&["C-下单-002：通过：看到已冻结；没核对：英文提示".into()]);
+    f.test(Scope::Case("C-下单-002".into()).into()).await.unwrap();
+    assert_eq!(f.result("C-下单-002"), "判断不了");
     f.replies(&["C-下单-001：判断不了：看不清".into()]);
     f.test(Scope::Case("C-下单-001".into()).into()).await.unwrap();
     assert_eq!(f.result("C-下单-001"), "判断不了");
