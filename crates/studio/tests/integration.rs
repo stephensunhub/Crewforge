@@ -245,7 +245,7 @@ async fn one_case_can_need_more_than_its_feature_and_order_is_followed() {
 async fn stopping_half_way_keeps_what_was_tested() {
     let mut f = fixture();
     f.up("up");
-    f.replies(&["C-下单-001：失败：余额没变\nC-下单-002：通过：看到已冻结\nC-下单-003：判断不了：打不开\n环境不可用：产品停了，8088 连不上".into()]);
+    f.replies(&["C-下单-001：失败：不符合：预期已冻结，实际余额没变\nC-下单-002：通过：看到已冻结\nC-下单-003：判断不了：打不开\n环境不可用：产品停了，8088 连不上".into()]);
     let error = f.test(all()).await.unwrap_err().to_string();
     assert!(error.contains("环境不可用：产品停了"), "{error}");
     assert_eq!(f.asked().len(), 1, "后面的批次不再开始");
@@ -295,6 +295,38 @@ async fn a_batch_nobody_could_judge_says_nothing_about_the_cases() {
     f.replies(&["C-下单-001：判断不了：看不清".into()]);
     f.test(Scope::Case("C-下单-001".into()).into()).await.unwrap();
     assert_eq!(f.result("C-下单-001"), "判断不了");
+}
+
+/// 写了失败却说不出哪里不符的不提 bug；测不了的那一项由人看过认可，AI 再测时以新的为准。
+#[tokio::test]
+async fn you_can_accept_what_the_ai_could_not_judge() {
+    let mut f = fixture();
+    f.up("up");
+    let one = |id: &str| -> Ask { Scope::Case(id.into()).into() };
+    f.replies(&["C-下单-001：失败：看到的都符合，只是没有老用户可测；没核对：老用户".into()]);
+    f.test(one("C-下单-001")).await.unwrap();
+    assert_eq!(f.result("C-下单-001"), "判断不了");
+    assert!(bugs::view(&f.project).unwrap().is_empty(), "不提误报的 bug");
+
+    let summary = f.last().summary;
+    ai_test::accept(&mut f.app, &f.project, "C-下单-001").unwrap();
+    let item = |f: &Fixture| cases::view(&f.app, &f.project).unwrap().groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-下单-001").unwrap().ai.clone();
+    let now = item(&f);
+    assert!(now.result == "通过" && now.human && now.note.contains("没核对：老用户"), "{now:?}");
+    assert_eq!(f.last().summary, summary, "认可一条不改上次测试的概况");
+    assert!(ai_test::accept(&mut f.app, &f.project, "C-下单-001").is_err() && ai_test::accept(&mut f.app, &f.project, "C-没有-001").is_err());
+    let left = integration::preview(&f.app, &f.project, &Ask { left: true, ..one("C-下单-001") }).await;
+    assert!(left.unwrap_err().to_string().contains("都通过了"), "只测剩下的时不再测它");
+
+    f.replies(&["C-下单-001：失败：不符合：预期冻结 100，实际 90；没核对：无".into()]);
+    f.test(one("C-下单-001")).await.unwrap();
+    let now = item(&f);
+    assert!(now.result == "失败" && !now.human);
+    let error = ai_test::accept(&mut f.app, &f.project, "C-下单-001").unwrap_err().to_string();
+    assert!(error.contains("B001"), "有没关闭的 bug 不能直接算通过：{error}");
+    bugs::close(&f.project, "B001").await.unwrap();
+    ai_test::accept(&mut f.app, &f.project, "C-下单-001").unwrap();
+    assert_eq!(f.result("C-下单-001"), "通过");
 }
 
 /// 架构师和测试各写一份、系统比对；你确认后才写进项目；检查命令运行不了的不写。

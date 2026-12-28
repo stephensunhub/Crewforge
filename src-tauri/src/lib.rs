@@ -110,6 +110,7 @@ pub fn run() {
             studio::studio_run_all_cases,
             studio::studio_ai_test,
             studio::studio_ai_preview,
+            studio::studio_case_accept,
             studio::studio_integration_draft,
             studio::studio_integration_enable,
             studio::studio_bugs,

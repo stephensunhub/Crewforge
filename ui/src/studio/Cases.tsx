@@ -55,10 +55,10 @@ const NEVER = "没测过";
 /** 筛选用的键：空字符串留给“全部” */
 const outcomes = (items: { result: string }[]): Outcome[] => KINDS.map((k) => ({ ...k, key: k.key || NEVER, n: items.filter((c) => kindOf(c) === k.key).length }));
 
-export function CasesPage({ cases, running, drafting, onPreview, onRun, onDraft, onEnable, onStop, onOpenUnit, onMigrate, onOpenRequirement }: {
+export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept, onDraft, onEnable, onStop, onOpenUnit, onMigrate, onOpenRequirement }: {
   cases: Cases; running: Running; /** 架构师或测试正在整理清单 */ drafting: boolean;
   onPreview: (scope: AiScope, left: boolean) => Promise<AiPreview>; onRun: (scope: AiScope, left: boolean, first: boolean) => void;
-  onDraft: (comment: string) => void; onEnable: () => void; onStop: () => void; onOpenUnit: () => void;
+  /** 你看过了，这条算通过 */ onAccept: (id: string) => void; onDraft: (comment: string) => void; onEnable: () => void; onStop: () => void; onOpenUnit: () => void;
   /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void;
 }) {
   const [requirement, setRequirement] = useState("");
@@ -81,7 +81,7 @@ export function CasesPage({ cases, running, drafting, onPreview, onRun, onDraft,
   const inScope = total.filter((c) => !requirement || c.requirements.includes(requirement));
   const none = inScope.some((c) => c.kind === "集成" && c.verify === "自动") ? (cases.integration.ready ? "" : "先整理集成测试清单") : "这里没有要 AI 测的用例";
   const busy = running?.layer === "unit" ? "正在跑单元测试，等它结束" : running ? "正在跑集成测试" : "";
-  const table = { busy: busy || (cases.integration.ready ? "" : "先整理集成测试清单"), picked, onPick: setPicked, onRun: (id: string) => setAsking({ case: id }), onOpenUnit };
+  const table = { busy: busy || (cases.integration.ready ? "" : "先整理集成测试清单"), picked, onPick: setPicked, onAccept, onRun: (id: string) => setAsking({ case: id }), onOpenUnit };
   return (
     <>
       <div className="center-head">
@@ -180,7 +180,7 @@ function Legacy({ docs, onMigrate, onOpen }: { docs: LegacyCases[]; onMigrate: (
 /** 这条用例靠什么得出结论 */
 const HOW = (c: ProjectCase) => (c.verify === "人工" ? "你来看" : c.kind === "单元" ? "单元测试" : c.surfaces.length > 0 ? `AI 测：${c.surfaces.join("、")}` : "AI 操作产品");
 
-function CaseTable({ items, busy, picked, onPick, onRun, onOpenUnit }: { items: ProjectCase[]; /** 现在不能跑的原因 */ busy: string; picked: string; onPick: (id: string) => void; onRun: (id: string) => void; onOpenUnit: () => void }) {
+function CaseTable({ items, busy, picked, onPick, onAccept, onRun, onOpenUnit }: { items: ProjectCase[]; /** 现在不能跑的原因 */ busy: string; picked: string; onPick: (id: string) => void; onAccept: (id: string) => void; onRun: (id: string) => void; onOpenUnit: () => void }) {
   return (
       <table className="md-table case-table">
         <thead><tr><th>编号</th><th>规则</th><th>怎么验证</th><th style={{ whiteSpace: "nowrap" }}>需求</th><th>结果</th><th></th></tr></thead>
@@ -195,13 +195,14 @@ function CaseTable({ items, busy, picked, onPick, onRun, onOpenUnit }: { items: 
                 <td>{HOW(c)}</td>
                 <td>{c.requirements.map((r) => <div key={r}>{r}</div>)}</td>
                 <td style={{ whiteSpace: "nowrap" }}>{c.result
-                  ? <span className={`nav-state ${s.tone}`} title={s.label}><StateIcon name={s.icon} label={s.label} /> {c.result}{at > 0 && ` ${short(at)}`}</span>
-                  : <span className="hint">{c.verify === "人工" ? "—" : "没测过"}</span>}</td>
+                  ? <span className={`nav-state ${s.tone}`} title={s.label}><StateIcon name={s.icon} label={s.label} /> {c.result}{c.kind !== "单元" && c.ai.human && "（你认可的）"}{at > 0 && ` ${short(at)}`}</span>
+                  : <span className="hint">{c.verify === "人工" ? "—" : "没测过"}</span>}
+                  {c.kind === "集成" && (c.result === "判断不了" || (c.result === "失败" && !c.bugs.some((b) => b.status !== "已关闭")) || (c.verify === "人工" && !c.result)) && <div><button className="link" onClick={(e) => { e.stopPropagation(); if (window.confirm(`${c.id} 算通过？\n\n${c.ai.note || "还没测过，按你自己看过的算。"}\n\n请先确认上面没核对的部分没有问题。之后 AI 再测这条，以新的结果为准。`)) onAccept(c.id); }}>我看过了，算通过</button></div>}</td>
                 <td style={{ whiteSpace: "nowrap" }}>{c.verify === "人工" ? null : c.kind === "单元"
                   ? <button className="link" onClick={(e) => { e.stopPropagation(); onOpenUnit(); }} title="由带编号的测试代码验证：在“单元测试”里跑整套，会顺带更新这里" aria-label={`${c.id}：去单元测试`}><StateIcon name="forward" /></button>
                   : <button className="link" disabled={!!busy} onClick={(e) => { e.stopPropagation(); onRun(c.id); }} title={busy || `只测这一条。${AI_HINT}`} aria-label={`让 AI 测 ${c.id}`}><StateIcon name="play" /></button>}</td>
               </tr>,
-              picked === c.id && <tr key={`${c.id}-body`}><td colSpan={6}><Md text={c.body} compact />{c.ai.note && <div className="hint">AI 看到的（{when(c.ai.at)}）：{c.ai.note}</div>}</td></tr>,
+              picked === c.id && <tr key={`${c.id}-body`}><td colSpan={6}><Md text={c.body} compact />{c.ai.note && <div className="hint">{c.ai.human ? "你认可的" : "AI 看到的"}（{when(c.ai.at)}）：{c.ai.note}</div>}</td></tr>,
             ];
           })}
         </tbody>

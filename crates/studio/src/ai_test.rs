@@ -23,6 +23,8 @@ pub const EVENT: &str = "ai_case_results";
 /// 开始测哪一批
 const BATCH: &str = "ai_batch";
 const DOWN: &str = "环境不可用";
+/// 人看过认可的；形状和 `ai_case_results` 一样，按时间和 AI 的结果排在一起
+pub(crate) const ACCEPTED: &str = "ai_case_accepted";
 pub const PASSED: &str = "通过";
 pub const FAILED: &str = "失败";
 pub const UNSURE: &str = "判断不了";
@@ -36,10 +38,29 @@ pub struct Verdict {
     pub note: String,
     /// 那次的时间（Unix 毫秒），没测过是 0
     pub at: i64,
+    /// 是人看过认可的，不是 AI 测的
+    pub human: bool,
+}
+
+/// 人看过了，算通过：AI 有的项在本地测不了，重测多少次都是“判断不了”。之后 AI 再测，以新的结果为准。
+pub fn accept(app: &mut AppData, project: &Project, case: &str) -> Result<()> {
+    let repo = crewforge_store::repo::Repo::open(&project.path)?;
+    if !repo.cases()?.iter().any(|c| c.id == case && c.kind == crewforge_store::repo::CaseKind::Integration) {
+        bail!("主分支上没有集成用例 {case}");
+    }
+    let now = latest(&events_of(app, project)?, case);
+    if now.result == PASSED {
+        bail!("{case} 已经是通过");
+    }
+    if let Some(bug) = repo.bugs()?.iter().find(|b| b.status != "已关闭" && crate::bugs::mentions_case(&b.case, case)) {
+        bail!("{case} 还有没关闭的 {}：是误报就先在 bug 页关掉它", bug.id);
+    }
+    let note = if now.result.is_empty() { "你看过，认可通过".to_string() } else { format!("你看过，认可通过。之前是{}：{}", now.result, now.note) };
+    app.append_event(ACCEPTED, Some(&project.id), json!({"results": {case: {"result": PASSED, "note": note}}}))
 }
 
 pub(crate) fn events_of(app: &AppData, project: &Project) -> Result<Vec<Event>> {
-    Ok(app.events()?.events.into_iter().filter(|e| e.kind == EVENT && e.project_id.as_deref() == Some(project.id.as_str())).collect())
+    Ok(app.events()?.events.into_iter().filter(|e| (e.kind == EVENT || e.kind == ACCEPTED) && e.project_id.as_deref() == Some(project.id.as_str())).collect())
 }
 
 /// 正在测第几批：“第 2 / 8 批：退款（用户端网页），12 条”；这一批已经有结果了是空。
@@ -203,9 +224,10 @@ fn instruction(manifest: &Manifest, batch: &Batch, scratch: &Path) -> String {
          - 一条一条测：满足前置、照步骤操作、逐项核对预期、做完清理，再测下一条。\n\
          - 不要改项目里的任何文件（改了也会被撤掉）；临时脚本、截图写到 {scratch}。你已经在项目的工作区里，不用先 cd。\n\
          - 拿不准的操作会被拦下，被拒绝了就换个办法或写“判断不了”。不要推送代码、不要改工作区以外的东西。\n\n\
-         回复里每条用例单独一行，格式固定：`C-编号：通过：实际看到的内容；没核对：无`、`C-编号：失败：看到的现象和哪里不符合；没核对：……`、`C-编号：判断不了：原因；没核对：……`。\
+         回复里每条用例单独一行，格式固定：`C-编号：通过：实际看到的内容；没核对：无`、`C-编号：失败：不符合：预期……，实际看到……；没核对：……`、`C-编号：判断不了：原因；没核对：……`。\
          预期常有好几项，要逐项核对，全部核对过、都符合才能写通过。“没核对”后面写预期里你没有实际看过的每一项（包括做不了的、忘了做的、只看了一部分的），一项都没有才写“无”；用例写明由别的用例核对的不算。\
-         有没核对的就回去补，补不了就写“判断不了”，不要写通过。都写在这一行里，不要另起一行补充。\
+         有没核对的就回去补，补不了就写“判断不了”，不要写通过。\
+         只有亲眼看到和预期不一样才写失败，并写出哪一条预期、实际是什么；没测完、测不了、看到的都符合只是有没核对的，都不是失败，写“判断不了”。失败会直接提 bug 给开发。都写在这一行里，不要另起一行补充。\
          写看到的实际数字和文字，不要只写“正常”“符合预期”；没有真的操作过就不能写通过。\n\
          测的时候发现产品打不开了、服务停了、浏览器工具连不上：已经测完的照写，剩下的不用逐条写，另起一行写 `{DOWN}：原因`，然后结束。只是某一条测不了时不要这样写。\n\n\
          要测的用例：\n\n{list}",
@@ -224,6 +246,14 @@ fn down(text: &str) -> Option<String> {
         let rest = l.trim().trim_start_matches(['-', '*', ' ', '`']).strip_prefix(DOWN)?;
         let why = rest.strip_prefix(['：', ':'])?.trim().trim_end_matches('`').trim();
         Some(if why.is_empty() { "AI 没写原因".into() } else { why.to_string() })
+    })
+}
+
+/// 写没写出哪里不符合。
+fn mismatch(note: &str) -> bool {
+    ["不符合：", "不符合:"].iter().filter_map(|m| note.split_once(m)).any(|(_, what)| {
+        let what = what.trim_matches(|c: char| c.is_whitespace() || "；;。．.，,｜|`".contains(c));
+        !what.is_empty() && !["无", "没有"].contains(&what)
     })
 }
 
@@ -248,11 +278,15 @@ fn parse(text: &str, ids: &[String]) -> BTreeMap<String, (String, String)> {
         let Some(result) = [PASSED, FAILED, UNSURE].into_iter().find(|r| rest.starts_with(r)) else { continue };
         let note = rest[result.len()..].trim_start_matches(['：', ':', '，', ',', ' ']).trim().to_string();
         let (note, unchecked) = unchecked(&note);
+        let against = mismatch(&note);
         // 说不出看到了什么、或预期还有没核对的“通过”不能算
         let one = if result == PASSED && !unchecked.is_empty() {
             (UNSURE.to_string(), format!("AI 写了通过，但预期没有全部核对。没核对：{unchecked}。已看到：{note}"))
         } else if result == PASSED && note.is_empty() {
             (UNSURE.to_string(), "AI 写了通过，但没写看到了什么".to_string())
+        } else if result == FAILED && !against {
+            // 没测完也写成失败的，不能当 bug 提出去
+            (UNSURE.to_string(), format!("AI 写了失败，但没写出哪里和预期不符，没有提 bug。它写的：{note}{}", if unchecked.is_empty() { String::new() } else { format!("。没核对：{unchecked}") }))
         } else if unchecked.is_empty() {
             (result.to_string(), note)
         } else {
@@ -277,7 +311,7 @@ pub fn latest(events: &[Event], case: &str) -> Verdict {
         .filter(|e| told_nothing(e).is_none())
         .find_map(|e| {
             let r = &e.data["results"][case];
-            Some(Verdict { result: r["result"].as_str()?.to_string(), note: r["note"].as_str().unwrap_or_default().to_string(), at: e.at })
+            Some(Verdict { result: r["result"].as_str()?.to_string(), note: r["note"].as_str().unwrap_or_default().to_string(), at: e.at, human: e.kind == ACCEPTED })
         })
         .unwrap_or_default()
 }
@@ -289,7 +323,7 @@ mod tests {
     #[test]
     fn each_case_line_is_read_and_others_are_ignored() {
         let ids = vec!["C-小镇迷宫-009".to_string(), "C-小镇迷宫-022".to_string(), "C-小镇迷宫-030".to_string()];
-        let text = "测完了。\n- C-小镇迷宫-009：通过：点现成问法后出现回答\n`C-小镇迷宫-022：失败：点重新开始后通关画面还在`\nC-小镇迷宫-030: 判断不了: 浏览器打不开\nC-别的-001：通过：不在这次要测的里\n总结：一条失败。";
+        let text = "测完了。\n- C-小镇迷宫-009：通过：点现成问法后出现回答\n`C-小镇迷宫-022：失败：不符合：预期回到起点，实际通关画面还在`\nC-小镇迷宫-030: 判断不了: 浏览器打不开\nC-别的-001：通过：不在这次要测的里\n总结：一条失败。";
         let r = parse(text, &ids);
         assert_eq!(r["C-小镇迷宫-009"], ("通过".to_string(), "点现成问法后出现回答".to_string()));
         assert_eq!(r["C-小镇迷宫-022"].0, "失败");
@@ -300,7 +334,11 @@ mod tests {
         assert_eq!(one("C-小镇迷宫-009：通过：看到 3 分；没核对：无。"), ("通过".to_string(), "看到 3 分".to_string()));
         let (result, note) = one("C-小镇迷宫-009：通过：返回 200；没核对：英文界面、登录失效");
         assert!(result == "判断不了" && note.contains("没核对：英文界面、登录失效") && note.contains("已看到：返回 200"), "{note}");
-        assert_eq!(one("C-小镇迷宫-009：失败：分数是 2；没核对: 英文界面"), ("失败".to_string(), "分数是 2。没核对：英文界面".to_string()));
+        assert_eq!(one("C-小镇迷宫-009：失败：不符合：预期 3 分，实际 2 分；没核对: 英文界面"), ("失败".to_string(), "不符合：预期 3 分，实际 2 分。没核对：英文界面".to_string()));
+        for hedged in ["C-小镇迷宫-009：失败：看到的都符合，只是没测完；没核对：老用户", "C-小镇迷宫-009：失败：不符合：无；没核对：老用户"] {
+            let (result, note) = one(hedged);
+            assert!(result == "判断不了" && note.contains("没有提 bug") && note.contains("没核对：老用户"), "{note}");
+        }
         assert_eq!(one("C-小镇迷宫-009：判断不了：后台没登录；没核对：无").1, "后台没登录");
         assert_eq!(down("C-小镇迷宫-009：通过：好\n- `环境不可用：8088 连不上`").as_deref(), Some("8088 连不上"));
         assert_eq!(down("C-小镇迷宫-009：判断不了：环境不可用"), None);

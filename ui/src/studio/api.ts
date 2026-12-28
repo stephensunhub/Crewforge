@@ -119,6 +119,7 @@ export const api = {
   /** 跑集成测试：把选中的集成用例交给测试角色，由 AI 逐条操作产品；和用例不一致就提 bug */
   aiTest: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean, first: boolean) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left, first }),
   aiPreview: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean) => invoke<AiPreview>("studio_ai_preview", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left }),
+  caseAccept: (projectId: string, id: string) => invoke<void>("studio_case_accept", { projectId, case: id }),
   integrationDraft: (projectId: string, comment: string) => invoke<void>("studio_integration_draft", { projectId, comment }),
   integrationEnable: (projectId: string) => invoke<void>("studio_integration_enable", { projectId }),
   bugs: (projectId: string) => invoke<BugItem[]>("studio_bugs", { projectId }),

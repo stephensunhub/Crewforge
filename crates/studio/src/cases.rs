@@ -137,6 +137,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     // 没有层的旧记录（两层混着跑的）、集成层的旧记录不用
     let runs: Vec<Event> = mine(EVENT).into_iter().filter(|e| e.data["layer"] == "unit").collect();
     let ai_runs = mine(crate::ai_test::EVENT);
+    let judged = crate::ai_test::events_of(app, project)?;
     let ai_last = ai_summary(&ai_runs);
     let ai_batch = crate::ai_test::batch_label(&events, &project.id);
     let integration = crate::integration::view(app, project)?;
@@ -164,7 +165,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
             .iter()
             .map(|c| {
                 let unit = last_result(&runs, &c.id);
-                let ai = crate::ai_test::latest(&ai_runs, &c.id);
+                let ai = crate::ai_test::latest(&judged, &c.id);
                 Item {
                     id: c.id.clone(),
                     title: c.title.clone(),

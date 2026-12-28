@@ -853,6 +853,16 @@ pub async fn studio_ai_preview(project_id: String, requirement: Option<String>, 
     integration::preview(&app, &project(&app, &project_id)?, &ask).await.map_err(text)
 }
 
+/// 人看过了，这条集成用例算通过。
+#[tauri::command]
+pub async fn studio_case_accept(handle: AppHandle, project_id: String, case: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    ai_test::accept(&mut app, &target, &case).map_err(text)?;
+    let _ = handle.emit("studio://changed", ());
+    Ok(())
+}
+
 /// 让架构师和测试各写一份集成测试清单（只看不改）。
 #[tauri::command]
 pub async fn studio_integration_draft(handle: AppHandle, studio: State<'_, Studio>, project_id: String, comment: String) -> Result<()> {
