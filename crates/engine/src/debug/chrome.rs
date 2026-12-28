@@ -41,6 +41,18 @@ pub(super) struct Refs {
     pub document: String,
     /// (元素, 给人看的那一行)
     pub lines: Vec<(i64, String)>,
+    /// 人操作过，编号作废了
+    pub touched: bool,
+}
+
+/// 页面画面的一帧，JPEG 的 base64。
+#[derive(Clone, Default)]
+struct Frame {
+    /// 整个进程里一直往上加：浏览器重开后，看画面的一方也不会等错
+    number: u64,
+    session: String,
+    ticket: i64,
+    data: Arc<str>,
 }
 
 /// Chrome 主动发来的消息（只有页面一类的）。
@@ -77,12 +89,15 @@ struct Link {
     problems: Mutex<VecDeque<String>>,
     /// 还没有结果的请求 → 地址
     requests: Mutex<HashMap<String, String>>,
+    frame: watch::Sender<Frame>,
 }
 
 pub struct Chrome {
     group: i32,
     link: Arc<Link>,
     pub(super) refs: Mutex<Refs>,
+    /// 正在传画面的标签页
+    casting: tokio::sync::Mutex<String>,
     exited: watch::Receiver<bool>,
 }
 
@@ -150,6 +165,12 @@ impl Link {
             "Fetch.requestPaused" => {
                 let (link, params, session) = (self.clone(), params.clone(), session.clone());
                 tokio::spawn(async move { link.judge(&session, &params).await });
+            }
+            "Page.screencastFrame" => {
+                static NUMBER: AtomicU64 = AtomicU64::new(1);
+                let (ticket, data) = (params["sessionId"].as_i64().unwrap_or(0), params["data"].as_str().unwrap_or_default().into());
+                self.frame.send_replace(Frame { number: NUMBER.fetch_add(1, Ordering::Relaxed), session, ticket, data });
+                return;
             }
             "Page.javascriptDialogOpening" => {
                 let text = |name: &str| params[name].as_str().unwrap_or_default().to_string();
@@ -317,6 +338,7 @@ impl Chrome {
             dialog: watch::channel(None).0,
             problems: Mutex::default(),
             requests: Mutex::default(),
+            frame: watch::channel(Frame::default()).0,
         });
         let reading = link.clone();
         tokio::spawn(async move {
@@ -344,7 +366,7 @@ impl Chrome {
             ended.close();
             tell.send_replace(true);
         });
-        let mut chrome = Self { group, link, refs: Mutex::default(), exited };
+        let chrome = Self { group, link, refs: Mutex::default(), casting: Default::default(), exited };
         if let Err(e) = chrome.connect().await {
             chrome.stop().await;
             return Err(e.context("浏览器没有启动成功"));
@@ -418,6 +440,45 @@ impl Chrome {
         Ok((tabs.last().context("没有打开着的标签页")?.session.clone(), tabs.len()))
     }
 
+    /// 比 `after` 新的一帧；画面几秒没变化返回 None。`after` 是 0 表示刚开始看，马上给现在的画面。
+    /// 取走一帧才让 Chrome 画下一帧：没人看就不画，看得慢也不积压。
+    pub async fn frame(&self, after: u64) -> Result<Option<(u64, Arc<str>)>> {
+        let (session, _) = self.tab()?;
+        let mut frames = self.link.frame.subscribe();
+        let mut after = after;
+        {
+            let mut casting = self.casting.lock().await;
+            if after == 0 || *casting != session {
+                after = after.max(frames.borrow().number);
+                if !casting.is_empty() {
+                    // 那个标签页可能已经关了，不用管
+                    let _ = self.link.send(Some(&casting), "Page.stopScreencast", json!({})).await;
+                }
+                self.link.send(Some(&session), "Page.startScreencast", json!({"format": "jpeg", "quality": 80, "maxWidth": SIZE.0, "maxHeight": SIZE.1})).await?;
+                *casting = session.clone();
+            }
+        }
+        let got = tokio::time::timeout(Duration::from_secs(3), frames.wait_for(|f| f.number > after && f.session == session)).await;
+        let frame = match got {
+            Ok(frame) => frame.context("浏览器已经关闭")?.clone(),
+            Err(_) => return Ok(None),
+        };
+        let link = self.link.clone();
+        tokio::spawn(async move {
+            // 标签页关了就不用回了
+            let _ = link.send(Some(&frame.session), "Page.screencastFrameAck", json!({"sessionId": frame.ticket})).await;
+        });
+        Ok(Some((frame.number, frame.data)))
+    }
+
+    /// 网址和标题；不经过页面，页面卡住或弹着框时也能看。
+    pub(super) async fn address_and_title(&self) -> Result<(String, String)> {
+        let target = self.link.tabs.borrow().last().map(|t| t.target.clone()).context("没有打开着的标签页")?;
+        let info = self.link.send(None, "Target.getTargetInfo", json!({"targetId": target})).await?["targetInfo"].clone();
+        let text = |name: &str| info[name].as_str().unwrap_or_default().to_string();
+        Ok((text("url"), text("title")))
+    }
+
     pub fn events(&self) -> broadcast::Receiver<Event> {
         self.link.events.subscribe()
     }
@@ -425,6 +486,11 @@ impl Chrome {
     /// 最近一次被拦下的地址，取走就清掉。
     pub fn take_blocked(&self) -> Option<String> {
         self.link.blocked.lock().unwrap().take()
+    }
+
+    /// 最近一次被拦下的地址，不清掉：留给模型看。
+    pub(super) fn last_blocked(&self) -> Option<String> {
+        self.link.blocked.lock().unwrap().clone()
     }
 
     /// 打开页面，等到加载完；加载时弹了框就先返回。
@@ -463,16 +529,17 @@ impl Chrome {
     }
 
     /// 先请它正常退出（登录状态才会写完），过一会还在就强制结束。
-    pub async fn stop(&mut self) {
+    pub async fn stop(&self) {
+        let mut exited = self.exited.clone();
         if *self.exited.borrow() {
             return;
         }
         // 关得太快可能来不及回应，看下面有没有退出就行
         let _ = tokio::time::timeout(GRACE, self.link.send(None, "Browser.close", json!({}))).await;
-        if tokio::time::timeout(GRACE, self.exited.wait_for(|done| *done)).await.is_err() {
+        if tokio::time::timeout(GRACE, exited.wait_for(|done| *done)).await.is_err() {
             proc_registry::stop_group(self.group, GRACE).await;
             // 发送的一方没了也算退出
-            let _ = self.exited.wait_for(|done| *done).await;
+            let _ = exited.wait_for(|done| *done).await;
         }
     }
 }

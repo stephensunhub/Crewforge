@@ -20,19 +20,37 @@ const GRACE: Duration = Duration::from_secs(3);
 
 type Logs = Arc<Mutex<VecDeque<String>>>;
 
-pub(super) struct Service {
-    group: i32,
+/// 给人和模型看的那一面：随时能看，不用等正在做的操作。
+#[derive(Clone)]
+pub(super) struct Shown {
     pub url: String,
     logs: Logs,
-    /// 退出后是说明，还在运行是 None
     exited: watch::Receiver<Option<String>>,
+}
+
+impl Shown {
+    /// 已经退出时返回说明。
+    pub fn exit(&self) -> Option<String> {
+        self.exited.borrow().clone()
+    }
+
+    pub fn log_tail(&self, lines: usize) -> String {
+        let logs = self.logs.lock().unwrap();
+        logs.iter().skip(logs.len().saturating_sub(lines)).cloned().collect::<Vec<_>>().join("\n")
+    }
+}
+
+pub(super) struct Service {
+    group: i32,
+    /// `exited` 退出后是说明，还在运行是 None
+    pub shown: Shown,
     /// 一直开着：Vite 等开发服务发现标准输入关了会自己退出
     _stdin: tokio::process::ChildStdin,
 }
 
 impl Service {
-    /// 启动并等到能打开。没成功时把它起的进程都结束掉，错误里带日志末尾。
-    pub async fn start(dir: &Path, manifest: &Manifest, port: u16) -> Result<Self> {
+    /// 只是运行起来，能不能打开由 [`Service::ready`] 等。
+    pub fn spawn(dir: &Path, manifest: &Manifest, port: u16) -> Result<Self> {
         let [program, flag, script] = command::shell(&manifest.command_on(port));
         let mut cmd = tokio::process::Command::new(program);
         cmd.args([flag, script])
@@ -61,36 +79,40 @@ impl Service {
             drop(registered);
             tell.send_replace(Some(how));
         });
-        let mut service = Self { group, url: manifest.url_on(port), logs, exited, _stdin: stdin };
-        if let Err(e) = service.ready(port, Duration::from_secs(manifest.ready_seconds)).await {
-            service.stop().await;
-            let tail = service.log_tail(TAIL);
-            bail!("{e:#}{}", if tail.is_empty() { "，没有任何输出".into() } else { format!("。日志末尾：\n{tail}") });
-        }
-        Ok(service)
+        Ok(Self { group, shown: Shown { url: manifest.url_on(port), logs, exited }, _stdin: stdin })
     }
 
-    async fn ready(&mut self, port: u16, limit: Duration) -> Result<()> {
+    /// 等到能打开。没成功时把它起的进程都结束掉，错误里带日志末尾。
+    pub async fn ready(&mut self, port: u16, limit: Duration) -> Result<()> {
+        if let Err(e) = self.wait(port, limit).await {
+            self.stop().await;
+            let tail = self.shown.log_tail(TAIL);
+            bail!("{e:#}{}", if tail.is_empty() { "，没有任何输出".into() } else { format!("。日志末尾：\n{tail}") });
+        }
+        Ok(())
+    }
+
+    async fn wait(&self, port: u16, limit: Duration) -> Result<()> {
         let deadline = Instant::now() + limit;
         loop {
-            if let Some(how) = self.exit() {
+            if let Some(how) = self.shown.exit() {
                 bail!("产品服务{how}");
             }
-            let last = match status(&self.url, port).await {
+            let last = match status(&self.shown.url, port).await {
                 Ok(code) if code < 500 => break,
                 Ok(code) => format!("返回 {code}"),
                 // 还没开始监听，接着等
                 Err(_) => "连不上".into(),
             };
             if Instant::now() >= deadline {
-                bail!("等了 {} 秒，{} 还是{last}", limit.as_secs(), self.url);
+                bail!("等了 {} 秒，{} 还是{last}", limit.as_secs(), self.shown.url);
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         // 打得开还不够：要确认是我们刚启动的这一组在监听，不然可能测到别的工作区
         let listeners = listeners(port).await?;
         if listeners.is_empty() {
-            bail!("{} 打得开，但查不出是哪个程序在监听", self.url);
+            bail!("{} 打得开，但查不出是哪个程序在监听", self.shown.url);
         }
         if let Some(other) = listeners.iter().find(|pid| unsafe { libc::getpgid(**pid) } != self.group) {
             bail!("端口 {port} 上监听的进程 {other} 不是这次启动的那一组：命令把服务放到了后台，或端口被别的程序抢了。启动命令要一直在前台运行");
@@ -98,29 +120,19 @@ impl Service {
         Ok(())
     }
 
-    /// 已经退出时返回说明。
-    pub fn exit(&self) -> Option<String> {
-        self.exited.borrow().clone()
-    }
-
-    pub fn log_tail(&self, lines: usize) -> String {
-        let logs = self.logs.lock().unwrap();
-        logs.iter().skip(logs.len().saturating_sub(lines)).cloned().collect::<Vec<_>>().join("\n")
-    }
-
     /// 先请整组退出，过一会还在的强制结束。
     pub async fn stop(&mut self) {
-        if self.exit().is_none() {
+        if self.shown.exit().is_none() {
             proc_registry::stop_group(self.group, GRACE).await;
             // 发送的一方没了也算退出
-            let _ = self.exited.wait_for(|how| how.is_some()).await;
+            let _ = self.shown.exited.wait_for(|how| how.is_some()).await;
         }
     }
 }
 
 impl Drop for Service {
     fn drop(&mut self) {
-        if self.exit().is_none() {
+        if self.shown.exit().is_none() {
             proc_registry::kill_now(self.group);
         }
     }

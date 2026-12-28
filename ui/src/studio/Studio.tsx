@@ -17,6 +17,7 @@ import { SessionList, SessionPage } from "./Sessions";
 import { UnitTests } from "./UnitTests";
 import { BugsPage, CasesPage, migration, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
+import { BrowserPage } from "./Browser";
 import { TerminalPanel } from "./Terminal";
 import { TidyPage } from "./Tidy";
 import { CompanyManager } from "./Companies";
@@ -76,6 +77,7 @@ const ICONS = {
   spec: "M3 4l1.2 1.2L6.5 3M3 10l1.2 1.2L6.5 9M9 4h4.5M9 10h4.5",
   doc: "M4 2h5l3 3v9H4zM9 2v3h3M6 8.5h4M6 11h4",
   terminal: "M2.5 3h11v10h-11zM4.8 6.2 6.8 8l-2 1.8M8.2 10h3",
+  browser: "M2 3h12v10H2zM2 6h12M4 4.5h.01M6 4.5h.01",
   folder: "M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z",
   company: "M3 14V3h6v11M9 6.5h4V14M2 14h12M5 5.5h2M5 8h2M5 10.5h2",
   model: "M8 2l5 3v6l-5 3-5-3V5zM3 5l5 3 5-3M8 8v6",
@@ -139,6 +141,8 @@ export default function Studio() {
   const [entries, setEntries] = useState<Entry[]>([]);
   const [resumable, setResumable] = useState<ResumeTarget[]>([]);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  /** 中间区域显示浏览器页，盖住原来的内容 */
+  const [browserOpen, setBrowserOpen] = useState(false);
   /** 右侧窗口的宽度：拖中间和右侧之间的分隔线改，记住；没拖过是 0（按默认规则） */
   const [chatWidth, setChatWidth] = useState(() => Number(remembered("studio.chatWidth", "0")) || 0);
   const dragChat = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -371,6 +375,8 @@ export default function Studio() {
   const stdPicked = shown.startsWith(STD) ? shown.slice(STD.length) : null;
   const casPicked = shown.startsWith(CAS) ? shown.slice(CAS.length) : null;
   const bugPicked = shown.startsWith(BUG) ? shown.slice(BUG.length) : null;
+  // 点开别的内容时浏览器页让位；只是换需求、换对话就跟着换
+  useEffect(() => { if (shown !== "req" || tab === "总体设计" || tab === "会话") setBrowserOpen(false); }, [shown, tab]);
   const tidyPicked = shown === TIDY;
   const flowPicked = shown === FLOW;
   const [showDropped, setShowDropped] = useState(() => remembered("crewforge.showDropped", "0") === "1");
@@ -424,6 +430,13 @@ export default function Studio() {
   if (terminalOpen) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
   const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
+  // 浏览器页跟着正在看的那个：右边是对话就是对话的工作区，否则和终端一样
+  const chatWorkspace = chatShown && !archChat && mode === "vibe" ? chat?.view.id ?? "" : "";
+  const browserWorkspace = tab === "目录" && workspace ? workspace : chatWorkspace || terminalWorkspace;
+  const draftService = () => {
+    openChat();
+    void act(() => api.chatSend(projectId, "在仓库根目录写 dev-service.json，让 Crewforge 能给每个工作区各自启动一份产品来调试网页。只写这一份，不改别的，除非端口写死了改不了。\n\n格式：{\"command\": \"…\", \"url\": \"http://127.0.0.1:{port}/\", \"ready_seconds\": 60}\n- command 是启动开发服务的命令，在仓库根目录运行，一直在前台，不能放到后台。\n- 端口由 Crewforge 分配：写成 {port}，环境变量 PORT 也是它。不能写死端口，被占用时要直接报错，不要自己换一个。\n- url 只能是本机地址，端口写 {port}。\n- 需要后端的，连本机已经在运行的那一份，或用项目自己的脚本一起启动。\n- 不用自己启动来试：我确认命令之后 Crewforge 会启动。\n\n写完告诉我启动命令是什么、要不要先装依赖或先启动别的服务。"));
+  };
   const workspaceLabel = workspace ? (workspace.startsWith("v") ? "对话分支" : `需求 ${workspace} 的分支`) : "项目主目录";
 
   return (
@@ -449,6 +462,7 @@ export default function Studio() {
           <button className={`icon-btn ${inbox ? "on" : ""}`} onClick={() => setInbox((v) => !v)} title="待你处理" aria-label="待你处理">
             <Icon name="bell" />{waiting > 0 && <span className="count">{waiting}</span>}
           </button>
+          <button className={`icon-btn ${browserOpen && !page ? "on" : ""}`} disabled={!project || project.importing} onClick={() => { setPage(""); setBrowserOpen((v) => page ? true : !v); }} title={browserOpen ? "关掉浏览器页" : "浏览器：看当前需求或对话自己的页面"} aria-label="浏览器"><Icon name="browser" /></button>
           <button className={`icon-btn ${terminalOpen ? "on" : ""}`} onClick={() => { setPage(""); setTerminalOpen((v) => !v); }} title={terminalOpen ? "收起终端（Ctrl+`）" : "打开终端（Ctrl+`）"} aria-label="终端"><Icon name="terminal" /></button>
           <button className={`icon-btn ${rightOpen ? "on" : ""}`} onClick={() => setRightOpen((v) => !v)} title={rightOpen ? "收起对话窗口" : "打开对话窗口"} aria-label="对话窗口"><Icon name="right" /></button>
         </div>
@@ -625,6 +639,9 @@ export default function Studio() {
                 {/* 公司和项目的管理只在“公司和项目”弹窗里 */}
                 {(!company || ownProjects.length === 0) && <button className="btn primary" onClick={() => setCompanyMenu(true)} title="打开“公司和项目”" aria-label="打开公司和项目"><StateIcon name="plus" /> {!company ? "新公司" : "新项目"}</button>}
               </div>
+            ) : browserOpen && !project.importing ? (
+              <BrowserPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace}
+                label={browserWorkspace ? (browserWorkspace.startsWith("v") ? `对话 ${browserWorkspace}` : `需求 ${browserWorkspace}`) : "浏览器"} onDraft={draftService} onClose={() => setBrowserOpen(false)} />
             ) : project.importing ? (importing
               ? <ImportPage key={`${project.id}/${importing.view.state.step}/${importing.view.state.base}`} detail={importing} live={lives[`${project.id}/${IMPORT}`] ?? QUIET}
                   onConfirm={(c) => act(() => api.importConfirm(project.id, c))}

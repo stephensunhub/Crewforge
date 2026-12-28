@@ -89,7 +89,7 @@ async fn two_real_developers_debug_their_own_pages_at_the_same_time() {
     git(&project.path, &["commit", "-q", "-m", "计数器"]);
     let at = |name: &str| WorkspaceManager::new(&root).worktree_path(&project.path, name);
     let host = debug::host(&root).unwrap();
-    host.confirm(&at("v1"), command).unwrap();
+    host.confirm(&at("v1"), &debug::Manifest::load(&project.path).unwrap().unwrap()).unwrap();
 
     tokio::join!(fix(&root, &project, "v1", "甲的计数器"), fix(&root, &project, "v2", "乙的计数器"));
 

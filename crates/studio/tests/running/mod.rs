@@ -18,7 +18,7 @@ pub async fn start(root: &Path, repo: &Path, name: &str, port: u16) -> Running {
     let command = "exec python3 -m http.server {port} --bind 127.0.0.1";
     std::fs::write(worktree.join(debug::FILE), serde_json::json!({"command": command, "url": "http://127.0.0.1:{port}/"}).to_string()).unwrap();
     let host = debug::host(root).unwrap();
-    host.confirm(&worktree, command).unwrap();
+    host.confirm_shown(&worktree, command).unwrap();
     let url = host.start_service(&worktree).await.unwrap().url;
     let port = url.trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
     let profile = root.join("browser").join(project).join(name);

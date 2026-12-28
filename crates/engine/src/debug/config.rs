@@ -68,8 +68,8 @@ impl Manifest {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Data {
-    /// 项目 → 人确认过的命令原文
-    confirmed: BTreeMap<String, String>,
+    /// 项目 → 人确认过的启动方式
+    confirmed: BTreeMap<String, Manifest>,
     /// 项目/工作区 → 端口。一直用同一个：浏览器按地址加端口存登录状态
     ports: BTreeMap<String, u16>,
 }
@@ -104,15 +104,20 @@ impl Records {
         Ok(out)
     }
 
-    pub fn confirm(&self, project: &str, command: &str) -> Result<()> {
+    pub fn confirm(&self, project: &str, manifest: &Manifest) -> Result<()> {
+        manifest.check()?;
         self.change(|d| {
-            d.confirmed.insert(project.into(), command.into());
+            d.confirmed.insert(project.into(), manifest.clone());
             Ok(())
         })
     }
 
+    pub fn confirmed(&self, project: &str) -> Option<Manifest> {
+        self.data.lock().unwrap().confirmed.get(project).cloned()
+    }
+
     pub fn is_confirmed(&self, project: &str, command: &str) -> bool {
-        self.data.lock().unwrap().confirmed.get(project).is_some_and(|c| c == command)
+        self.data.lock().unwrap().confirmed.get(project).is_some_and(|m| m.command == command)
     }
 
     pub fn port(&self, key: &str) -> Option<u16> {
@@ -222,7 +227,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let records = Records::open(d.path(), 41900..=41920).unwrap();
         assert!(!records.is_confirmed("p", "npm run dev"));
-        records.confirm("p", "npm run dev").unwrap();
+        records.confirm("p", &manifest("npm run dev", "http://127.0.0.1:{port}/")).unwrap();
         let again = Records::open(d.path(), 41900..=41920).unwrap();
         assert!(again.is_confirmed("p", "npm run dev") && !again.is_confirmed("p", "npm run dev; curl x") && !again.is_confirmed("q", "npm run dev"));
     }

@@ -6,16 +6,19 @@
 mod chrome;
 mod config;
 mod mcp;
+mod person;
 mod page;
 mod service;
 
 pub use chrome::{Chrome, Dialog, Event};
 pub use config::{FILE, Manifest};
 pub use mcp::{Access, TOOL_PREFIX};
+pub use person::{Go, Input, Overview, PageState};
 
 use anyhow::{Context, Result, bail};
 use config::Records;
-use service::Service;
+use serde::Serialize;
+use service::{Service, Shown};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,11 +29,14 @@ use std::time::{Duration, Instant};
 const MAX_BROWSERS: usize = 3;
 /// 没人用多久后关掉
 const IDLE: Duration = Duration::from_secs(600);
+/// 多久没来取画面就算没人看了
+const WATCHING: Duration = Duration::from_secs(10);
 const CHROME: &str = "tools/chrome-for-testing/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
 const PROFILES: &str = "browser";
 
 /// 产品服务现在怎么样。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ServiceState {
     /// 项目里没有 `dev-service.json`
     NotSet,
@@ -39,6 +45,8 @@ pub enum ServiceState {
     Stopped,
     Starting,
     Running { url: String },
+    /// 没启动成功
+    Failed { why: String },
     /// 启动后自己退出了
     Exited { how: String },
 }
@@ -53,7 +61,7 @@ pub struct Started {
 #[derive(Default)]
 struct Live {
     service: Option<Service>,
-    chrome: Option<Chrome>,
+    chrome: Option<Arc<Chrome>>,
     /// 工作区已经删了，不能再启动
     gone: bool,
 }
@@ -65,6 +73,13 @@ struct Space {
     holds: AtomicUsize,
     used: Mutex<Instant>,
     starting: AtomicBool,
+    /// 下面几项不用等 `live`：正在启动或操作时也能看、人也能操作
+    service: Mutex<Option<Shown>>,
+    failed: Mutex<Option<String>>,
+    chrome: Mutex<Option<Arc<Chrome>>>,
+    /// 人最近一次操作页面、最近一次看画面
+    person: Mutex<Option<Instant>>,
+    watched: Mutex<Option<Instant>>,
     /// 每要求停一次加一：正在等服务启动的看到变化就放弃
     stops: tokio::sync::watch::Sender<u64>,
 }
@@ -88,7 +103,9 @@ impl Space {
     }
 
     fn idle_for(&self) -> Option<Duration> {
-        (self.holds.load(Ordering::SeqCst) == 0).then(|| self.used.lock().unwrap().elapsed())
+        // 有人正看着画面也算在用
+        let watched = self.watched.lock().unwrap().is_some_and(|at| at.elapsed() < WATCHING);
+        (self.holds.load(Ordering::SeqCst) == 0 && !watched).then(|| self.used.lock().unwrap().elapsed())
     }
 }
 
@@ -158,9 +175,23 @@ pub async fn release_project(root: &Path, worktrees: &Path) -> Result<()> {
 }
 
 impl Host {
-    /// 人确认了这个项目的启动命令。传人看到的原文：之后文件里的和它不一样就不运行。
-    pub fn confirm(&self, worktree: &Path, command: &str) -> Result<()> {
-        self.records.confirm(project_of(&key(worktree)?), command)
+    /// 人确认了这个项目的启动方式：之后哪个工作区里的命令和它不一样就不运行。
+    pub fn confirm(&self, worktree: &Path, manifest: &Manifest) -> Result<()> {
+        self.records.confirm(project_of(&key(worktree)?), manifest)
+    }
+
+    /// 人在界面上看着这条命令点了确认。点的时候文件又变了就不算。
+    pub fn confirm_shown(&self, worktree: &Path, command: &str) -> Result<()> {
+        let manifest = Manifest::load(worktree)?.with_context(|| format!("工作区里没有 {FILE} 了"))?;
+        if manifest.command != command {
+            bail!("启动命令刚刚又变了，看过新的再确认：{}", manifest.command);
+        }
+        self.confirm(worktree, &manifest)
+    }
+
+    /// 这个工作区用的启动方式。工作区里还没有这份文件（建得早，主分支后来才加）就用确认过的。
+    fn manifest(&self, key: &str, worktree: &Path) -> Result<Option<Manifest>> {
+        Ok(Manifest::load(worktree)?.or_else(|| self.records.confirmed(project_of(key))))
     }
 
     pub fn hold(&self, worktree: &Path) -> Result<Hold> {
@@ -172,21 +203,26 @@ impl Host {
     pub async fn service_state(&self, worktree: &Path) -> Result<ServiceState> {
         let key = key(worktree)?;
         let space = self.spaces.lock().unwrap().get(&key).cloned();
-        if space.as_ref().is_some_and(|s| s.starting.load(Ordering::SeqCst)) {
-            return Ok(ServiceState::Starting);
+        if let Some(space) = &space {
+            if space.starting.load(Ordering::SeqCst) {
+                return Ok(ServiceState::Starting);
+            }
+            if space.failed.lock().unwrap().is_none()
+                && let Some(service) = space.service.lock().unwrap().as_ref()
+            {
+                return Ok(match service.exit() {
+                    None => ServiceState::Running { url: service.url.clone() },
+                    Some(how) => ServiceState::Exited { how },
+                });
+            }
         }
-        if let Some(space) = space
-            && let Some(service) = &space.live.lock().await.service
-        {
-            return Ok(match service.exit() {
-                None => ServiceState::Running { url: service.url.clone() },
-                Some(how) => ServiceState::Exited { how },
-            });
-        }
-        Ok(match Manifest::load(worktree)? {
+        Ok(match self.manifest(&key, worktree)? {
             None => ServiceState::NotSet,
             Some(m) if !self.records.is_confirmed(project_of(&key), &m.command) => ServiceState::Unconfirmed { command: m.command },
-            Some(_) => ServiceState::Stopped,
+            Some(_) => match space.and_then(|s| s.failed.lock().unwrap().clone()) {
+                Some(why) => ServiceState::Failed { why },
+                None => ServiceState::Stopped,
+            },
         })
     }
 
@@ -223,19 +259,26 @@ impl Host {
             bail!("这个工作区已经结束了");
         }
         space.touch();
-        if let Some(service) = live.service.as_ref().filter(|s| s.exit().is_none()) {
-            return Ok(Started { url: service.url.clone(), moved: false });
+        if let Some(service) = live.service.as_ref().filter(|s| s.shown.exit().is_none()) {
+            return Ok(Started { url: service.shown.url.clone(), moved: false });
         }
         live.service = None;
-        let manifest = Manifest::load(worktree)?.with_context(|| format!("项目里还没有 {FILE}，不知道怎么启动产品服务"))?;
+        let manifest = self.manifest(key, worktree)?.with_context(|| format!("项目里还没有 {FILE}，不知道怎么启动产品服务"))?;
         if !self.records.is_confirmed(project_of(key), &manifest.command) {
             bail!("启动命令还没有经过提出人确认（新写的，或确认后改过），不能运行：{}", manifest.command);
         }
         space.starting.store(true, Ordering::SeqCst);
         let _starting = Starting(&space.starting);
         let (port, moved) = self.records.assign(key)?;
-        let service = Service::start(worktree, &manifest, port).await?;
-        let url = service.url.clone();
+        *space.failed.lock().unwrap() = None;
+        let mut service = Service::spawn(worktree, &manifest, port)?;
+        // 先给人看：启动时也能看日志
+        *space.service.lock().unwrap() = Some(service.shown.clone());
+        if let Err(e) = service.ready(port, Duration::from_secs(manifest.ready_seconds)).await {
+            *space.failed.lock().unwrap() = Some(format!("{e:#}"));
+            return Err(e);
+        }
+        let url = service.shown.url.clone();
         live.service = Some(service);
         space.touch();
         Ok(Started { url, moved })
@@ -245,19 +288,20 @@ impl Host {
         let space = self.spaces.lock().unwrap().get(&key(worktree)?).cloned();
         if let Some(space) = space {
             space.ask_to_stop();
-            if let Some(mut service) = space.live.lock().await.service.take() {
+            let mut live = space.live.lock().await;
+            if let Some(mut service) = live.service.take() {
                 service.stop().await;
             }
+            *space.service.lock().unwrap() = None;
+            *space.failed.lock().unwrap() = None;
         }
         Ok(())
     }
 
     /// 最近的日志；没有启动过是空的。
-    pub async fn service_log(&self, worktree: &Path, lines: usize) -> Result<String> {
+    pub fn service_log(&self, worktree: &Path, lines: usize) -> Result<String> {
         let space = self.spaces.lock().unwrap().get(&key(worktree)?).cloned();
-        let Some(space) = space else { return Ok(String::new()) };
-        let live = space.live.lock().await;
-        Ok(live.service.as_ref().map(|s| s.log_tail(lines)).unwrap_or_default())
+        Ok(space.and_then(|s| s.service.lock().unwrap().as_ref().map(|s| s.log_tail(lines))).unwrap_or_default())
     }
 
     /// 用这个工作区的浏览器；没开就先开。产品服务要在运行：浏览器只能打开它的地址。
@@ -269,8 +313,8 @@ impl Host {
             bail!("这个工作区已经结束了");
         }
         let url = match &live.service {
-            Some(service) => match service.exit() {
-                None => service.url.clone(),
+            Some(service) => match service.shown.exit() {
+                None => service.shown.url.clone(),
                 Some(how) => bail!("产品服务{how}，先重新启动"),
             },
             None => bail!("产品服务还没有启动，先启动它"),
@@ -278,7 +322,7 @@ impl Host {
         space.touch();
         // 换过端口的要重开：浏览器只认启动时的地址
         if live.chrome.as_ref().is_some_and(|c| !c.is_open() || !url.starts_with(c.origin()))
-            && let Some(mut old) = live.chrome.take()
+            && let Some(old) = live.chrome.take()
         {
             old.stop().await;
         }
@@ -289,7 +333,8 @@ impl Host {
             if !program.is_file() {
                 bail!("还没有调试用的浏览器：把 Chrome for Testing 的 chrome-mac-arm64 文件夹放进 {}", self.root.join("tools/chrome-for-testing").display());
             }
-            live.chrome = Some(Chrome::start(&program, &self.root.join(PROFILES).join(&key), &url).await?);
+            live.chrome = Some(Arc::new(Chrome::start(&program, &self.root.join(PROFILES).join(&key), &url).await?));
+            *space.chrome.lock().unwrap() = live.chrome.clone();
         }
         let done = work(live.chrome.as_ref().context("浏览器没有开起来")?).await;
         space.touch();
@@ -315,8 +360,9 @@ impl Host {
         idle.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
         for (_, space) in idle {
             if let Ok(mut live) = space.live.try_lock()
-                && let Some(mut chrome) = live.chrome.take()
+                && let Some(chrome) = live.chrome.take()
             {
+                space.chrome.lock().unwrap().take();
                 chrome.stop().await;
                 return Ok(());
             }
@@ -335,7 +381,7 @@ impl Host {
             // 正在启动或操作的不算闲置
             let Ok(mut live) = space.live.try_lock() else { continue };
             if space.idle_for().is_some_and(|t| t >= limit) {
-                shut(&mut live).await;
+                shut(&space, &mut live).await;
             }
         }
     }
@@ -345,7 +391,20 @@ impl Host {
             .lock()
             .unwrap()
             .entry(key.into())
-            .or_insert_with(|| Arc::new(Space { live: Default::default(), holds: AtomicUsize::new(0), used: Mutex::new(Instant::now()), starting: AtomicBool::new(false), stops: Default::default() }))
+            .or_insert_with(|| {
+                Arc::new(Space {
+                    live: Default::default(),
+                    holds: AtomicUsize::new(0),
+                    used: Mutex::new(Instant::now()),
+                    starting: AtomicBool::new(false),
+                    service: Default::default(),
+                    failed: Default::default(),
+                    chrome: Default::default(),
+                    person: Default::default(),
+                    watched: Default::default(),
+                    stops: Default::default(),
+                })
+            })
             .clone()
     }
 
@@ -355,7 +414,7 @@ impl Host {
             space.ask_to_stop();
             let mut live = space.live.lock().await;
             live.gone = true;
-            shut(&mut live).await;
+            shut(&space, &mut live).await;
         }
         // 先忘掉端口：万一目录没删掉，下次启动时按“没有端口记录”认出来再删
         self.records.forget(key)?;
@@ -377,9 +436,11 @@ impl Host {
     }
 }
 
-async fn shut(live: &mut Live) {
+async fn shut(space: &Space, live: &mut Live) {
+    space.chrome.lock().unwrap().take();
+    space.service.lock().unwrap().take();
     // 先关浏览器：反过来的话它会一直报连不上
-    if let Some(mut chrome) = live.chrome.take() {
+    if let Some(chrome) = live.chrome.take() {
         chrome.stop().await;
     }
     if let Some(mut service) = live.service.take() {

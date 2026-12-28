@@ -31,7 +31,7 @@ impl Fixture {
     /// 建一个工作区，写好启动命令并确认。
     fn space(&self, name: &str, command: &str, seconds: u64) -> PathBuf {
         let dir = self.bare(name, command, seconds);
-        self.host.confirm(&dir, command).unwrap();
+        self.host.confirm_shown(&dir, command).unwrap();
         dir
     }
 
@@ -109,7 +109,7 @@ async fn each_workspace_gets_its_own_service_and_port() {
     assert_ne!(ra.url, rb.url);
     assert!(title(&ra.url).await.contains("<title>001<") && title(&rb.url).await.contains("<title>v1<"), "各看各的");
     assert_eq!(f.host.start_service(&a).await.unwrap(), ra, "已经在运行就不再启动");
-    assert!(f.host.service_log(&a, 100).await.unwrap().contains("GET / HTTP"));
+    assert!(f.host.service_log(&a, 100).unwrap().contains("GET / HTTP"));
 
     assert_eq!(f.host.restart_service(&a).await.unwrap(), ra, "重启还是原来的端口");
     f.host.stop_service(&a).await.unwrap();
@@ -131,10 +131,14 @@ async fn only_the_confirmed_command_runs() {
     let dir = f.bare("001", "touch ran", 5);
     assert_eq!(f.host.service_state(&dir).await.unwrap(), ServiceState::Unconfirmed { command: "touch ran".into() });
     assert!(f.host.start_service(&dir).await.unwrap_err().to_string().contains("没有经过提出人确认"));
-    f.host.confirm(&dir, SERVE).unwrap();
+    assert!(f.host.confirm_shown(&dir, SERVE).is_err(), "点确认时命令已经变了，不算");
+    f.space("002", SERVE, 5);
     assert!(f.host.start_service(&dir).await.is_err(), "确认的是另一条");
     assert!(!dir.join("ran").exists());
     std::fs::remove_file(dir.join(FILE)).unwrap();
+    // 建得早的工作区里还没有这份文件：用确认过的那份
+    assert_eq!(f.host.service_state(&dir).await.unwrap(), ServiceState::Stopped);
+    f.host.records.forget_project("demo-1").unwrap();
     assert_eq!(f.host.service_state(&dir).await.unwrap(), ServiceState::NotSet);
 }
 
@@ -530,5 +534,120 @@ async fn real_chrome_can_be_read_and_operated_like_a_person_would() {
     t("browser_dialog", json!({"accept": true})).await.unwrap();
     assert!(t("browser_click", old).await.unwrap_err().contains("重新读"));
     shows("弹完了").await;
+    release(f.tmp.path(), &dir).await.unwrap();
+}
+
+fn click_at(x: f64, y: f64) -> Vec<Input> {
+    serde_json::from_value(json!([
+        {"kind": "mouse", "phase": "move", "x": x, "y": y, "button": "none", "buttons": 0, "clicks": 0, "modifiers": 0},
+        {"kind": "mouse", "phase": "down", "x": x, "y": y, "button": "left", "buttons": 1, "clicks": 1, "modifiers": 0},
+        {"kind": "mouse", "phase": "up", "x": x, "y": y, "button": "left", "buttons": 0, "clicks": 1, "modifiers": 0},
+    ]))
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_waits_while_a_person_is_operating() {
+    let f = Fixture::new();
+    f.install(FAKE_CHROME);
+    let dir = f.space("001", SERVE, 30);
+    assert!(f.host.overview(&dir).await.unwrap().page.is_none());
+    f.host.start_service(&dir).await.unwrap();
+    assert!(f.host.input(&dir, &[]).await.is_err(), "浏览器没开时说明原因");
+    pid_of(&f, &dir).await;
+    let access = f.host.grant(&dir).await.unwrap();
+
+    // 只是移动鼠标不算接手
+    f.host.input(&dir, &click_at(1.0, 1.0)[..1]).await.unwrap();
+    assert!(!f.host.overview(&dir).await.unwrap().person);
+    f.host.input(&dir, &click_at(1.0, 1.0)).await.unwrap();
+    assert!(f.host.overview(&dir).await.unwrap().person);
+    assert!(f.host.wait_for_person(&dir, Duration::ZERO).await.unwrap_err().to_string().contains("提出人正在操作"));
+    let began = Instant::now();
+    tool(&access, "browser_problems", json!({})).await.unwrap();
+    assert!(began.elapsed() > Duration::from_secs(2), "等人停手才接着操作");
+    drop(access);
+
+    // 有人看着的浏览器不算闲置
+    f.host.overview(&dir).await.unwrap();
+    f.host.sweep_idle(Duration::ZERO).await;
+    assert!(f.host.overview(&dir).await.unwrap().page.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_start_stays_visible_until_the_next_try() {
+    let f = Fixture::new();
+    let dir = f.space("001", "echo 缺依赖; exit 3", 30);
+    f.host.start_service(&dir).await.unwrap_err();
+    let shown = f.host.overview(&dir).await.unwrap();
+    assert!(matches!(&shown.service, ServiceState::Failed { why } if why.contains("退出码 3")) && shown.log.contains("缺依赖"));
+    f.host.stop_service(&dir).await.unwrap();
+    assert_eq!(f.host.service_state(&dir).await.unwrap(), ServiceState::Stopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要本机有 Chrome for Testing"]
+async fn real_chrome_shows_pictures_and_takes_a_persons_input() {
+    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
+    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    let dir = f.space("001", SERVE, 30);
+    std::fs::write(dir.join("index.html"), "<!doctype html><meta charset=utf8><title>首页</title><style>*{margin:0}</style><input id=i style='position:absolute;left:0;top:0;width:200px;height:40px'><button style='position:absolute;left:0;top:100px;width:200px;height:40px' onclick=\"document.body.style.background='red';document.title=i.value\">变红</button><a href=two.html style='position:absolute;left:0;top:200px;width:200px;height:40px;display:block'>第二页</a>").unwrap();
+    std::fs::write(dir.join("two.html"), "<!doctype html><meta charset=utf8><title>第二页</title>二").unwrap();
+    f.host.start_service(&dir).await.unwrap();
+    f.host.show_browser(&dir).await.unwrap();
+    let page = async || f.host.overview(&dir).await.unwrap().page.unwrap();
+    assert_eq!(page().await.title, "首页");
+
+    let (first, data) = f.host.frame(&dir, 0).await.unwrap().expect("刚开始看就要有画面");
+    assert!(data.starts_with("/9j/"));
+    // 可能还有一两帧没画完的，之后没有变化就没有新画面
+    let mut last = first;
+    while let Some((n, _)) = f.host.frame(&dir, last).await.unwrap() { last = n; }
+    f.host.input(&dir, &click_at(100.0, 20.0)).await.unwrap();
+    let typed = json!([{"kind": "compose", "text": "ni"}, {"kind": "compose", "text": "ni hao"}, {"kind": "insert", "text": "你好"},
+        {"kind": "key", "down": true, "key": "a", "code": "KeyA", "virtual_key": 65, "modifiers": 0, "text": "a"}, {"kind": "key", "down": false, "key": "a", "code": "KeyA", "virtual_key": 65, "modifiers": 0, "text": ""}]);
+    f.host.input(&dir, &serde_json::from_value::<Vec<Input>>(typed).unwrap()).await.unwrap();
+    let all = json!([{"kind": "key", "down": true, "key": "a", "code": "KeyA", "virtual_key": 65, "modifiers": 4, "text": ""}]);
+    f.host.input(&dir, &serde_json::from_value::<Vec<Input>>(all).unwrap()).await.unwrap();
+    assert_eq!(f.host.copy(&dir, false).await.unwrap(), "你好a", "中文、普通按键、全选、复制");
+    let began = Instant::now();
+    f.host.input(&dir, &click_at(100.0, 120.0)).await.unwrap();
+    let (next, _) = f.host.frame(&dir, last).await.unwrap().expect("点了要有新画面");
+    println!("点击到新画面 {:?}", began.elapsed());
+    assert!(next > last);
+    assert_eq!(page().await.title, "你好a");
+    let (again, _) = f.host.frame(&dir, 0).await.unwrap().expect("重新打开这一页，没有变化也要马上有画面");
+    assert!(again > next);
+
+    // 页面一直在动时画面要流畅，而且真的在动
+    f.host.with_chrome(&dir, async |c| c.eval("(() => { const d = document.createElement('div'); d.id = 'm'; d.style = 'position:fixed;top:400px;width:80px;height:80px;background:blue'; document.body.append(d); d.animate([{ left: '0px' }, { left: '900px' }], { duration: 3000, iterations: Infinity }); })()").await).await.unwrap();
+    let (began, mut count, mut pictures) = (Instant::now(), 0, std::collections::HashSet::new());
+    while began.elapsed() < Duration::from_secs(1) {
+        if let Some((n, data)) = f.host.frame(&dir, last.max(again)).await.unwrap() { last = n; count += 1; pictures.insert(data); }
+    }
+    println!("一秒 {count} 帧，不同的画面 {} 张", pictures.len());
+    assert!(count >= 20 && pictures.len() >= 20);
+    f.host.with_chrome(&dir, async |c| c.eval("document.getElementById('m').remove()").await).await.unwrap();
+
+    let settled = async |title: &str| {
+        for _ in 0..100 {
+            if page().await.title == title { return; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("没有到 {title}：{:?}", page().await);
+    };
+    f.host.input(&dir, &click_at(20.0, 210.0)).await.unwrap();
+    settled("第二页").await;
+    f.host.go(&dir, &Go::Back).await.unwrap();
+    // 恢复的是离开时的样子，标题已经改过
+    settled("你好a").await;
+    f.host.go(&dir, &Go::Back).await.unwrap();
+    f.host.go(&dir, &Go::Open { url: "/two.html".into() }).await.unwrap();
+    settled("第二页").await;
+    assert!(f.host.go(&dir, &Go::Open { url: "http://127.0.0.1:9/".into() }).await.is_err() && f.host.go(&dir, &Go::CloseTab).await.is_err());
+    f.host.go(&dir, &Go::Reload).await.unwrap();
+    settled("第二页").await;
     release(f.tmp.path(), &dir).await.unwrap();
 }

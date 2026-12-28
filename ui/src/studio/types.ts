@@ -256,3 +256,24 @@ export interface UnitDetail {
   /** 还能在哪些需求或对话的工作区里跑 */
   places: { workspace: string; label: string }[];
 }
+
+/** 工作区自己的产品服务和浏览器（crates/engine/src/debug/person.rs） */
+export type ServiceState =
+  | { kind: "not_set" | "stopped" | "starting" }
+  | { kind: "unconfirmed"; command: string }
+  | { kind: "running"; url: string }
+  | { kind: "failed"; why: string }
+  | { kind: "exited"; how: string };
+export interface BrowserView {
+  service: ServiceState;
+  log: string;
+  page: { url: string; title: string; tabs: number; /** 种类和文字 */ dialog: [string, string] | null; blocked: string | null } | null;
+  /** 人正在操作，模型在等 */
+  person: boolean;
+}
+export type BrowserInput =
+  | { kind: "mouse"; phase: "move" | "down" | "up"; x: number; y: number; button: string; buttons: number; clicks: number; modifiers: number }
+  | { kind: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
+  | { kind: "key"; down: boolean; key: string; code: string; virtual_key: number; modifiers: number; text: string }
+  | { kind: "compose" | "insert"; text: string };
+export type BrowserGo = { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string } | { kind: "dialog"; accept: boolean; text: string };

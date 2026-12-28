@@ -499,7 +499,7 @@ async fn the_developer_gets_the_debug_tools_once_the_command_is_confirmed() {
     assert!(args(&f).contains(r#"--mcp-config {"mcpServers":{}}"#), "没确认过：{}", args(&f));
 
     let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, &f.view().id);
-    crewforge_engine::debug::host(f.app.root()).unwrap().confirm(&worktree, command).unwrap();
+    crewforge_engine::debug::host(f.app.root()).unwrap().confirm_shown(&worktree, command).unwrap();
     f.send("再看看").await.unwrap();
     let first = args(&f);
     assert!(first.contains(r#""crewforge":{"#) && first.contains("Bearer ") && first.contains("--strict-mcp-config"), "{first}");

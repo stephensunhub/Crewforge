@@ -578,7 +578,7 @@ async fn execute<A: Approver>(
 /// 开发实现任务、在对话里改东西时，给它本工作区的产品服务和浏览器（docs/design-workspace-debug.md 第 7 节）。
 /// 先只接 Claude。项目没写启动命令、人还没确认，或文件写坏了，就没有这些工具，不影响执行。
 async fn debug_tools(data_root: &Path, config: &role::RoleConfig, role: Role, mode: Mode, worktree: &Path) -> Result<Option<crewforge_engine::debug::Access>> {
-    if config.engine != "claude" || role != Role::Developer || !matches!(mode, Mode::Normal | Mode::Vibe) || !worktree.join(crewforge_engine::debug::FILE).exists() {
+    if config.engine != "claude" || role != Role::Developer || !matches!(mode, Mode::Normal | Mode::Vibe) {
         return Ok(None);
     }
     let host = crewforge_engine::debug::host(data_root)?;

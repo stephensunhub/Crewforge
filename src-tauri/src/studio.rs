@@ -1,6 +1,7 @@
 //! 新版（文件存储 + 角色会话）的命令：薄封装，业务在 crewforge-studio。
 //! 流程在后台执行，进展通过 `studio://changed` 事件通知界面重新读取。
 
+use crewforge_engine::debug;
 use crewforge_engine::keep_awake;
 use crewforge_engine::provider::claude::{self, AgentEvent, ApprovalRequest, Decision};
 use crewforge_engine::provider::antigravity;
@@ -1613,6 +1614,75 @@ pub async fn studio_stop(project_id: String, thread: String) -> Result<bool> {
         return Ok(import::stop(&project_id));
     }
     Ok(crewforge_studio::session::stop(&project_id, &thread))
+}
+
+// ---- 浏览器页：工作区自己的产品服务和浏览器 ----
+
+/// 工作区的目录和调试环境。项目主目录没有自己的调试环境。
+fn debugging(project_id: &str, workspace: &str) -> Result<(Arc<debug::Host>, PathBuf)> {
+    if workspace.is_empty() {
+        return Err("这里还没有页面可看：选一个已经过了“设计”的需求，或者一个对话。每个需求和对话有自己的浏览器".into());
+    }
+    let app = data()?;
+    let dir = files::root_of(app.root(), &project(&app, project_id)?, workspace).map_err(text)?;
+    Ok((debug::host(app.root()).map_err(text)?, dir))
+}
+
+#[tauri::command]
+pub async fn studio_browser(project_id: String, workspace: String) -> Result<debug::Overview> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.overview(&dir).await.map_err(text)
+}
+
+/// `command` 是人看着确认的那条。
+#[tauri::command]
+pub async fn studio_browser_confirm(project_id: String, workspace: String, command: String) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.confirm_shown(&dir, &command).map_err(text)
+}
+
+/// `action`：start | restart | stop
+#[tauri::command]
+pub async fn studio_browser_service(project_id: String, workspace: String, action: String) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    match action.as_str() {
+        "start" => host.start_service(&dir).await.map(|_| ()),
+        "restart" => host.restart_service(&dir).await.map(|_| ()),
+        "stop" => host.stop_service(&dir).await,
+        _ => return Err(format!("没有这个操作：{action}")),
+    }
+    .map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_browser_show(project_id: String, workspace: String) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.show_browser(&dir).await.map_err(text)
+}
+
+/// 比 `after` 新的一帧：（编号，JPEG 的 base64）；暂时没有变化是 null。
+#[tauri::command]
+pub async fn studio_browser_frame(project_id: String, workspace: String, after: u64) -> Result<Option<(u64, String)>> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    Ok(host.frame(&dir, after).await.map_err(text)?.map(|(number, data)| (number, data.to_string())))
+}
+
+#[tauri::command]
+pub async fn studio_browser_input(project_id: String, workspace: String, events: Vec<debug::Input>) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.input(&dir, &events).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_browser_copy(project_id: String, workspace: String, cut: bool) -> Result<String> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.copy(&dir, cut).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_browser_go(project_id: String, workspace: String, go: debug::Go) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.go(&dir, &go).await.map_err(text)
 }
 
 // ---- 终端 ----

@@ -171,6 +171,9 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
         }
     };
     let text = |name: &str| args[name].as_str().with_context(|| format!("要写 {name}"));
+    if name.starts_with("browser_") {
+        host.wait_for_person(worktree, PATIENCE).await?;
+    }
     // 操作之后说明做了什么、页面现在怎么样
     let done = async |c: &super::Chrome, what: String| Ok(Reply::Text(format!("{what}\n{}", c.state().await?)));
     match name {
@@ -184,12 +187,12 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
                 ServiceState::NotSet => "项目里没有启动命令".into(),
                 ServiceState::Unconfirmed { command } => format!("启动命令改过，要提出人在 Crewforge 里重新确认才能运行：{command}"),
                 ServiceState::Stopped => "没有启动".into(),
-                // 日志在启动完之前取不到，不去等
-                ServiceState::Starting => return Ok(Reply::Text("状态：还在启动，过一会再看".into())),
+                ServiceState::Starting => "还在启动".into(),
+                ServiceState::Failed { .. } => "上次没启动成功".into(),
                 ServiceState::Running { url } => format!("正在运行：{url}"),
                 ServiceState::Exited { how } => format!("自己{how}"),
             };
-            Ok(Reply::Text(format!("状态：{state}\n\n{}", host.service_log(worktree, LOG_LINES).await?)))
+            Ok(Reply::Text(format!("状态：{state}\n\n{}", host.service_log(worktree, LOG_LINES)?)))
         }
         "browser_open" => {
             let path = args["url"].as_str().unwrap_or_default();

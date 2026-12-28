@@ -12,6 +12,7 @@ const LINE_LIMIT: usize = 400;
 /// 操作后等页面反应
 const SETTLE: Duration = Duration::from_millis(300);
 const LOADING: Duration = Duration::from_secs(10);
+const TOUCHED: &str = "提出人刚操作过页面，先用 browser_read 重新读";
 const AGAIN: &str = "页面已经变了，编号不能用了，先用 browser_read 重新读页面";
 
 /// 自己就能说明内容的元素：名字里已经有里面的文字，不再往下读
@@ -233,7 +234,7 @@ impl Chrome {
             text.push_str("\n（页面上没有能读到的内容，可以截图看看，或用 browser_problems 看有没有报错）");
         }
         lines.truncate(shown);
-        *self.refs.lock().unwrap() = Refs { session, document, lines };
+        *self.refs.lock().unwrap() = Refs { session, document, lines, touched: false };
         Ok(text)
     }
 
@@ -279,7 +280,7 @@ impl Chrome {
         let (document, _) = self.document().await?;
         let refs = self.refs.lock().unwrap();
         if refs.lines.is_empty() {
-            bail!("还没有读过页面，先用 browser_read");
+            bail!("{}", if refs.touched { TOUCHED } else { "还没有读过页面，先用 browser_read" });
         }
         if refs.session != session || refs.document != document {
             bail!("{AGAIN}");

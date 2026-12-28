@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
+import type { BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -154,6 +154,16 @@ export const api = {
   transcript: (projectId: string, thread: string) => invoke<Entry[]>("studio_transcript", { projectId, thread }),
   stop: (projectId: string, thread: string) => invoke<boolean>("studio_stop", { projectId, thread }),
   onDelta: (handler: (delta: Delta) => void) => listen<Delta>("studio://delta", (e) => handler(e.payload)),
+  /** 工作区自己的产品服务和浏览器 */
+  browser: (projectId: string, workspace: string) => invoke<BrowserView>("studio_browser", { projectId, workspace }),
+  browserConfirm: (projectId: string, workspace: string, command: string) => invoke<void>("studio_browser_confirm", { projectId, workspace, command }),
+  browserService: (projectId: string, workspace: string, action: "start" | "restart" | "stop") => invoke<void>("studio_browser_service", { projectId, workspace, action }),
+  browserShow: (projectId: string, workspace: string) => invoke<void>("studio_browser_show", { projectId, workspace }),
+  /** 比 after 新的一帧：编号和 JPEG 的 base64；几秒没变化是 null */
+  browserFrame: (projectId: string, workspace: string, after: number) => invoke<[number, string] | null>("studio_browser_frame", { projectId, workspace, after }),
+  browserInput: (projectId: string, workspace: string, events: BrowserInput[]) => invoke<void>("studio_browser_input", { projectId, workspace, events }),
+  browserCopy: (projectId: string, workspace: string, cut: boolean) => invoke<string>("studio_browser_copy", { projectId, workspace, cut }),
+  browserGo: (projectId: string, workspace: string, go: BrowserGo) => invoke<void>("studio_browser_go", { projectId, workspace, go }),
   termOpen: (projectId: string, workspace: string, cols: number, rows: number, takeover = false) => invoke<string>("studio_term_open", { projectId, workspace, cols, rows, takeover }),
   termWrite: (id: string, data: string) => invoke<void>("studio_term_write", { id, data }),
   termResize: (id: string, cols: number, rows: number) => invoke<void>("studio_term_resize", { id, cols, rows }),
