@@ -2,17 +2,24 @@
 //!
 //! 员工进程放在独立的进程组里（便于整体终止），所以应用退出时它们不会跟着退出，
 //! 会继续在员工的工作区里改文件，却没有任何人读它们的输出。这里登记每个进程的 pid（同时写到数据目录下的文件里，
-//! 应用崩溃也不丢），退出时统一终止；启动时把文件里还活着、并且确实是员工 CLI 的进程终止掉。
+//! 应用崩溃也不丢），退出时统一终止；启动时把文件里还活着、并且启动时间对得上的进程终止掉。
 //!
-//! 产品服务和调试用的 Chrome（见 debug）命令行没有固定特征，另外记下启动时间，启动时间对得上才终止。
+//! 文件格式（`scripts/wait-idle.sh` 也读它）：第一行是写它的应用 `app\t进程号\t启动时间`，应用还开着时别的实例不碰这个文件；
+//! 之后一行一个进程：常驻的（产品服务、Chrome、模拟器）是 `进程号\t启动时间`，正在执行的（会话、检查）后面多一列 `busy`。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+struct Entry {
+    /// 读不到时是 None，下次启动时按命令行认
+    started: Option<String>,
+    /// 常驻的：重装应用前不用等它结束
+    resident: bool,
+}
+
 struct Reg {
-    /// 进程编号 → 启动时间（没记的按命令行认）
-    pids: BTreeMap<i32, Option<String>>,
+    pids: BTreeMap<i32, Entry>,
     file: Option<PathBuf>,
     /// 应用正在退出：之后再起的员工进程不再登记、直接终止（否则会成为没人管的孤儿）
     shutdown: bool,
@@ -20,9 +27,9 @@ struct Reg {
 
 impl Reg {
     /// 登记一个新进程；已经在退出中就不登记，返回 false。
-    fn add(&mut self, pid: i32, started: Option<String>) -> bool {
+    fn add(&mut self, pid: i32, entry: Entry) -> bool {
         if self.shutdown { return false; }
-        self.pids.insert(pid, started);
+        self.pids.insert(pid, entry);
         true
     }
 }
@@ -34,14 +41,42 @@ fn reg() -> &'static Mutex<Reg> {
 
 fn persist(r: &Reg) {
     if let Some(f) = &r.file {
-        let text: String = r.pids.iter().map(|(p, started)| started.as_ref().map_or(format!("{p}\n"), |t| format!("{p}\t{t}\n"))).collect();
+        let mut text = me().clone();
+        for (pid, entry) in &r.pids {
+            match &entry.started {
+                None => text.push_str(&format!("{pid}\n")),
+                Some(t) if entry.resident => text.push_str(&format!("{pid}\t{t}\n")),
+                Some(t) => text.push_str(&format!("{pid}\t{t}\tbusy\n")),
+            }
+        }
         let _ = std::fs::write(f, text);
     }
 }
 
+/// 登记文件的第一行：写它的是哪个应用进程。
+fn me() -> &'static String {
+    static ME: OnceLock<String> = OnceLock::new();
+    ME.get_or_init(|| {
+        let pid = std::process::id();
+        format!("app\t{pid}\t{}\n", started_at(pid as i32).unwrap_or_default())
+    })
+}
+
+/// 写这个文件的应用是另一个进程，而且还开着。
+fn owner_alive(file: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(file) else { return false };
+    let Some(mut owner) = text.lines().next().and_then(|l| l.strip_prefix("app\t")).map(|l| l.split('\t')) else { return false };
+    let (pid, started) = (owner.next().and_then(|p| p.parse::<i32>().ok()), owner.next());
+    pid.is_some_and(|p| p != std::process::id() as i32 && started.is_some() && started_at(p).as_deref() == started)
+}
+
 /// 指向登记文件，并清理上次遗留的孤儿进程。返回清理了几个。应用启动时调用一次。
+/// 同一个数据目录已经有应用开着（比如装好的在跑时又 `npm run tauri dev`）：那些进程是它的，不清理，也不写它的文件。
 pub fn init(data_dir: &Path) -> usize {
     let file = data_dir.join("children.pids");
+    if owner_alive(&file) {
+        return 0;
+    }
     let n = reap_orphans(&file);
     let mut r = reg().lock().unwrap();
     r.file = Some(file);
@@ -52,17 +87,18 @@ pub fn init(data_dir: &Path) -> usize {
 /// 登记一个员工进程；返回的守卫在进程结束（或被丢弃）时自动取消登记。
 /// 应用已经在退出时返回 None，并把这个进程直接终止（退出清理之后又起的进程，没人会再管它）。
 pub fn register(pid: u32) -> Option<Registered> {
-    add(pid, None)
+    add(pid, false)
 }
 
-/// 同 [`register`]，另外记下启动时间：应用崩溃后，下次启动时按启动时间认出它。
+/// 同 [`register`]，标明是常驻的：重装应用前不用等它结束。
 pub fn register_started(pid: u32) -> Option<Registered> {
-    add(pid, started_at(pid as i32))
+    add(pid, true)
 }
 
-fn add(pid: u32, started: Option<String>) -> Option<Registered> {
+fn add(pid: u32, resident: bool) -> Option<Registered> {
+    let entry = Entry { started: started_at(pid as i32), resident };
     let mut r = reg().lock().unwrap();
-    if !r.add(pid as i32, started) {
+    if !r.add(pid as i32, entry) {
         drop(r);
         kill_group(pid as i32, libc::SIGKILL);
         return None;
@@ -112,6 +148,45 @@ pub(crate) fn kill_now(group: i32) {
     unsafe { libc::killpg(group, libc::SIGKILL) };
 }
 
+/// 马上结束 `leader` 这一组，以及它起的所有后代：CLI 执行的命令常常自成一组，只杀组长或只杀这一组都会漏掉。
+/// 先暂停再查，查的时候不会又起新的。`leader` 要是还没回收的子进程（编号不会被别的程序复用）。
+pub(crate) fn kill_tree(leader: i32) {
+    unsafe { libc::killpg(leader, libc::SIGSTOP) };
+    let below = descendants(leader);
+    for pid in &below {
+        unsafe { libc::kill(*pid, libc::SIGSTOP) };
+    }
+    // 暂停之前刚起的
+    for pid in below.into_iter().chain(descendants(leader)) {
+        unsafe {
+            // 它自己是组长时整组结束；不是的话没有这个组，不起作用
+            libc::killpg(pid, libc::SIGKILL);
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    kill_now(leader);
+}
+
+fn descendants(root: i32) -> Vec<i32> {
+    let Ok(out) = std::process::Command::new("ps").args(["-axo", "pid=,ppid="]).output() else { return Vec::new() };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let all: Vec<(i32, i32)> = text
+        .lines()
+        .filter_map(|l| {
+            let mut ids = l.split_whitespace().filter_map(|n| n.parse().ok());
+            Some((ids.next()?, ids.next()?))
+        })
+        .collect();
+    let mut found = vec![root];
+    let mut next = 0;
+    while next < found.len() {
+        let parent = found[next];
+        found.extend(all.iter().filter(|(_, p)| *p == parent).map(|(pid, _)| *pid));
+        next += 1;
+    }
+    found.split_off(1)
+}
+
 fn kill_group(pid: i32, sig: i32) {
     #[cfg(unix)]
     unsafe {
@@ -148,8 +223,9 @@ pub fn reap_orphans(file: &Path) -> usize {
     let Ok(text) = std::fs::read_to_string(file) else { return 0 };
     let mut n = 0;
     for line in text.lines() {
-        let (pid, started) = line.split_once('\t').map_or((line, None), |(p, t)| (p, Some(t)));
-        let Ok(p) = pid.trim().parse::<i32>() else { continue };
+        let mut fields = line.split('\t');
+        let Some(p) = fields.next().and_then(|p| p.trim().parse::<i32>().ok()) else { continue };
+        let started = fields.next();
         let ours = match started {
             Some(t) => started_at(p).as_deref() == Some(t),
             None => looks_like_employee_cli(p),
@@ -209,10 +285,50 @@ mod tests {
     }
 
     #[test]
+    fn a_second_instance_leaves_the_running_ones_processes_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let spawn = || std::process::Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+        let (mut app, mut session) = (spawn(), spawn());
+        let at = |c: &std::process::Child| started_at(c.id() as i32).unwrap();
+        let text = format!("app\t{}\t{}\n{}\t{}\tbusy\n", app.id(), at(&app), session.id(), at(&session));
+        let file = d.path().join("children.pids");
+        std::fs::write(&file, &text).unwrap();
+        assert!(owner_alive(&file));
+        assert_eq!(init(d.path()), 0);
+        assert!(session.try_wait().unwrap().is_none(), "另一个应用正在执行的会话不能杀");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "也不改它的登记");
+
+        // 那个应用没了：它留下的就是孤儿
+        app.kill().unwrap();
+        app.wait().unwrap();
+        assert!(!owner_alive(&file));
+        assert_eq!(reap_orphans(&file), 1);
+        session.wait().unwrap();
+    }
+
+    #[test]
+    fn killing_a_tree_reaches_commands_in_their_own_process_group() {
+        let d = tempfile::tempdir().unwrap();
+        // set -m：后台命令自成一个进程组，和 Claude Code 起命令的方式一样
+        let script = "set -m; (sleep 1; touch late) & echo $! > inner; wait";
+        let mut leader = std::process::Command::new("bash").args(["-c", script]).current_dir(d.path()).process_group(0).spawn().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::fs::read_to_string(d.path().join("inner")).unwrap_or_default().trim().is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        kill_tree(leader.id() as i32);
+        leader.wait().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert!(!d.path().join("late").exists(), "停止后它起的命令不能继续改文件");
+    }
+
+    #[test]
     fn a_process_started_after_shutdown_began_is_not_accepted() {
         let mut r = Reg { pids: BTreeMap::new(), file: None, shutdown: false };
-        assert!(r.add(111, None) && r.pids.contains_key(&111));
+        let entry = || Entry { started: None, resident: false };
+        assert!(r.add(111, entry()) && r.pids.contains_key(&111));
         r.shutdown = true;
-        assert!(!r.add(222, None) && !r.pids.contains_key(&222), "退出中：不登记，调用方要把它终止");
+        assert!(!r.add(222, entry()) && !r.pids.contains_key(&222), "退出中：不登记，调用方要把它终止");
     }
 }

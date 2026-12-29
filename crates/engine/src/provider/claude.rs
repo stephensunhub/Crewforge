@@ -123,7 +123,9 @@ pub fn sandbox_settings(extra_write: &[PathBuf], extra_domains: &[String]) -> St
         "allowUnsandboxedCommands": false,
         "filesystem": {"allowWrite": allow},
         "network": {"allowedDomains": domains, "allowLocalBinding": true},
-    }}).to_string()
+    },
+    // 沙箱里的简单命令 CLI 自己就放行了，不会来问；推送在这里点名，才会走到审批策略。-C、-c 后面可能藏着推送，也交给策略看（不是推送就直接放行）
+    "permissions": {"ask": ["Bash(git push:*)", "Bash(git -C:*)", "Bash(git -c:*)"]}}).to_string()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -439,6 +441,12 @@ pub struct ClaudeProcess {
     counted: SessionTotal,
 }
 
+impl Drop for ClaudeProcess {
+    fn drop(&mut self) {
+        super::end(&self.child);
+    }
+}
+
 impl ClaudeProcess {
     /// 启动进程并发送第一条用户消息。进程放入独立进程组，便于整体终止。
     pub async fn spawn(spec: &ClaudeSpec, prompt: &str) -> Result<Self> {
@@ -509,10 +517,7 @@ impl ClaudeProcess {
 
     /// 异常终止：杀死整个进程组。
     pub async fn kill(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
-        }
+        super::end(&self.child);
         let _ = self.child.kill().await;
     }
 

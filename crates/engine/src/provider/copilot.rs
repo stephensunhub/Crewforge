@@ -206,6 +206,12 @@ pub struct CopilotProcess {
     stderr: super::StderrTail,
 }
 
+impl Drop for CopilotProcess {
+    fn drop(&mut self) {
+        super::end(&self.child);
+    }
+}
+
 impl CopilotProcess {
     pub async fn spawn(spec: &CopilotSpec, prompt: &str) -> Result<Self> {
         let mut cmd = Command::new(&spec.program);
@@ -248,10 +254,7 @@ impl CopilotProcess {
     }
 
     pub async fn kill(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
-        }
+        super::end(&self.child);
         let _ = self.child.kill().await;
     }
 

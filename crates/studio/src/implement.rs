@@ -412,7 +412,7 @@ async fn shell_full(root: &Path, project_id: &str, thread: &str, dir: &Path, com
         out = watched(root, project_id, thread, command, dir, command) => out?,
     };
     if out.timed_out {
-        bail!("{command} 跑了 {} 小时还没结束，已终止", CHECK_LIMIT.as_secs() / 3600);
+        bail!("{command} 跑了 {} 小时还没结束，已终止。输出末尾：\n{}", CHECK_LIMIT.as_secs() / 3600, tail(&out.text));
     }
     Ok((out.code == Some(0), out.text))
 }
@@ -1112,7 +1112,7 @@ async fn check(work: &Work<'_>, what: &str, command: &str, observer: &dyn Observ
         _ = signal.notified() => Err(anyhow::anyhow!(session::STOPPED)),
         out = watched(&work.data_root, &work.project.id, work.id, what, &work.worktree, command) => out,
     };
-    let result = result.and_then(|out| if out.timed_out { bail!("{what}跑了 {} 小时还没结束，已终止", CHECK_LIMIT.as_secs() / 3600) } else { Ok((out.code == Some(0), out.text)) });
+    let result = result.and_then(|out| if out.timed_out { bail!("{what}跑了 {} 小时还没结束，已终止。输出末尾：\n{}", CHECK_LIMIT.as_secs() / 3600, tail(&out.text)) } else { Ok((out.code == Some(0), out.text)) });
     log("check_end", json!({
         "what": what, "ok": result.as_ref().is_ok_and(|r| r.0), "error": result.as_ref().err().map(|e| e.to_string()), "duration_ms": started.elapsed().as_millis() as u64,
     }))?;

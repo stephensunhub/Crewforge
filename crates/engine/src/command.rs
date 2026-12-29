@@ -19,6 +19,9 @@ pub struct Output {
     pub text: String,
 }
 
+/// 命令结束后，最多再等多久读完它留下的输出
+const LEFTOVER: Duration = Duration::from_secs(5);
+
 struct Group(u32);
 
 impl Drop for Group {
@@ -102,13 +105,30 @@ pub async fn run_watched(dir: &Path, argv: &[String], envs: &[(String, String)],
     let Some(_registered) = proc_registry::register(pid) else { bail!("应用正在退出") };
     let (stdout, stderr) = (child.stdout.take().context("读不到标准输出")?, child.stderr.take().context("读不到错误输出")?);
     let text = Mutex::new(Vec::new());
-    let all = async { tokio::try_join!(read_lines(stdout, &text, on_line), read_lines(stderr, &text, on_line), child.wait()) };
-    match tokio::time::timeout(timeout, all).await {
-        Ok(out) => {
-            let ((), (), status) = out.with_context(|| format!("等待 {shown} 结束时出错"))?;
-            let text = String::from_utf8_lossy(&text.into_inner().unwrap_or_else(|e| e.into_inner())).into_owned();
-            Ok(Output { code: status.code(), timed_out: false, text })
+    let all = async {
+        let reading = async { tokio::try_join!(read_lines(stdout, &text, on_line), read_lines(stderr, &text, on_line)) };
+        tokio::pin!(reading);
+        let (status, read) = tokio::select! {
+            status = child.wait() => (status?, false),
+            done = &mut reading => {
+                done?;
+                (child.wait().await?, true)
+            }
+        };
+        if !read {
+            // 命令已经结束，它留在后台的进程还占着输出：先结束整组，再把已经写出来的读完，否则会一直等到超时。
+            // 另起了一组的结束不掉，也不等它
+            proc_registry::kill_now(pid as i32);
+            if let Ok(done) = tokio::time::timeout(LEFTOVER, reading).await {
+                done?;
+            }
         }
-        Err(_) => Ok(Output { code: None, timed_out: true, text: String::new() }),
-    }
+        std::io::Result::Ok(status)
+    };
+    let status = match tokio::time::timeout(timeout, all).await {
+        Ok(status) => Some(status.with_context(|| format!("等待 {shown} 结束时出错"))?),
+        Err(_) => None,
+    };
+    let text = String::from_utf8_lossy(&text.into_inner().unwrap_or_else(|e| e.into_inner())).into_owned();
+    Ok(Output { code: status.and_then(|s| s.code()), timed_out: status.is_none(), text })
 }

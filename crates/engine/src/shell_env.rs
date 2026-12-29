@@ -38,15 +38,28 @@ pub fn extract_marked(output: &str) -> Option<String> {
     (!p.is_empty()).then(|| p.to_string())
 }
 
-fn ask_login_shell() -> Option<String> {
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-    let mut child = Command::new(&shell)
+fn ask_login_shell(shell: &str) -> Option<String> {
+    let mut child = Command::new(shell)
         .args(["-ilc", &format!("printf '%s' {START}; printf '%s' \"$PATH\"; printf '%s' {END}")])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    // rc 文件里起的后台进程会一直占着输出：另开线程读，读到结束标记就够了，不等管道关闭
+    let mut out = child.stdout.take()?;
+    let (send, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut all, mut chunk) = (Vec::new(), [0u8; 4096]);
+        while let Ok(n) = std::io::Read::read(&mut out, &mut chunk) {
+            all.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&all);
+            if n == 0 || text.contains(END) {
+                let _ = send.send(text.into_owned());
+                return;
+            }
+        }
+    });
     // 交互式 shell 的 rc 文件可能卡住，最多等 5 秒
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -59,16 +72,14 @@ fn ask_login_shell() -> Option<String> {
             None => std::thread::sleep(Duration::from_millis(50)),
         }
     }
-    let mut buf = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take()?, &mut buf).ok()?;
-    extract_marked(&buf)
+    extract_marked(&received.recv_timeout(Duration::from_secs(1)).ok()?)
 }
 
 /// 在应用启动时调用一次。
 pub fn fix_path() {
     let home = std::env::var("HOME").unwrap_or_default();
     let current = std::env::var("PATH").unwrap_or_default();
-    let shell = ask_login_shell().unwrap_or_default();
+    let shell = ask_login_shell(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())).unwrap_or_default();
     // SAFETY: 在启动阶段、尚未创建其他线程前调用
     unsafe { std::env::set_var("PATH", merge_paths(&shell, &current, &home)) };
 }
@@ -76,6 +87,20 @@ pub fn fix_path() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_background_process_from_the_rc_file_does_not_hold_up_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        // 假的登录 shell：像 .zshrc 里写了 `(某程序 &)` 一样，后台进程占着输出不放
+        let shell = d.path().join("shell");
+        std::fs::write(&shell, "#!/bin/sh\nsleep 20 &\nPATH=/from/rc:$PATH\neval \"$2\"\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let started = Instant::now();
+        let path = ask_login_shell(shell.to_str().unwrap()).unwrap();
+        assert!(path.starts_with("/from/rc:"), "{path}");
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    }
 
     #[test]
     fn merges_in_order_without_duplicates() {
@@ -96,6 +121,6 @@ mod tests {
 
     #[test]
     fn login_shell_gives_a_path() {
-        assert!(ask_login_shell().is_some_and(|p| p.contains('/')));
+        assert!(ask_login_shell(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into())).is_some_and(|p| p.contains('/')));
     }
 }

@@ -11,17 +11,21 @@ fn sleeper() -> std::process::Child {
 fn registered_processes_are_terminated_on_exit_and_unregistered_when_done() {
     let d = tempfile::tempdir().unwrap();
     init(d.path());
-    let recorded = || std::fs::read_to_string(d.path().join("children.pids")).unwrap();
+    // 第一行是写它的应用自己，另外看
+    let file = || std::fs::read_to_string(d.path().join("children.pids")).unwrap();
+    let recorded = || file().split_once('\n').unwrap().1.to_string();
+    assert!(file().starts_with(&format!("app\t{}\t", std::process::id())));
 
     let mut done = sleeper();
     let guard = register(done.id()).expect("没在退出时可以登记");
-    assert_eq!(recorded(), format!("{}\n", done.id()));
+    assert!(recorded().starts_with(&format!("{}\t", done.id())) && recorded().ends_with("\tbusy\n"), "正在执行的标出来：{}", recorded());
     drop(guard);
     assert_eq!(recorded(), "", "结束后取消登记");
 
     let (mut cli, mut service) = (sleeper(), sleeper());
     let guards = (register(cli.id()).unwrap(), register_started(service.id()).unwrap());
-    assert!(recorded().lines().any(|l| l.starts_with(&format!("{}\t", service.id()))), "服务另外记启动时间");
+    assert!(recorded().lines().any(|l| l.starts_with(&format!("{}\t", service.id()))), "{}", recorded());
+    assert_eq!(recorded().lines().filter(|l| l.ends_with("\tbusy")).count(), 1, "常驻的服务不算正在执行");
     assert_eq!(terminate_all(), 2);
     assert!(cli.wait().is_ok() && service.wait().is_ok(), "退出时被终止");
     drop(guards);

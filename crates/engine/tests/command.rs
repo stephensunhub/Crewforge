@@ -34,6 +34,23 @@ async fn timeout_kills_what_the_command_started() {
 }
 
 #[tokio::test]
+async fn a_background_process_left_behind_does_not_keep_the_command_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = std::time::Instant::now();
+    let out = run(dir.path(), "echo 开始; sleep 60 & echo 通过", Duration::from_secs(50)).await.unwrap();
+    assert_eq!((out.code, out.timed_out, out.text.as_str()), (Some(0), false, "开始\n通过\n"));
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
+}
+
+#[tokio::test]
+async fn output_before_a_timeout_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run(dir.path(), "echo 卡在这里; sleep 60", Duration::from_secs(2)).await.unwrap();
+    assert!(out.timed_out);
+    assert_eq!(out.text, "卡在这里\n");
+}
+
+#[tokio::test]
 async fn lines_arrive_while_the_command_is_still_running() {
     let dir = tempfile::tempdir().unwrap();
     let seen = std::sync::Mutex::new(Vec::new());

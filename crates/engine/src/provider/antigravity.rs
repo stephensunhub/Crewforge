@@ -344,10 +344,7 @@ impl AntigravityProcess {
     }
 
     pub async fn kill(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
-        }
+        super::end(&self.child);
         let _ = self.child.kill().await;
     }
 
@@ -358,6 +355,7 @@ impl AntigravityProcess {
 
 impl Drop for AntigravityProcess {
     fn drop(&mut self) {
+        super::end(&self.child);
         // 临时日志删不掉也无妨，系统会清临时目录
         let _ = std::fs::remove_file(&self.log);
     }

@@ -25,6 +25,13 @@ pub(crate) struct StderrTail {
     reader: Option<JoinHandle<()>>,
 }
 
+/// 会话还没正常结束就不要了（点了停止、超时）：它和它起的命令一起结束，不能留着继续改工作区。正常等到退出的不受影响。
+fn end(child: &tokio::process::Child) {
+    if let Some(pid) = child.id() {
+        crate::proc_registry::kill_tree(pid as i32);
+    }
+}
+
 impl StderrTail {
     pub(crate) fn collect(mut stderr: ChildStderr) -> Self {
         let text = Arc::new(Mutex::new(String::new()));

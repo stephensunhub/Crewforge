@@ -329,6 +329,12 @@ pub struct CodexProcess {
     stderr: super::StderrTail,
 }
 
+impl Drop for CodexProcess {
+    fn drop(&mut self) {
+        super::end(&self.child);
+    }
+}
+
 impl CodexProcess {
     pub async fn spawn(spec: &CodexSpec, prompt: &str) -> Result<Self> {
         let mut cmd = Command::new(&spec.program);
@@ -386,10 +392,7 @@ impl CodexProcess {
     }
 
     pub async fn kill(&mut self) {
-        #[cfg(unix)]
-        if let Some(pid) = self.child.id() {
-            unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
-        }
+        super::end(&self.child);
         let _ = self.child.kill().await;
     }
 
