@@ -241,6 +241,8 @@ impl Repo {
                 Some(r) => single_line(r)?.to_string(),
                 None => task.blocked.with_context(|| format!("任务 {task_id} 标为阻塞要写原因"))?,
             };
+            // 原因里要是写了“依赖：”“阻塞：”，再读时会被当成这一行的字段
+            let reason = ["依赖", "阻塞"].iter().flat_map(|k| [(k, '：'), (k, ':')]).fold(reason, |r, (k, colon)| r.replace(&format!("{k}{colon}"), &format!("{k} ")));
             new = format!("{} 阻塞：{reason}", new.trim_end());
         }
         files::write_atomic(&path, &markdown::replace_line(&text, index, &new))

@@ -303,3 +303,15 @@ fn companies_and_projects_can_be_edited_and_removed() {
     assert!(tmp.path().join("site/.git").exists(), "仓库不动");
     assert!(app.delete_project(&plain.id).is_err());
 }
+
+#[test]
+fn an_existing_gitignore_that_is_not_utf8_keeps_every_byte() {
+    let dir = tempfile::tempdir().unwrap();
+    // GBK 的“# 依赖”，结尾没有换行
+    let old = b"# \xd2\xc0\xc0\xb5\nnode_modules/\n.DS_Store".to_vec();
+    std::fs::write(dir.path().join(".gitignore"), &old).unwrap();
+    crewforge_store::scaffold::adopt(dir.path(), "商店", "", "", "", false).unwrap();
+    let now = std::fs::read(dir.path().join(".gitignore")).unwrap();
+    assert!(now.starts_with(&old));
+    assert_eq!(&now[old.len()..], b"\n__pycache__/\n", "只追加缺的行");
+}

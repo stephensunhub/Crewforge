@@ -282,6 +282,8 @@ pub struct State {
     pub step: Step,
     /// 调查和基线看的是哪个提交
     pub base: String,
+    /// 主分支并进来以后还没通过检查：通过之前不能合并
+    pub unchecked: bool,
     pub report: Report,
     /// 人确认过的命令
     pub commands: Vec<Command>,
@@ -626,7 +628,7 @@ async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str,
     let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT).await?;
     let mut now = state(app, project)?;
     // 起草过了、停在核对中间：没有新意见就直接接着核对
-    if !now.drafted || !comment.is_empty() {
+    if !now.drafted || now.unchecked || !comment.is_empty() {
         let again = now.placed;
         if !again {
             ensure_branch_disposable(app, project).await?;
@@ -666,6 +668,7 @@ async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str,
         }
         now.revised = now.drafted && now.reviews.iter().any(|r| r.error.is_empty());
         now.drafted = true;
+        now.unchecked = false;
         app.save_import_state(&project.id, &now)?;
         observer.changed();
     }
@@ -912,7 +915,7 @@ pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observe
     }
     now.error.clear();
     app.save_import_state(&project.id, &now)?;
-    let result = merge(app, project, &now, observer).await;
+    let result = merge(app, project, &mut now, observer).await;
     if let Err(e) = &result {
         now.error = format!("{e:#}");
         app.save_import_state(&project.id, &now)?;
@@ -921,7 +924,7 @@ pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observe
     result
 }
 
-async fn merge(app: &mut AppData, project: &Project, now: &State, observer: &dyn Observer) -> Result<()> {
+async fn merge(app: &mut AppData, project: &Project, now: &mut State, observer: &dyn Observer) -> Result<()> {
     let (worktree, _) = prepare_worktree(app.root(), &project.path, IMPORT).await?;
     crate::flow::ensure_clean(&worktree).await?;
     let main = git(&project.path, &["branch", "--show-current"]).await?;
@@ -932,17 +935,24 @@ async fn merge(app: &mut AppData, project: &Project, now: &State, observer: &dyn
     let merged_already = git(&project.path, &["rev-list", "--count", "HEAD..refs/heads/import"]).await? == "0";
     if !merged_already && git(&worktree, &["rev-list", "--count", &format!("HEAD..refs/heads/{main}")]).await? != "0" {
         let main_ref = format!("refs/heads/{main}");
+        // 先记下再并：并完检查没过或中断了，下次点同意不能因为“主分支没有新提交”就跳过检查
+        now.unchecked = true;
+        app.save_import_state(&project.id, now)?;
         if let Err(e) = git_as_system(&worktree, &["merge", "-q", "-m", &format!("Merge {main} into {IMPORT}"), &main_ref]).await {
             let _ = git(&worktree, &["merge", "--abort"]).await;
             return Err(e.context(format!("把 {main} 的新提交并进接入分支时冲突，没有合并。可以重新调查，从最新的 {main} 开始")));
         }
         // 比较的起点跟着换成现在的主分支
-        let current = State { base: git(&project.path, &["rev-parse", "HEAD"]).await?, ..now.clone() };
-        let found = examine(project, &worktree, &current, observer).await?;
-        app.save_import_state(&project.id, &current)?;
+        now.base = git(&project.path, &["rev-parse", "HEAD"]).await?;
+        app.save_import_state(&project.id, now)?;
+    }
+    if !merged_already && now.unchecked {
+        let found = examine(project, &worktree, now, observer).await?;
         if !found.is_empty() {
             bail!("主分支有新提交，并进来后检查没通过。写下意见让架构师改：\n- {}", found.join("\n- "));
         }
+        now.unchecked = false;
+        app.save_import_state(&project.id, now)?;
     }
     crate::flow::merge(project, IMPORT, "接入 Crewforge").await?;
     if now.own_hook && git(&project.path, &["config", "core.hooksPath"]).await.is_err() {

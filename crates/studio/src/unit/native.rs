@@ -58,15 +58,28 @@ pub fn whole_group_excluded(suite: &Suite, group: &str) -> bool {
     suite.exclude.iter().any(|e| e == group)
 }
 
-pub async fn list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
+/// 列出来的，和没列成的文件或包（多半编译不过、加载不了）。
+#[derive(Debug, Default, PartialEq)]
+pub struct Found {
+    pub listed: Vec<Listed>,
+    pub broken: Vec<String>,
+}
+
+impl From<Vec<Listed>> for Found {
+    fn from(listed: Vec<Listed>) -> Self {
+        Self { listed, broken: Vec::new() }
+    }
+}
+
+pub async fn list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Found> {
     let found = match suite.framework.as_str() {
-        "cargo" => cargo_list(suite, dir, envs).await?,
+        "cargo" => cargo_list(suite, dir, envs).await?.into(),
         "go" => go_list(suite, dir, envs).await?,
         "pytest" => pytest_list(suite, dir, envs).await?,
-        "vitest" => vitest_list(suite, dir, envs).await?,
-        _ => declared_list(suite, dir, envs).await?,
+        "vitest" => vitest_list(suite, dir, envs).await?.into(),
+        _ => declared_list(suite, dir, envs).await?.into(),
     };
-    if found.is_empty() {
+    if found.listed.is_empty() {
         bail!("一个测试都没列出来");
     }
     Ok(found)
@@ -118,33 +131,46 @@ async fn cargo_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed
     Ok(listed(groups))
 }
 
-async fn go_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
+async fn go_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Found> {
     let mut argv = program(suite, dir)?;
     argv.extend(words(&["test", "-list", "^(Test|Example|Fuzz)", "-json"]));
     argv.extend(suite.args.iter().cloned());
     argv.push("./...".into());
     let (_, text) = output(dir, &argv, envs).await?;
     let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for e in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["Action"] == "output") {
+    // 有的包编译不过时别的包照样列，它自己报 fail：记下来，不能当成没有测试
+    let mut broken = Vec::new();
+    for e in text.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        if e["Action"] == "fail" {
+            broken.extend(e["Package"].as_str().map(str::to_string));
+        }
+        if e["Action"] != "output" {
+            continue;
+        }
         let (Some(package), Some(name)) = (e["Package"].as_str(), e["Output"].as_str().map(str::trim)) else { continue };
         if ["Test", "Example", "Fuzz"].iter().any(|p| name.starts_with(p)) && name.chars().all(|c| c.is_alphanumeric() || c == '_') {
             groups.entry((String::new(), package.into())).or_default().push(name.into());
         }
     }
-    // 有的包编译不过时别的包照样列；一个都没有才算没成
     if groups.is_empty() {
         bail!("一个测试都没列出来。输出末尾：\n{}", crate::implement::tail(&text));
     }
-    Ok(listed(groups))
+    Ok(Found { listed: listed(groups), broken })
 }
 
-async fn pytest_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
+async fn pytest_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Found> {
     let mut argv = program(suite, dir)?;
     argv.extend(words(&["--collect-only", "-q"]));
     argv.extend(suite.args.iter().cloned());
-    let (_, text) = output(dir, &argv, envs).await?;
+    let (ok, text) = output(dir, &argv, envs).await?;
     let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut broken: Vec<String> = Vec::new();
     for line in text.lines() {
+        // 加载不了的文件，结尾的小结里一行一个：“ERROR 文件 - 原因”
+        if let Some(file) = line.strip_prefix("ERROR ").and_then(|l| l.split(" - ").next()).map(str::trim).filter(|f| f.ends_with(".py")) {
+            broken.push(file.into());
+            continue;
+        }
         let Some((file, name)) = line.split_once("::").filter(|(f, _)| f.ends_with(".py") && !f.contains(' ')) else { continue };
         // 同一条的几组参数合成一条
         let name = base(name).to_string();
@@ -156,7 +182,10 @@ async fn pytest_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Liste
     if groups.is_empty() {
         bail!("一个测试都没列出来。输出末尾：\n{}", crate::implement::tail(&text));
     }
-    Ok(listed(groups))
+    if !ok && broken.is_empty() {
+        bail!("列测试的命令没有正常结束，可能没列全。输出末尾：\n{}", crate::implement::tail(&text));
+    }
+    Ok(Found { listed: listed(groups), broken })
 }
 
 async fn vitest_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Listed>> {
@@ -171,10 +200,11 @@ async fn vitest_list(suite: &Suite, dir: &Path, envs: &Envs) -> Result<Vec<Liste
     let report = report_file();
     argv.push(format!("--json={}", report.display()));
     argv.extend(suite.args.iter().cloned());
-    let (_, text) = output(dir, &argv, envs).await?;
+    let (ok, text) = output(dir, &argv, envs).await?;
     let found: Option<Vec<Value>> = std::fs::read_to_string(&report).ok().and_then(|t| serde_json::from_str(&t).ok());
     let _ = std::fs::remove_file(&report);
-    let found = found.with_context(|| format!("列不出测试。输出末尾：\n{}", crate::implement::tail(&text)))?;
+    // 有文件加载不了时没有正常结束，列的不全
+    let found = found.filter(|_| ok).with_context(|| format!("列不出测试。输出末尾：\n{}", crate::implement::tail(&text)))?;
     let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     for t in &found {
         let (Some(file), Some(name)) = (t["file"].as_str(), t["name"].as_str()) else { continue };
@@ -414,6 +444,27 @@ pub fn report_file() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_file_or_package_that_does_not_build_is_reported_not_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |framework: &str, says: &str| Suite {
+            framework: framework.into(),
+            program: words(&["sh", "-c", &format!("cat <<'EOF'\n{says}\nEOF\nexit 1"), "x"]),
+            ..Default::default()
+        };
+        let go = r#"{"ImportPath":"d/b [d/b.test]","Action":"build-fail"}
+{"Action":"output","Package":"d/a","Output":"TestA\n"}
+{"Action":"pass","Package":"d/a"}
+{"Action":"fail","Package":"d/b","FailedBuild":"d/b [d/b.test]"}"#;
+        let found = list(&fake("go", go), dir.path(), &[]).await.unwrap();
+        assert_eq!((found.listed.len(), found.listed[0].group.as_str(), found.broken), (1, "d/a", vec!["d/b".to_string()]));
+        let py = "t/test_a.py::test_x\n\n=== short test summary info ===\nERROR t/test_b.py - ImportError: x\n!!! Interrupted: 1 error during collection !!!";
+        let found = list(&fake("pytest", py), dir.path(), &[]).await.unwrap();
+        assert_eq!((found.listed.len(), found.broken), (1, vec!["t/test_b.py".to_string()]));
+        let e = list(&fake("pytest", "t/test_a.py::test_x"), dir.path(), &[]).await.unwrap_err().to_string();
+        assert!(e.contains("没有正常结束"), "{e}");
+    }
 
     #[test]
     fn cargo_go_and_pytest_output_is_understood() {

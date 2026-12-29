@@ -59,6 +59,15 @@ fn reads_tasks_and_writes_state_in_place() {
     repo.set_task_state("001-3", TaskState::Blocked, Some("等接口")).unwrap();
     assert_eq!(repo.tasks("001").unwrap()[2].blocked.as_deref(), Some("等接口"));
     assert!(repo.set_task_state("001-9", TaskState::Done, None).is_err());
+
+    // 原因里写了“依赖：”，不能变成任务的依赖；解除阻塞后也不留下
+    let before = repo.tasks("001").unwrap();
+    let plain = before.iter().find(|t| t.depends.is_empty()).unwrap().id.clone();
+    repo.set_task_state(&plain, TaskState::Blocked, Some("缺少外部依赖：libfoo 装不上，阻塞:等人")).unwrap();
+    let task = |id: &str| repo.tasks("001").unwrap().into_iter().find(|t| t.id == id).unwrap();
+    assert_eq!((task(&plain).depends.len(), task(&plain).blocked.as_deref()), (0, Some("缺少外部依赖 libfoo 装不上，阻塞 等人")));
+    repo.set_task_state(&plain, TaskState::InProgress, None).unwrap();
+    assert!(task(&plain).depends.is_empty() && task(&plain).blocked.is_none());
 }
 
 #[test]

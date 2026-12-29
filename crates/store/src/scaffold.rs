@@ -174,11 +174,19 @@ pub fn adopt(root: &Path, name: &str, description: &str, scope: &str, standards:
             "README.md" => {}
             ".githooks/commit-msg" if !hook => {}
             ".gitignore" => {
-                let old = std::fs::read_to_string(root.join(path)).unwrap_or_default();
+                // 按字节接在后面：原来的可能不是 UTF-8（比如 GBK 写的注释），不能当成空的盖掉
+                let mut all = match std::fs::read(root.join(path)) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    old => old.with_context(|| format!("无法读取 {path}"))?,
+                };
+                let old = String::from_utf8_lossy(&all).into_owned();
                 let missing: Vec<&str> = content.lines().filter(|l| !old.lines().any(|o| o.trim() == *l)).collect();
                 if !missing.is_empty() {
-                    let gap = if old.is_empty() || old.ends_with('\n') { "" } else { "\n" };
-                    files::write_atomic(&root.join(path), &format!("{old}{gap}{}\n", missing.join("\n")))?;
+                    if !all.is_empty() && !all.ends_with(b"\n") {
+                        all.push(b'\n');
+                    }
+                    all.extend_from_slice(format!("{}\n", missing.join("\n")).as_bytes());
+                    files::write_atomic(&root.join(path), &all)?;
                     out.added.push(path.to_string());
                 }
             }

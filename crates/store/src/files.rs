@@ -3,13 +3,13 @@ use std::io::Write;
 use std::path::Path;
 
 /// 先写同目录的临时文件再改名，读的一方不会看到写了一半的内容。已有文件保留原权限。
-pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<()> {
+pub(crate) fn write_atomic(path: &Path, content: impl AsRef<[u8]>) -> Result<()> {
     let dir = path.parent().context("路径没有上级目录")?;
     std::fs::create_dir_all(dir).with_context(|| format!("无法创建目录 {}", dir.display()))?;
     let tmp = dir.join(format!(".{}.tmp", uuid::Uuid::new_v4()));
     let write = || -> Result<()> {
         let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(content.as_bytes())?;
+        file.write_all(content.as_ref())?;
         if let Ok(meta) = std::fs::metadata(path) {
             file.set_permissions(meta.permissions())?;
         }

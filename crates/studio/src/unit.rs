@@ -478,14 +478,24 @@ async fn list(suite: &Suite, dir: &Path, envs: &[(String, String)]) -> Result<Ve
     let entry = known.entry(known_key(suite, dir)).or_default();
     entry.stamp = stamp;
     match &found {
-        Ok(listed) => {
-            entry.listed = listed.clone();
-            entry.error.clear();
+        Ok(found) => {
+            entry.listed = keep_broken(found, &entry.listed);
+            entry.error = if found.broken.is_empty() { String::new() } else { format!("这些没列成（多半编译不过），显示的是上次的，跑的时候会报出来：{}", found.broken.join("、")) };
         }
         // 比如正改到一半、编译不过：留着上次的列表，写明没更新成
         Err(e) => entry.error = format!("列表没更新成：{e:#}"),
     }
-    found
+    found.map(|_| entry.listed.clone())
+}
+
+/// 没列成的留着上次的；以前也没列出来过的写一个空的，跑整套时照样会跑到它，不能悄悄漏掉。
+fn keep_broken(found: &native::Found, before: &[Listed]) -> Vec<Listed> {
+    let mut all = found.listed.clone();
+    for group in found.broken.iter().filter(|b| found.listed.iter().all(|l| l.group != **b)) {
+        all.push(before.iter().find(|l| l.group == *group).cloned().unwrap_or_else(|| Listed { module: String::new(), group: group.clone(), tests: Vec::new() }));
+    }
+    all.sort_by(|a, b| (&a.module, &a.group).cmp(&(&b.module, &b.group)));
+    all
 }
 
 // ---- 跑 ----

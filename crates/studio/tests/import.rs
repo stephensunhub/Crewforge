@@ -657,7 +657,11 @@ async fn draft_that_breaks_the_rules_is_sent_back_and_can_be_abandoned() {
     let head = git(&project.path, &["rev-parse", "main"]);
     let error = import::accept(&mut f.app, &project, &Quiet).await.unwrap_err().to_string();
     assert!(error.contains("lib/new.py"), "{error}");
-    assert_eq!((git(&project.path, &["rev-parse", "main"]), f.step(&project).step), (head, Step::Review));
+    assert_eq!((git(&project.path, &["rev-parse", "main"]), f.step(&project).step), (head.clone(), Step::Review));
+    // 再点一次同意：主分支已经并进来了，也不能跳过没通过的检查
+    let error = import::accept(&mut f.app, &project, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("lib/new.py"), "{error}");
+    assert_eq!((git(&project.path, &["rev-parse", "main"]), f.step(&project).base), (head.clone(), head), "没有合并；比较的起点是新的主分支");
 
     // 起草的内容是 Crewforge 自己的提交，放弃时可以删
     manage::delete_project(&mut f.app, &project.id).await.unwrap();

@@ -136,7 +136,8 @@ pub fn problems(root: &Path) -> Vec<String> {
 /// 某一节（`## 名称` 到下一个 `## ` 之前）的正文。
 fn section_of<'a>(content: &'a str, name: &str) -> Option<&'a str> {
     let heading = format!("## {name}");
-    let start = content.lines().scan(0usize, |at, l| { let here = *at; *at += l.len() + 1; Some((here, l)) }).find(|(_, l)| l.trim_end() == heading)?.0;
+    // 带着换行符数长度：CRLF 是两个字节
+    let start = content.split_inclusive('\n').scan(0usize, |at, l| { let here = *at; *at += l.len(); Some((here, l)) }).find(|(_, l)| l.trim_end() == heading)?.0;
     let body = &content[start..];
     let after = body.find('\n').map_or(body.len(), |i| i + 1);
     let end = body[after..].find("\n## ").map_or(body.len(), |i| after + i);
@@ -310,6 +311,16 @@ mod tests {
 
     const TECH_TEXT: &str = "# 技术地图\n\n## 模块\n\n| 模块 | 负责 | 不负责 | 允许依赖 |\n|---|---|---|---|\n| `src/refund/` | 判断能否退款 | 打款 | src/base |\n| src/base | 金额与时间 | 业务规则 | — |\n\n## 设计约束\n\n| 约束 | 检查方式 |\n|---|---|\n| 纯函数 | 人审 |\n";
     const BUSINESS_TEXT: &str = "# 业务地图\n\n## 功能\n\n- 资讯\n  - 采集 → [用例](用例/采集.md)\n- 推送\n  - 实时 <推送> → [用例](用例/推送.md)\n\n协作：推送 → 资讯\n\n## 状态机\n- 这行不是功能\n";
+
+    #[test]
+    fn a_section_is_found_whatever_the_line_endings() {
+        let text = "# 总体设计\n\n说明一段中文\n\n## 外部依赖\n\n没有\n\n## 技术栈\n\nRust\n";
+        for text in [text.to_string(), text.replace('\n', "\r\n")] {
+            assert_eq!(section_of(&text, "外部依赖").map(str::trim), Some("没有"));
+            assert_eq!(section_of(&text, "技术栈").map(str::trim), Some("Rust"));
+            assert_eq!(section_of(&text, "没有的"), None);
+        }
+    }
 
     #[test]
     fn parses_the_fixed_format() {
