@@ -213,9 +213,31 @@ function useDraft(initial = "") {
   const [text, setText] = useState(initial);
   const [files, setFiles] = useState<Attachment[]>([]);
   const full = files.length === 0 ? text : `${text.trimEnd()}\n\n附件（用 Read 查看）：\n${files.map((f) => `- ${f.path}`).join("\n")}`;
-  return { text, setText, files, setFiles, full, empty: !text.trim() && files.length === 0, clear: () => { setText(""); setFiles([]); } };
+  return { text, setText, files, setFiles, full, empty: !text.trim() && files.length === 0, clear: () => { setText(""); setFiles([]); },
+    /** 没发出去的放回来；这期间又写了别的，接在后面 */
+    restore: (old: string, had: Attachment[]) => { setText((now) => now ? `${old}\n${now}` : old); setFiles((now) => [...had, ...now]); } };
 }
 type Draft = ReturnType<typeof useDraft>;
+
+/** 发送：按下就清空输入框、先把话显示出来，执行记录里有了再换成记录里的；没发出去的放回输入框。
+ *  不这样的话，要等后台收下、整页重新读完才有变化，看起来像没按到。`run` 返回 false 是没发出去。 */
+function useSending(draft: Draft, entries: Entry[], running: boolean, messages = 0) {
+  // 这句话出现在记录里的标志：多了一次执行；还没有执行记录时看对话条数
+  const mark = entries.length > 0 ? String(entries.filter((e) => e.kind === "run_start").pop()?.at ?? "") : `#${messages}`;
+  const [sent, setSent] = useState<{ text: string; mark: string; busy: boolean } | null>(null);
+  const submit = async (run: () => unknown, said?: string) => {
+    const { text, files } = draft;
+    setSent({ text: said ?? draft.full, mark, busy: true });
+    if (said === undefined) draft.clear();
+    if (await run() === false) {
+      setSent(null);
+      if (said === undefined) draft.restore(text, files);
+    } else setSent((s) => s && { ...s, busy: false });
+  };
+  const text = sent && sent.mark === mark && (sent.busy || running) ? sent.text : "";
+  const bubble = text && <div className="sending"><Bubble from="你"><HumanText text={text} /></Bubble><div className="hint"><StateIcon name="spinner" spin /> 正在发出…</div></div>;
+  return { submit, bubble, text };
+}
 
 const IMAGE = /\.(png|jpe?g|gif|webp|heic|bmp|tiff?)$/i;
 const baseName = (p: string) => p.split("/").pop() || p;
@@ -317,7 +339,7 @@ function Composer({ draft, placeholder, onSubmit, children, disabled = false }: 
 /** 需求名放进文件名，去掉不能用的字符。 */
 const nameFrom = (goal: string) => goal.split("\n")[0].replace(/[\\/:*?"<>|#\s]+/g, "").slice(0, 16);
 
-export function NewRequirement({ initial, onCreate }: { /** 预填的名称和目标，看过再提交 */ initial?: { name: string; goal: string }; onCreate: (name: string, level: string, goal: string) => Promise<void> | void }) {
+export function NewRequirement({ initial, onCreate }: { /** 预填的名称和目标，看过再提交 */ initial?: { name: string; goal: string }; onCreate: (name: string, level: string, goal: string) => Promise<unknown> | void }) {
   const draft = useDraft(initial?.goal);
   const goal = draft.full;
   const [name, setName] = useState(initial?.name ?? "");
@@ -397,11 +419,11 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   live: Live;
   onStop: () => void;
   onAdvance: () => void;
-  onRevise: (role: string, comment: string) => Promise<void> | void;
+  onRevise: (role: string, comment: string) => Promise<unknown> | void;
   onImplement: () => void;
   onImplementTask: (task: string) => void;
   onAccept: () => void;
-  onUnblock: (role: string, comment: string) => Promise<void> | void;
+  onUnblock: (role: string, comment: string) => Promise<unknown> | void;
   onConfirmSplit: (items: Proposal[]) => void;
   onDeclineSplit: () => void;
   onConfirmPrereq: (items: Proposal[]) => void;
@@ -424,7 +446,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   /** 重做架构师对“需要改架构”的评估 */
   onReassess: () => void;
   /** 按架构师的建议撤掉这个需求 */
-  onWithdraw: () => Promise<void> | void;
+  onWithdraw: () => Promise<unknown> | void;
   /** 看了架构师的撤掉建议，决定保留 */
   onKeep: () => void;
   /** 把挡住检查的别的需求文档里、主分支上还没有的用例编号改掉 */
@@ -441,6 +463,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const [handler, setHandler] = useState("开发");
   const draft = useDraft();
   const comment = draft.full;
+  const sending = useSending(draft, entries, running);
   // 看着用例时默认找测试，看着设计时找架构师
   const about = subject.startsWith("用例") ? "测试" : subject === "设计" ? "架构师" : "";
   useEffect(() => { if (about) setRole(about); }, [about]);
@@ -567,16 +590,15 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   const send = async () => {
     if (!comment.trim() || running) return;
     const go = command(comment);
-    if (go) { draft.clear(); go(); return; }
+    if (go) { await sending.submit(go); return; }
     if (!writing) return;
     const text = subject ? `针对${subject}：\n${comment}` : comment;
-    await (blocked ? onUnblock(handler, text) : onRevise(role, text));
-    draft.clear();
+    await sending.submit(() => blocked ? onUnblock(handler, text) : onRevise(role, text));
   };
 
   return (
     <>
-      <Stream version={`${status}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.error}`}>
+      <Stream version={`${status}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.error}/${sending.text}`}>
         {goal && <Bubble from="你"><HumanText text={goal} /></Bubble>}
         {/* 旧需求没有执行记录时，仍给出旧流程的复核意见 */}
         {entries.length === 0 && view.review && (
@@ -586,6 +608,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
           </details>
         )}
         <Transcript entries={entries} live={live} running={running} />
+        {sending.bubble}
         {view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && !view.leftover_progress && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && <Caches found={view.caches} after="点继续接着走" onClear={onClearCaches} />}
@@ -664,7 +687,8 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
   entries: Entry[];
   live: Live;
   onStop: () => void;
-  onSend: (message: string) => Promise<void> | void;
+  /** 返回 false 是没发出去 */
+  onSend: (message: string) => Promise<boolean>;
   onAccept: () => void;
   onDiscard: () => void;
   onCompact: () => void;
@@ -672,21 +696,22 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
   const { view, running } = detail;
   const draft = useDraft(prefill.text);
   const message = draft.full;
+  const sending = useSending(draft, entries, running, view.messages.length);
   useEffect(() => { if (prefill.key > 0) draft.setText(prefill.text); }, [prefill.key]);
   const send = async () => {
     if (running || draft.empty) return;
-    await onSend(message);
-    draft.clear();
+    await sending.submit(() => onSend(message));
   };
   return (
     <>
-      <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.files.length}`}>
+      <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.files.length}/${sending.text}`}>
         <div className="chat-intro hint">
           和架构师讨论项目的语言、版本、框架、基础设施和总体架构，也在这里改。只有这一个会话，之前聊过的选型和原因它都记得；会话太大会自动压缩，也可以手动压缩。它只改总体设计、技术地图和现行设计，改动列给你看，同意后才写进项目。会消耗模型额度。
         </div>
         {entries.length === 0
           ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}>{m.from === "人" ? <HumanText text={m.text} /> : <Md text={m.text} compact />}</Bubble>)
           : <Transcript entries={entries} live={live} running={running} />}
+        {sending.bubble}
         {running && <Running entries={entries} thread="arch" onStop={onStop} />}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && view.diff && <Diff text={view.diff} />}
@@ -717,7 +742,8 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
   entries: Entry[];
   live: Live;
   onStop: () => void;
-  onSend: (message: string) => Promise<void> | void;
+  /** 返回 false 是没发出去 */
+  onSend: (message: string) => Promise<boolean>;
   /** 换厂商或模型；engine 传空恢复跟随开发角色 */
   onPick: (engine: string, model: string) => void;
   onAccept: () => void;
@@ -728,6 +754,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
   const { view, running } = detail;
   const draft = useDraft();
   const message = draft.full;
+  const sending = useSending(draft, entries, running, view.messages.length);
   const [name, setName] = useState("");
   const escalated = view.status === "需升级";
 
@@ -735,12 +762,11 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
   const locked = !view.ready;
   const send = async () => {
     if (locked || running || draft.empty) return;
-    await onSend(message);
-    draft.clear();
+    await sending.submit(() => onSend(message));
   };
   return (
     <>
-      <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.status}`}>
+      <Stream version={`${view.messages.length}/${running}/${entries.length}/${live.text.length}/${live.thinking.length}/${view.status}/${sending.text}`}>
         {locked && (
           <div className="note warn">
             这个项目还没有单元测试命令，现在不能用对话改。先在“总体设计”里按总体设计创建骨架需求，搭好测试框架后就能在这里直接说。
@@ -753,6 +779,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
         {entries.length === 0
           ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}>{m.from === "人" ? <HumanText text={m.text} /> : <Md text={m.text} compact />}</Bubble>)
           : <Transcript entries={entries} live={live} running={running} />}
+        {sending.bubble}
         {running && <Running entries={entries} thread={view.id} onStop={onStop} />}
         {!running && view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
@@ -760,7 +787,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
         {!running && view.cleared && view.caches.length === 0 && (
           <div className="note warn">
             缓存已经清掉。<b>写好的改动还没有提交，也没有合并。</b>点“继续”，开发确认后系统会提交、检查，通过了再合并；还想交代别的，就在下面直接说。
-            <div><button className="btn primary" onClick={() => void onSend("继续")} title="让开发接着做"><StateIcon name="play" /> 继续</button></div>
+            <div><button className="btn primary" onClick={() => void sending.submit(() => onSend("继续"), "继续")} title="让开发接着做"><StateIcon name="play" /> 继续</button></div>
           </div>
         )}
         {!running && view.diff && <Diff text={view.diff} />}

@@ -363,9 +363,10 @@ export default function Studio() {
     else { setTab(next); setLeftOpen(true); setLeftTucked(false); }
   };
 
-  const act = async (run: () => Promise<unknown>) => {
+  /** 返回有没有做成；没做成的原因显示在顶上 */
+  const act = async (run: () => Promise<unknown>): Promise<boolean> => {
     setError("");
-    await whileBusy(async () => { try { await run(); await reload(); } catch (e) { fail(e); } });
+    return whileBusy(async () => { try { await run(); await reload(); return true; } catch (e) { fail(e); return false; } });
   };
 
   // 角色和系统检查都能停；两步之间（提交、合并）停不了，说一声，不让按钮看起来没反应
