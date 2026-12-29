@@ -148,13 +148,14 @@ async fn listen(host: Arc<Host>) -> Result<u16> {
 
 async fn answer(host: &Arc<Host>, request: Request<Incoming>) -> Result<Response<Full<Bytes>>, hyper::http::Error> {
     let plain = |status: StatusCode| Response::builder().status(status).body(Full::default());
-    let token = request.headers().get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
-    let Some((worktree, uses)) = host.entry.tokens.lock().unwrap().get(token).cloned() else { return plain(StatusCode::UNAUTHORIZED) };
+    let token = request.headers().get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default().to_string();
     // 不主动推消息，也没有会话要关
     if request.method() != Method::POST {
         return plain(StatusCode::METHOD_NOT_ALLOWED);
     }
     let Ok(body) = Limited::new(request.into_body(), BODY_LIMIT).collect().await else { return plain(StatusCode::PAYLOAD_TOO_LARGE) };
+    // 读完请求再拒绝：没读完就关，对方收到的可能是“连接被重置”，看不到原因
+    let Some((worktree, uses)) = host.entry.tokens.lock().unwrap().get(&token).cloned() else { return plain(StatusCode::UNAUTHORIZED) };
     let Ok(message) = serde_json::from_slice::<Value>(&body.to_bytes()) else { return plain(StatusCode::BAD_REQUEST) };
     // 没有编号的是通知，不用回
     let Some(id) = message.get("id").filter(|id| !id.is_null()) else { return plain(StatusCode::ACCEPTED) };
