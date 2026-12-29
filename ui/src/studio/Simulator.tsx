@@ -1,34 +1,65 @@
-// 工具栏里的模拟器页：当前需求或对话自己的虚拟 iPhone。AI 操作的和这里看到的是同一台，点一下就能接手。
+// 工具栏里的模拟器页：随时能开。我有自己的一台，AI 测试和各需求、对话也各有一台，点过去看到的就是它正在操作的，点一下就能接手。
 // 画面一张一张取；每个动作要半秒到一秒，所以滑动在松手后送，连着打的字合并成一次（docs/design-simulator-debug.md 第 5 节）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
-import { Log } from "./Browser";
+import { Log, MINE, nameOf } from "./Browser";
 import type { PhoneTouch, PhoneView } from "./types";
 import { whileBusy } from "../pending";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-export function SimulatorPage({ projectId, workspace, label, onDraft }: {
+/** 上面一排是手机：我的，现在看的需求或对话的，AI 正在用的。各装各的版本，点哪台看哪台。 */
+export function SimulatorPage({ projectId, workspace, focus, onDraft }: {
   projectId: string;
-  /** 需求号或对话号；空是项目主目录，没有自己的模拟器 */
+  /** 现在看的需求号或对话号：没开着也列出来，好运行它的版本；空是没有 */
   workspace: string;
-  label: string;
+  /** 换到这一台看：集成测试刚开始用手机时 */
+  focus: { who: string; turn: number };
   /** 让开发在对话里写编译命令 */
   onDraft: () => void;
 }) {
+  const [who, setWho] = useState(focus.who);
+  const [others, setOthers] = useState<PhoneView["others"] | null>(null);
+  // 名单要重新读：旧的里面还没有刚开始用的那台，会被当成关了
+  useEffect(() => { setWho(focus.who); setOthers(null); }, [focus.turn]);
+  const phones = [
+    { workspace: MINE, title: "", working: false },
+    ...(workspace && !others?.some((o) => o.workspace === workspace) ? [{ workspace, title: "", working: false }] : []),
+    ...(others ?? []),
+  ];
+  // 那台关了（测完闲置、需求合并），回到自己的
+  const gone = others !== null && !phones.some((p) => p.workspace === who);
+  useEffect(() => { if (gone) setWho(MINE); }, [gone]);
+  return (
+    <section className="browser" aria-label="模拟器">
+      <div className="browser-tabs" role="tablist" aria-label="手机">
+        {phones.map((p) => (
+          <span key={p.workspace} className={`browser-tab ${who === p.workspace ? "on" : ""}`}>
+            <button role="tab" aria-selected={who === p.workspace} onClick={() => setWho(p.workspace)}
+              title={p.workspace === MINE ? "我的：装项目主目录里的代码" : `${nameOf(p.workspace)}：装它自己的代码${p.title ? `，${p.title}` : p.working ? "，AI 正在用" : ""}`}>
+              <StateIcon name={p.working ? "spinner" : p.workspace === MINE ? "person" : "phone"} spin={p.working} label={p.working ? "正在用" : "手机"} /> <b>{p.workspace === MINE ? "我的" : nameOf(p.workspace)}</b>{p.title && ` ${p.title}`}
+            </button>
+          </span>
+        ))}
+      </div>
+      <PhonePage key={who} projectId={projectId} workspace={who} onDraft={onDraft} onOthers={setOthers} />
+    </section>
+  );
+}
+
+function PhonePage({ projectId, workspace, onDraft, onOthers }: { projectId: string; workspace: string; onDraft: () => void; onOthers: (others: PhoneView["others"]) => void }) {
   const [view, setView] = useState<PhoneView | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   /** 展开的日志；null 是没展开 */
   const [log, setLog] = useState<string | null>(null);
   const state = view?.state;
-
   const refresh = useCallback(async () => {
-    try { setView(await api.phone(projectId, workspace)); setReason(""); }
+    try { const now = await api.phone(projectId, workspace); setView(now); onOthers(now.others); setReason(""); }
     catch (e) { setView(null); setReason(String(e)); }
-  }, [projectId, workspace]);
+  }, [projectId, workspace, onOthers]);
   useEffect(() => {
     let gone = false;
     void (async () => { while (!gone) { await refresh(); await wait(1000); } })();
@@ -41,15 +72,14 @@ export function SimulatorPage({ projectId, workspace, label, onDraft }: {
   const showLog = () => { if (log !== null) { setLog(null); return; } setLog("正在读日志…"); void api.phoneLog(projectId, workspace).then(setLog).catch((e) => setLog(String(e))); };
   const running = state?.kind === "running", working = state?.kind === "working";
   return (
-    <section className="browser" aria-label="模拟器">
-      <div className="terminal-head browser-head">
-        <b className="scope-name" title={label}>{label}</b>
+    <>
+      {(running || working) && <div className="terminal-head browser-head">
         <span className="spacer" />
         {running && <button className="link" onClick={() => act(() => api.phoneTouch(projectId, workspace, { kind: "home" }))} title="回到手机桌面">桌面</button>}
         {running && <button className={`link ${log !== null ? "on" : ""}`} onClick={showLog} title="编译输出和应用最近的日志">日志</button>}
         {running && <button className="link" onClick={run} title="改完代码后重新编译、安装、打开">重新编译</button>}
         {(running || working) && <button className="link" onClick={() => act(() => api.phoneStop(projectId, workspace))} title={working ? "停止编译，关掉模拟器" : "关掉模拟器，应用数据留着"}>{working ? "停止" : "关机"}</button>}
-      </div>
+      </div>}
       {error && !(state?.kind === "failed" && state.why === error) && <div className="note bad browser-note">{error}</div>}
       <div className="browser-body">
         {running ? <PhoneScreen key={`${projectId}/${workspace}`} projectId={projectId} workspace={workspace} onError={setError} /> : (
@@ -63,7 +93,7 @@ export function SimulatorPage({ projectId, workspace, label, onDraft }: {
               </> : state.kind === "unconfirmed" ? <>
                 <h2>确认编译命令</h2>
                 <pre className="tool-pre browser-command">{state.command}</pre>
-                <div className="hint">确认后，这个项目的每个需求和对话都用它编译，装进自己的虚拟 iPhone，AI 也可以自己编译和打开。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。</div>
+                <div className="hint">确认后，这个项目都用它编译：你的这台、每个需求和对话、集成测试，各装进自己的虚拟 iPhone，AI 也可以自己编译和打开。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。</div>
                 <button className="btn primary" onClick={() => act(async () => { await api.phoneConfirm(projectId, workspace, state.command); await run(); })}><StateIcon name="check" /> 确认并运行</button>
               </> : state.kind === "working" ? <>
                 <StateIcon name="spinner" label={state.step} spin />
@@ -76,10 +106,10 @@ export function SimulatorPage({ projectId, workspace, label, onDraft }: {
               </>}
           </div>
         )}
-        {view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，AI 等着</div>}
+        {workspace !== MINE && view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，AI 先等着</div>}
       </div>
       {log !== null && running && <Log text={log} />}
-    </section>
+    </>
   );
 }
 

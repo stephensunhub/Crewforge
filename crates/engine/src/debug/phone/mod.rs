@@ -1,5 +1,6 @@
 //! 每个工作区自己的虚拟 iPhone：编译手机应用、装进去、打开、操作。见 docs/design-simulator-debug.md。
-//! 归属、命令确认、闲置和回收都跟着工作区，和产品服务、浏览器一样。
+//! 归属、命令确认、闲置和回收都跟着工作区。提出人也有自己的一台，装项目主目录里的代码，不用选需求。
+//! 不像浏览器那样共用一台：同一个应用在一台手机上只能装一个版本。
 
 mod driver;
 mod person;
@@ -105,8 +106,27 @@ impl Phones {
 }
 
 impl Host {
+    /// 提出人自己的那台装哪里的代码。`me` 是他的那一份，`dir` 是项目主目录。
+    pub fn set_source(&self, me: &Path, dir: &Path) -> Result<()> {
+        self.sources.lock().unwrap().insert(key(me)?, dir.into());
+        Ok(())
+    }
+
+    fn source(&self, key: &str, worktree: &Path) -> PathBuf {
+        self.sources.lock().unwrap().get(key).cloned().unwrap_or_else(|| worktree.into())
+    }
+
+    /// 能不能编译 `code` 里的手机应用；不能就说明差什么。开测前用，那时工作区可能还没建。
+    pub fn check_mobile(&self, worktree: &Path, code: &Path) -> Result<()> {
+        let mobile = Mobile::load(code)?.with_context(|| format!("项目里还没有编译命令（{}）：在工具栏的“iOS 模拟器”里点“让开发写”", super::config::MOBILE_FILE))?;
+        if !self.records.is_mobile_confirmed(project_of(&key(worktree)?), &mobile.build) {
+            bail!("编译命令还没有经过你确认：在工具栏的“iOS 模拟器”里看过再确认");
+        }
+        Ok(())
+    }
+
     fn mobile(&self, key: &str, worktree: &Path) -> Result<Option<Mobile>> {
-        Ok(Mobile::load(worktree)?.or_else(|| self.records.confirmed_mobile(project_of(key))))
+        Ok(Mobile::load(&self.source(key, worktree))?.or_else(|| self.records.confirmed_mobile(project_of(key))))
     }
 
     pub fn confirm_mobile(&self, worktree: &Path, mobile: &Mobile) -> Result<()> {
@@ -115,7 +135,7 @@ impl Host {
 
     /// 人在界面上看着这条命令点了确认。点的时候文件又变了就不算。
     pub fn confirm_mobile_shown(&self, worktree: &Path, command: &str) -> Result<()> {
-        let mobile = Mobile::load(worktree)?.with_context(|| format!("工作区里没有 {} 了", super::config::MOBILE_FILE))?;
+        let mobile = Mobile::load(&self.source(&key(worktree)?, worktree))?.with_context(|| format!("工作区里没有 {} 了", super::config::MOBILE_FILE))?;
         if mobile.build != command {
             bail!("编译命令刚刚又变了，看过新的再确认：{}", mobile.build);
         }
@@ -178,7 +198,7 @@ impl Host {
     }
 
     async fn put_on_phone(&self, key: &str, worktree: &Path, mobile: &Mobile, phone: &Phone, live: &mut Live) -> Result<()> {
-        let dir = worktree.join(&mobile.dir);
+        let dir = self.source(key, worktree).join(&mobile.dir);
         phone.at("编译");
         // 编译和开机互不相干，一起做
         let compile = async {

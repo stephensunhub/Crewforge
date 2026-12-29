@@ -2,7 +2,7 @@
 
 use super::driver::Driver;
 use super::{Phone, PhoneState};
-use crate::debug::{Host, Space, key};
+use crate::debug::{Host, Other, Space, is_person, key, owner_of, project_of};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,6 +24,8 @@ pub struct PhoneOverview {
     pub log: String,
     /// 人正在操作，模型在等
     pub person: bool,
+    /// 这个项目里 AI 正在用、或用完还开着的
+    pub others: Vec<Other>,
 }
 
 /// 一帧画面。
@@ -74,9 +76,26 @@ impl Host {
     pub fn phone_overview(&self, worktree: &Path) -> Result<PhoneOverview> {
         let state = self.phone_state(worktree)?;
         let space = self.spaces.lock().unwrap().get(&key(worktree)?).cloned();
-        let Some(space) = space else { return Ok(PhoneOverview { state, log: String::new(), person: false }) };
+        let others = self.other_phones(project_of(&key(worktree)?));
+        let Some(space) = space else { return Ok(PhoneOverview { state, log: String::new(), person: false, others }) };
         space.watch();
-        Ok(PhoneOverview { state, log: space.phone.tail(LOG_LINES), person: space.phone.person_is_busy() })
+        Ok(PhoneOverview { state, log: space.phone.tail(LOG_LINES), person: space.phone.person_is_busy(), others })
+    }
+
+    fn other_phones(&self, project: &str) -> Vec<Other> {
+        let on = |p: &Phone| p.working.load(Ordering::SeqCst) || p.running.load(Ordering::SeqCst);
+        let mut found: Vec<Other> = self
+            .members(project)
+            .into_iter()
+            .filter(|(k, s)| !is_person(k) && on(&s.phone))
+            .map(|(k, s)| {
+                let making = s.phone.working.load(Ordering::SeqCst);
+                let title = if making { format!("正在{}", s.phone.step.lock().unwrap()) } else { String::new() };
+                Other { workspace: owner_of(&k).into(), title, working: making || s.holds.load(Ordering::SeqCst) > 0 }
+            })
+            .collect();
+        found.sort_by(|a, b| a.workspace.cmp(&b.workspace));
+        found
     }
 
     /// 现在的画面；和 `seen` 一样就返回 None。

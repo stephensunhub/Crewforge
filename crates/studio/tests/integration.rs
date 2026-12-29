@@ -167,7 +167,7 @@ async fn nothing_is_spent_when_the_product_is_not_running() {
     let whole = preview.blocked.iter().find(|b| b.reason.contains("本地整套")).unwrap();
     assert_eq!((whole.count, whole.reason.as_str()), (24, "“本地整套”没准备好：服务都在（up 没起来）"));
     assert_eq!((whole.start.clone(), whole.note.as_str()), (vec!["./up.sh".to_string()], "约 20 分钟"));
-    assert!(preview.blocked.iter().any(|b| b.count == 1 && b.reason.contains("手机应用")), "{:?}", preview.blocked);
+    assert!(preview.blocked.iter().any(|b| b.count == 1 && b.reason.contains("“手机”还不能编译") && b.reason.contains("dev-mobile.json")), "{:?}", preview.blocked);
 
     let error = f.test(all()).await.unwrap_err().to_string();
     assert!(error.contains("24 条没测") && error.contains("up 没起来"), "{error}");
@@ -187,6 +187,49 @@ async fn nothing_is_spent_when_the_product_is_not_running() {
     std::fs::remove_file(f.project.path.join("integration-tests.json")).unwrap();
     commit(&f.project.path);
     assert!(f.test(all()).await.unwrap_err().to_string().contains("还没有集成测试清单"));
+}
+
+/// 手机端：编译命令要先有、先确认；之后这一批只带手机的工具，版本按手机目录的代码算。
+#[tokio::test]
+async fn a_mobile_app_is_tested_once_its_build_is_confirmed() {
+    let mut f = fixture();
+    f.up("up");
+    let one = || Ask::from(Scope::Case("C-对账-002".into()));
+    let why = async |f: &Fixture| integration::preview(&f.app, &f.project, &one()).await.unwrap().blocked[0].reason.clone();
+    let build = "echo 编译";
+    write(&f.project.path, "app/main.txt", "第一版");
+    let mut known = manifest(f.tmp.path());
+    known["environments"][0]["version"] = json!("echo v1");
+    write(&f.project.path, "integration-tests.json", &known.to_string());
+    write(&f.project.path, "dev-mobile.json", &json!({"dir": "app", "build": build, "app": "out/Demo.app"}).to_string());
+    commit(&f.project.path);
+    assert!(why(&f).await.contains("还没有经过你确认"));
+    assert!(f.test(one()).await.unwrap_err().to_string().contains("还没有经过你确认") && f.asked().is_empty());
+
+    // 提出人不用选需求：看的、确认的都是项目主目录里的
+    let host = crewforge_engine::debug::host(f.app.root()).unwrap();
+    let me = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, crewforge_engine::debug::PERSON);
+    host.set_source(&me, &f.project.path).unwrap();
+    host.confirm_mobile_shown(&me, build).unwrap();
+    let preview = integration::preview(&f.app, &f.project, &one()).await.unwrap();
+    assert!(preview.blocked.is_empty() && preview.batches[0].surfaces == ["手机"]);
+    f.test(one()).await.unwrap();
+    let asked = f.asked().pop().unwrap();
+    assert!(asked.contains("app_run") && asked.contains("- 手机：虚拟 iPhone 上的手机应用") && !asked.contains("browser_read"), "{asked}");
+    assert!(std::fs::read_to_string(f.tmp.path().join("args")).unwrap().contains("Bearer "));
+
+    // 环境没变、手机的代码没变：前后矛盾先核实；手机的代码变了就是真的不符合
+    let bad = || report(&[("C-对账-002", &[("余额", "看到 0", "不符合")])], "");
+    f.replies(&[bad()]);
+    f.test(one()).await.unwrap();
+    let first = f.result("C-对账-002");
+    f.replies(&[]);
+    f.test(one()).await.unwrap();
+    write(&f.project.path, "app/main.txt", "第二版");
+    commit(&f.project.path);
+    f.replies(&[bad()]);
+    f.test(one()).await.unwrap();
+    assert_eq!((first.as_str(), f.result("C-对账-002").as_str()), ("判断不了", "失败"));
 }
 
 /// 一个业务功能一批，一批最多 20 条、一个会话；每批只带用得到的说明和工具；测不了的写明，不挡别的。
@@ -217,7 +260,7 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     assert!(kept.contains("http://admin.localhost:8088/") && kept.contains("http://127.0.0.1") && kept.contains("/aitest"), "{kept}");
     let last = f.last();
     assert_eq!((last.summary.as_str(), last.ok, last.cost_usd), ("通过 24，失败 0，判断不了 0", true, Some(2.0)), "几批合成一次");
-    assert!(last.detail.contains("手机应用") && last.detail.contains("演练集群"), "{}", last.detail);
+    assert!(last.detail.contains("“手机”还不能编译") && last.detail.contains("演练集群"), "{}", last.detail);
     let view = cases::view(&f.app, &f.project).unwrap();
     assert!(view.ai_batch.is_empty() && view.integration.ready);
     assert_eq!(view.groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-后台-001").unwrap().surfaces, ["用户端", "后台"]);

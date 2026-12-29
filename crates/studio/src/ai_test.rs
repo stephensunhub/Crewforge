@@ -4,7 +4,7 @@
 //! - 测哪些、分几批、产品起没起来由 [`crate::integration`] 先定好，不调用模型。
 //! - 一批一个新会话，测完马上记 `ai_case_results`（同一次的 `run` 相同）、提 bug，再开始下一批；停下不丢已经测完的。
 //! - 在专用工作区（分支 `aitest`）里测：每批先重置到主分支，测完把改动撤掉，不碰人的主目录。
-//! - 测试角色不问人（`Mode::Test`）：Claude 用 auto 模式，危险操作直接拦下；Codex 在它的系统沙箱里。要测网页的批次才带浏览器工具。
+//! - 测试角色不问人（`Mode::Test`）：Claude 用 auto 模式，危险操作直接拦下；Codex 在它的系统沙箱里。要测网页的批次才带浏览器，要测手机端的才带虚拟 iPhone工具。
 //! - AI 只逐项报告“预期、实际看到、符不符合”，按固定格式交（CLI 的 `--json-schema`、`--output-schema`）；通过、失败、判断不了由 [`conclude`] 算。
 //!   不让 AI 自己下结论，也不从文字里猜它的意思：见 docs/决策记录/集成测试的结论由系统算.md。
 //! - 产品没换过，上次通过、这次不符合的，先记“判断不了”等核实，再测还不符合才提 bug（[`passed_on`]）。
@@ -25,6 +25,8 @@ use std::path::Path;
 pub const EVENT: &str = "ai_case_results";
 /// 开始测哪一批
 const BATCH: &str = "ai_batch";
+/// 手机应用的版本记在这个名下，和各环境的放一起
+const PHONE: &str = "手机应用";
 const DOWN: &str = "环境不可用";
 /// 人看过认可的；形状和 `ai_case_results` 一样，按时间和 AI 的结果排在一起
 pub(crate) const ACCEPTED: &str = "ai_case_accepted";
@@ -208,6 +210,13 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, id: 
         for env in manifest.environments.iter().filter(|e| batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.environment == e.name))) {
             versions.insert(env.name.clone(), integration::version(&worktree, env).await?);
         }
+        if batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.kind == "mobile"))
+            && let Some(mobile) = crewforge_engine::debug::Mobile::load(&worktree)?
+        {
+            // 手机应用现编，环境里的版本命令看不到它：用它那个目录的代码当版本
+            let dir = mobile.dir.trim_matches('/').trim_start_matches("./").to_string();
+            versions.insert(PHONE.into(), git(&worktree, &["rev-parse", &format!("HEAD:{}", if dir == "." { "" } else { &dir })]).await?.trim().to_string());
+        }
         let done = one(app, project, &manifest, &guides, &versions, batch, &worktree, &base, &scratch, approver, observer).await?;
         let results: BTreeMap<_, _> = done.verdicts.into_iter().map(|(id, v)| (id, json!({"result": v.result, "note": v.note, "checks": v.checks, "conflict": v.conflict}))).collect();
         app.append_event(EVENT, Some(&project.id), json!({
@@ -241,8 +250,9 @@ struct Done {
 #[allow(clippy::too_many_arguments)]
 async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manifest, guides: &str, versions: &BTreeMap<String, String>, batch: &Batch, worktree: &Path, base: &str, scratch: &Path, approver: &A, observer: &dyn Observer) -> Result<Done> {
     let instruction = instruction(manifest, guides, batch, scratch);
-    let browser = batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.kind == "web"));
-    let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test { browser }, purpose: "ai_test" };
+    let has = |kind: &str| batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.kind == kind));
+    let (browser, phone) = (has("web"), has("mobile"));
+    let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test { browser, phone }, purpose: "ai_test" };
     let out = session::run(app, &request, approver, &|event| observer.event(Role::Tester, event)).await;
     // 测试中对工作区的任何改动都撤掉（AI 测试不改项目）
     reset(worktree, base).await?;
@@ -275,7 +285,7 @@ async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manif
     let before = events_of(app, project)?;
     for (id, v) in verdicts.iter_mut().filter(|(_, v)| v.result == FAILED) {
         let Some(case) = batch.cases.iter().find(|c| &c.id == id) else { continue };
-        let envs: Vec<&str> = manifest.places(&batch.feature, id, &case.surfaces).iter().filter_map(|s| manifest.surface(s)).map(|s| s.environment.as_str()).collect();
+        let envs: Vec<&str> = manifest.places(&batch.feature, id, &case.surfaces).iter().filter_map(|s| manifest.surface(s)).flat_map(|s| [Some(s.environment.as_str()), (s.kind == "mobile").then_some(PHONE)]).flatten().collect();
         if passed_on(&before, id, &envs, versions) {
             v.result = UNSURE;
             v.conflict = true;
@@ -303,16 +313,18 @@ async fn reset(worktree: &Path, base: &str) -> Result<()> {
 const WEB: &str = "网页：像用户一样在浏览器里操作。用 browser_ 开头的工具打开页面、点击、输入、看结果，以你亲眼看到的为准；不要用别的浏览器或项目的 e2e 脚本代替，也不要用直接发请求代替操作。\
 文字和数字用 browser_read 读，不从截图认；看布局、颜色、图表才截图。等页面加载完、数字不再变了再读。不要从页面里取令牌。\
 这个浏览器和提出人、别的 AI 共用，登录也共用：普通标签页里的登录只拿来用，不要退出或换账号。你自己注册的账户都用无痕标签页，测完全部自动关掉。";
+const MOBILE: &str = "手机应用：像用户一样在虚拟 iPhone 上操作，用 app_ 开头的工具，以你亲眼看到的为准。开测先用 app_run 编译并打开一次，装的是主分支现在的代码；编译不过或打不开就按“没法继续”报告，不要改代码。\
+文字和数字用 app_read 读；看布局、颜色、图表，或读不到的，才截图。这台手机只给集成测试用，应用里的数据会留到下次：开始前先看是不是还登录着别的账户，要新账户就先退出。需要提出人登录的账号，手机里没登录就写“没看到”。";
 const API: &str = "后端接口：它的用户就是调用它的程序，所以用真实的请求来测。向正在运行的服务发请求（curl 等），核对返回的状态和内容；用例要看账目、记录的，再查数据库或消息，只查不改。\
 要验证被拒绝的情况，就照用例发不合规则的请求。每条都写清楚发了什么、返回了什么。不要用单元测试、直接调用内部代码代替。";
 
 fn instruction(manifest: &Manifest, guides: &str, batch: &Batch, scratch: &Path) -> String {
     let surfaces: Vec<_> = batch.surfaces.iter().filter_map(|s| manifest.surface(s)).collect();
     let has = |kind: &str| surfaces.iter().any(|s| s.kind == kind);
-    let how: String = [(has("web"), WEB), (has("api"), API)].iter().filter(|(on, _)| *on).map(|(_, text)| format!("- {text}\n")).collect();
+    let how: String = [(has("web"), WEB), (has("mobile"), MOBILE), (has("api"), API)].iter().filter(|(on, _)| *on).map(|(_, text)| format!("- {text}\n")).collect();
     let places: String = surfaces
         .iter()
-        .map(|s| format!("- {}：{}{}\n", s.name, s.url, if s.guide.is_empty() { String::new() } else { format!("，说明见 {}", s.guide) }))
+        .map(|s| format!("- {}：{}{}\n", s.name, if s.kind == "mobile" { "虚拟 iPhone 上的手机应用" } else { &s.url }, if s.guide.is_empty() { String::new() } else { format!("，说明见 {}", s.guide) }))
         .collect();
     let accounts: String = manifest
         .accounts
@@ -320,7 +332,7 @@ fn instruction(manifest: &Manifest, guides: &str, batch: &Batch, scratch: &Path)
         .filter(|a| surfaces.iter().any(|s| s.accounts.contains(&a.name)))
         .map(|a| {
             let how = match a.how.as_str() {
-                "register" => "你自己在本地产品里注册测试账户，密码现生成，不写进回复。在无痕标签页里注册和操作（browser_tabs 新开时写 private），一个账户一个名字；这一批里几条用例能用同一个账户的就接着用，不用重新注册",
+                "register" => "你自己在本地产品里注册测试账户，密码现生成，不写进回复。测网页时在无痕标签页里注册和操作（browser_tabs 新开时写 private），一个账户一个名字；这一批里几条用例能用同一个账户的就接着用，不用重新注册",
                 "login" => "提出人已经在这个浏览器里登录好，用普通标签页打开就是登录好的，无痕的看不到；发现没登录，要用它的那几项写“没看到”，原因写没登录，接着测不用它的；不要找密码、不要自己登录；备注和这里说的不一样时，以这里为准",
                 _ => "还不能给你，要用它的那几项写“没看到”",
             };
@@ -355,7 +367,7 @@ fn instruction(manifest: &Manifest, guides: &str, batch: &Batch, scratch: &Path)
          预期里“可能会……”“如果……就……”这类有条件的，条件没出现就不用列；用例写明由别的用例核对的也不用列。\
          看到的内容写实际的数字和文字，不要只写“正常”“符合预期”。\n\
          项目规矩里说“记没测”“记阻塞”“停下来请提出人”的，都写成“没看到”和原因，然后接着测别的。\
-         产品打不开了、服务停了、浏览器工具连不上，没法继续时：在 unavailable 里写原因，已经测完的照常报告，剩下的不用写。\n\n\
+         产品打不开了、服务停了、浏览器或手机工具连不上，没法继续时：在 unavailable 里写原因，已经测完的照常报告，剩下的不用写。\n\n\
          要测的用例：\n\n{list}",
         feature = batch.feature,
         places = section("在哪测：", &places),

@@ -937,7 +937,51 @@ struct Home: View {
     ForEach(0..<40) { Text("第 \($0) 行") }
   }.navigationTitle("NAME") } } }
 "#;
+const PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.demo</string><key>CFBundleExecutable</key><string>Demo</string><key>CFBundleName</key><string>Demo</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1</string><key>CFBundleVersion</key><string>1</string><key>UILaunchScreen</key><dict/><key>MinimumOSVersion</key><string>17.0</string><key>LSRequiresIPhoneOS</key><true/></dict></plist>"#;
 const SWIFTC: &str = "mkdir -p out/Demo.app && cp Info.plist out/Demo.app/ && xcrun -sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios17.0-simulator -sdk $(xcrun --sdk iphonesimulator --show-sdk-path) App.swift -o out/Demo.app/Demo && codesign -s - -f out/Demo.app";
+
+/// 提出人不选需求也有自己的一台，装项目主目录里的代码；集成测试另用一台，两边互不影响，他看得到。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_and_the_integration_test_have_their_own_phones() {
+    let f = Fixture::new();
+    // 主目录不在放工作区的地方
+    let made = f.mobile("main", COMPILE);
+    let main = f.tmp.path().join("shop");
+    std::fs::rename(&made, &main).unwrap();
+    let (me, test) = (f.me(), f.mobile("aitest", COMPILE));
+    assert_eq!(f.host.phone_state(&me).unwrap(), PhoneState::NotSet);
+    f.host.set_source(&me, &main).unwrap();
+    f.host.confirm_mobile_shown(&me, COMPILE).unwrap();
+    f.host.run_app(&me).await.unwrap();
+    assert!(f.host.read_phone(&me).await.unwrap().contains("main的应用"));
+    assert!(!me.exists() && f.host.phone_overview(&me).unwrap().others.is_empty());
+
+    // 清单里只有手机端
+    f.host.set_sites(&test, &[]).unwrap();
+    let access = f.host.grant_for(&test, (false, true)).await.unwrap();
+    assert_eq!(access.kind(), "testapp");
+    let (_, list) = ask(&access, None, json!({"id": 1, "method": "tools/list"})).await;
+    assert!(list["result"]["tools"].as_array().unwrap().iter().all(|t| t["name"].as_str().unwrap().starts_with("app_")));
+    let (_, hello) = ask(&access, None, json!({"id": 1, "method": "initialize"})).await;
+    let guide = hello["result"]["instructions"].as_str().unwrap().to_string();
+    assert!(guide.contains("测试专用的虚拟 iPhone") && !guide.contains("browser_open"), "{guide}");
+    assert!(f.host.with_chrome(&test, async |_| Ok(())).await.unwrap_err().to_string().contains("清单里没有网页"), "没有网页时不能变成哪里都能去");
+    tool(&access, "app_run", json!({})).await.unwrap();
+    assert!(tool(&access, "app_read", json!({})).await.unwrap().contains("aitest的应用"));
+    assert!(f.host.read_phone(&me).await.unwrap().contains("main的应用"), "你的那台没被换掉");
+    let others = |f: &Fixture| f.host.phone_overview(&f.me()).unwrap().others.into_iter().map(|o| (o.workspace, o.working)).collect::<Vec<_>>();
+    assert_eq!(others(&f), [("aitest".into(), true)]);
+    drop(access);
+    assert_eq!(others(&f), [("aitest".into(), false)], "测完还开着，留着看现场");
+
+    // 清单里有网页也有手机，这一批只用网页就不给手机的
+    f.host.set_sites(&test, &["http://localhost:8088".into()]).unwrap();
+    let web = f.host.grant_for(&test, (true, false)).await.unwrap();
+    let (_, list) = ask(&web, None, json!({"id": 1, "method": "tools/list"})).await;
+    assert!(web.kind() == "test" && list["result"]["tools"].as_array().unwrap().iter().all(|t| t["name"].as_str().unwrap().starts_with("browser_")));
+    release_project(f.tmp.path(), test.parent().unwrap()).await.unwrap();
+    assert!(f.devices().is_empty());
+}
 
 /// 真的模拟器：`cargo test -p crewforge-engine --lib real_phone -- --ignored --nocapture`。会建三台虚拟设备，测完删掉。
 #[tokio::test(flavor = "multi_thread")]
@@ -951,7 +995,7 @@ async fn real_phones_run_two_builds_side_by_side() {
     for name in ["001", "v1"] {
         let dir = f.mobile(name, SWIFTC);
         std::fs::write(dir.join("app/App.swift"), SWIFT.replace("NAME", &format!("{name} 的小店"))).unwrap();
-        std::fs::write(dir.join("app/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.demo</string><key>CFBundleExecutable</key><string>Demo</string><key>CFBundleName</key><string>Demo</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>1</string><key>CFBundleVersion</key><string>1</string><key>UILaunchScreen</key><dict/><key>MinimumOSVersion</key><string>17.0</string><key>LSRequiresIPhoneOS</key><true/></dict></plist>"#).unwrap();
+        std::fs::write(dir.join("app/Info.plist"), PLIST).unwrap();
         f.host.confirm_mobile_shown(&dir, SWIFTC).unwrap();
         spaces.push(dir);
     }
@@ -973,6 +1017,43 @@ async fn real_phones_run_two_builds_side_by_side() {
     };
     let outcome = tokio::time::timeout(Duration::from_secs(400), checked).await;
     release_project(f.tmp.path(), spaces[0].parent().unwrap()).await.unwrap();
+    outcome.unwrap().unwrap();
+}
+
+/// 真的模拟器：提出人的一台和集成测试的一台同时开着，各是各的。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要本机有 Xcode 和 iOS 模拟器，约 2 分钟"]
+async fn real_phones_for_the_person_and_the_integration_test() {
+    let tmp = tempfile::tempdir().unwrap();
+    let host = host_on(tmp.path(), 41020..=41027, "/usr/bin/xcrun".into()).unwrap();
+    let f = Fixture { tmp, host };
+    let _clean = RemovePhones(f.host.phones_prefix().to_string());
+    let made = f.mobile("main", SWIFTC);
+    let (main, me, test) = (f.tmp.path().join("shop"), f.me(), f.mobile("aitest", SWIFTC));
+    std::fs::rename(&made, &main).unwrap();
+    for (dir, name) in [(&main, "001"), (&test, "v1")] {
+        std::fs::write(dir.join("app/App.swift"), SWIFT.replace("NAME", &format!("{name} 的小店"))).unwrap();
+        std::fs::write(dir.join("app/Info.plist"), PLIST).unwrap();
+    }
+    f.host.set_source(&me, &main).unwrap();
+    f.host.confirm_mobile_shown(&me, SWIFTC).unwrap();
+    f.host.set_sites(&test, &[]).unwrap();
+    let checked = async {
+        let began = Instant::now();
+        f.host.run_app(&me).await?;
+        println!("我的一台 {:?}", began.elapsed());
+        let access = f.host.grant_for(&test, (false, true)).await?;
+        while !tool(&access, "app_run", json!({})).await.map_err(anyhow::Error::msg)?.contains("已经在虚拟 iPhone 上打开") {}
+        println!("加上集成测试的 {:?}", began.elapsed());
+        use_like_a_person(&access, "v1", "001").await;
+        assert!(f.host.read_phone(&me).await?.contains("001 的小店"), "我的没被换掉");
+        let seen = f.host.phone_overview(&me)?.others;
+        assert!(seen.len() == 1 && seen[0].workspace == "aitest" && seen[0].working);
+        assert!(f.host.phone_picture(&test, "").await?.is_some(), "提出人看得到它的画面");
+        anyhow::Ok(())
+    };
+    let outcome = tokio::time::timeout(Duration::from_secs(400), checked).await;
+    release_project(f.tmp.path(), test.parent().unwrap()).await.unwrap();
     outcome.unwrap().unwrap();
 }
 
@@ -1110,7 +1191,7 @@ async fn real_chrome_tests_a_deployed_product_with_several_sites() {
     let sites = [format!("http://localhost:{port}"), format!("http://127.0.0.1:{port}"), format!("http://admin.localhost:{port}")];
     let dir = f.tmp.path().join("worktrees/demo-1/aitest");
     f.host.set_sites(&dir, &sites).unwrap();
-    let access = f.host.grant(&dir).await.unwrap();
+    let access = f.host.grant_for(&dir, (true, false)).await.unwrap();
     assert_eq!(access.kind(), "test");
     let (_, list) = ask(&access, None, json!({"id": 1, "method": "tools/list"})).await;
     let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();

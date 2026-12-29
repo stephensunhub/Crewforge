@@ -166,7 +166,7 @@ export const api = {
   browserInput: (projectId: string, workspace: string, events: BrowserInput[]) => invoke<void>("studio_browser_input", { projectId, workspace, events }),
   browserCopy: (projectId: string, workspace: string, cut: boolean) => invoke<string>("studio_browser_copy", { projectId, workspace, cut }),
   browserGo: (projectId: string, workspace: string, go: BrowserGo) => invoke<void>("studio_browser_go", { projectId, workspace, go }),
-  /** 工作区自己的虚拟 iPhone */
+  /** 虚拟 iPhone，每个主人一台。workspace 写 MINE 是我自己的，装项目主目录里的代码；其余是那个需求、对话或 AI 测试的 */
   phone: (projectId: string, workspace: string) => invoke<PhoneView>("studio_phone", { projectId, workspace }),
   phoneConfirm: (projectId: string, workspace: string, command: string) => invoke<void>("studio_phone_confirm", { projectId, workspace, command }),
   phoneRun: (projectId: string, workspace: string) => invoke<void>("studio_phone_run", { projectId, workspace }),

@@ -286,6 +286,7 @@ export default function Studio() {
   useEffect(() => { setLives({}); }, [newest(entries), newest(sesLog.entries)]);
 
   const [browserTurn, setBrowserTurn] = useState(0);
+  const [phoneFocus, setPhoneFocus] = useState({ who: MINE, turn: 0 });
   const openTools = () => { setPage(""); setToolsOpen(true); if (window.innerWidth < NARROW) setLeftTucked(true); };
   const closeTools = () => { setToolsOpen(false); setLeftTucked(false); };
   const openTool = (next: Tool) => { openTools(); setToolTabs((old) => old.includes(next) ? old : [...old, next]); setTool(next); };
@@ -382,6 +383,23 @@ export default function Studio() {
   const running = (item: string) => overview.running.some(([p, q]) => p === projectId && q === item);
   // 整套单元测试或 AI 测试的“正在执行”：后端只知道在跑，跑的是单元还是集成由点的时候记下（不知道时按单元算）
   const casesRunning: CasesRunning = running(ALL_CASES) ? { layer: casesClicked?.layer ?? "unit", since: casesClicked?.since ?? Date.now() } : null;
+  // 集成测试开始用手机了，自动打开模拟器给你看。一次测试只打开一次，你收起来就不再弹；正在看设置等整页的不打断
+  const aiTesting = casesRunning?.layer === "ai", onPage = useRef(page);
+  onPage.current = page;
+  useEffect(() => {
+    if (!aiTesting || !projectId) return;
+    let gone = false;
+    void (async () => {
+      while (!gone) {
+        // 看不了就是没在用手机
+        const using = await api.phone(projectId, AI_TEST).then((v) => v.state.kind === "working", () => false);
+        if (gone) return;
+        if (using) { if (!onPage.current) { setPhoneFocus((old) => ({ who: AI_TEST, turn: old.turn + 1 })); openTool("simulator"); } return; }
+        await new Promise((done) => setTimeout(done, 2000));
+      }
+    })();
+    return () => { gone = true; };
+  }, [aiTesting, projectId]);
   const runCasesLayer = (layer: CaseLayer, start: () => Promise<void>) => {
     setCasesClicked({ layer, since: Date.now() });
     void act(start);
@@ -805,7 +823,7 @@ export default function Studio() {
             <ToolsPanel tabs={toolTabs} active={tool} onOpen={openTool} onPick={setTool} onCloseTab={closeTool} onClose={closeTools} width={toolsWidth}>
               {toolsShown && tool === "changes" && <ChangesPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} />}
               {toolsShown && tool === "browser" && <BrowserPage key={project.id} projectId={project.id} workspace={browserWorkspace} label={toolLabel} turn={browserTurn} onDraft={draftService} />}
-              {toolsShown && tool === "simulator" && <SimulatorPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} onDraft={draftMobile} />}
+              {toolsShown && tool === "simulator" && <SimulatorPage key={project.id} projectId={project.id} workspace={browserWorkspace} focus={phoneFocus} onDraft={draftMobile} />}
               {terminalUsed.current && (
                 <TerminalPanel
                   visible={!!toolsShown && tool === "terminal"}

@@ -1644,7 +1644,7 @@ pub async fn studio_stop(project_id: String, thread: String) -> Result<bool> {
 
 // ---- 浏览器页：项目共用的浏览器，和各工作区自己的产品服务 ----
 
-/// 目录和调试环境。`workspace` 是需求号、对话号、aitest，或 [`debug::PERSON`]（提出人自己的标签页，不要求有工作区）。
+/// 目录和调试环境。`workspace` 是需求号、对话号、aitest，或 [`debug::PERSON`]（提出人自己的标签页和模拟器，不要求有工作区）。
 fn debugging(project_id: &str, workspace: &str) -> Result<(Arc<debug::Host>, PathBuf)> {
     if workspace.is_empty() {
         return Err("项目主目录没有自己的产品服务：选一个已经过了“设计”的需求，或者一个对话".into());
@@ -1654,10 +1654,12 @@ fn debugging(project_id: &str, workspace: &str) -> Result<(Arc<debug::Host>, Pat
     let dir = match workspace {
         debug::PERSON => {
             // 先登记清单里的产品地址，提出人在那里的登录才会留着。没有清单也能用
-            let _ = integration::browser(app.root(), &project);
-            crewforge_engine::workspace::WorkspaceManager::new(app.root()).worktree_path(&project.path, debug::PERSON)
+            let _ = integration::tools(app.root(), &project);
+            let me = crewforge_engine::workspace::WorkspaceManager::new(app.root()).worktree_path(&project.path, debug::PERSON);
+            debug::host(app.root()).and_then(|h| h.set_source(&me, &project.path)).map_err(text)?;
+            me
         }
-        AI_TEST => integration::browser(app.root(), &project).map_err(text)?,
+        AI_TEST => integration::tools(app.root(), &project).map_err(text)?,
         _ => files::root_of(app.root(), &project, workspace).map_err(text)?,
     };
     Ok((debug::host(app.root()).map_err(text)?, dir))
@@ -1720,7 +1722,7 @@ pub async fn studio_browser_go(project_id: String, workspace: String, go: debug:
     host.go(&dir, &go).await.map_err(text)
 }
 
-// ---- 模拟器页：工作区自己的虚拟 iPhone ----
+// ---- 模拟器页：提出人自己的、和各工作区的虚拟 iPhone ----
 
 #[tauri::command]
 pub async fn studio_phone(project_id: String, workspace: String) -> Result<debug::PhoneOverview> {

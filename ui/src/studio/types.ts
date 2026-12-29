@@ -294,6 +294,8 @@ export interface PhoneView {
   log: string;
   /** 人正在操作，模型在等 */
   person: boolean;
+  /** AI 正在用、或用完还开着的。workspace 是需求号、对话号或 aitest */
+  others: { workspace: string; title: string; working: boolean }[];
 }
 /** width、height 是操作用的坐标范围，和图片像素不同 */
 export interface PhonePicture { mark: string; data: string; width: number; height: number }

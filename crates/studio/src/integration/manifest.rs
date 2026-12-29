@@ -10,7 +10,7 @@ pub const FILE: &str = "integration-tests.json";
 /// 端的种类和给人看的叫法
 pub const KINDS: &[(&str, &str)] = &[("web", "网页"), ("api", "后端接口"), ("cli", "命令行"), ("mobile", "手机应用"), ("desktop", "桌面应用")];
 /// 现在 AI 能测的
-pub const SUPPORTED: &[&str] = &["web", "api"];
+pub const SUPPORTED: &[&str] = &["web", "api", "mobile"];
 /// 测试说明每批都要带上，太长了又贵又看不过来
 const GUIDES_LIMIT: usize = 40_000;
 const HOWS: &[&str] = &["register", "login", "secret"];

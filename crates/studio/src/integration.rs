@@ -128,7 +128,7 @@ pub struct Shown {
 pub async fn preview(app: &AppData, project: &Project, ask: &Ask) -> Result<Preview> {
     let plan = plan(app, project, &project.path, ask).await?;
     let mut logins = Vec::new();
-    for s in plan.manifest.surfaces.iter().filter(|s| plan.batches.iter().any(|b| b.surfaces.contains(&s.name))) {
+    for s in plan.manifest.surfaces.iter().filter(|s| s.kind == "web" && plan.batches.iter().any(|b| b.surfaces.contains(&s.name))) {
         for a in plan.manifest.accounts.iter().filter(|a| a.how == "login" && s.accounts.contains(&a.name)) {
             logins.push(Login { surface: s.name.clone(), url: s.url.clone(), account: a.name.clone() });
         }
@@ -176,6 +176,12 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
             if let Some(s) = on.iter().find(|s| !SUPPORTED.contains(&s.kind.as_str())) {
                 let kind = manifest::KINDS.iter().find(|k| k.0 == s.kind).map_or("", |k| k.1);
                 block(format!("“{}”是{kind}，AI 现在还不会测，要你自己测", s.name), None);
+                continue;
+            }
+            if let Some(s) = on.iter().find(|s| s.kind == "mobile")
+                && let Err(e) = phone(app.root(), project, root)
+            {
+                block(format!("“{}”还不能编译：{e:#}", s.name), None);
                 continue;
             }
             let mut down = None;
@@ -330,7 +336,7 @@ fn fields() -> String {
      · 有界面的端就从界面测，不要因为它调用后端就再写一个 api；api 只给本来就是给别的程序调用的接口。\n\
      · url：web 和 api 必写，只能是本机地址。accounts：用到哪些账号的 name。guide：接口说明等文档的路径，没有就不写。\n\
      - accounts：每项 name、how、note。how 写 register（AI 自己注册本地测试账户）、login（提出人先在 Crewforge 的浏览器里登录好，AI 只用登录状态，拿不到密码，也不能自己登录；如管理员）或 secret（接口密钥）。不要写密码、密钥本身；文档里写的是别的登录办法时，照这里的意思改写 note。\n\
-     - cases：对象，业务功能名（docs/用例/ 下的文件名，不带 .md）对应端的 name 数组。要在几个端之间来回看的写几个。\
+     - cases：对象，业务功能名（docs/用例/ 下的文件名，不带 .md）对应端的 name 数组。要在几个端之间来回看的写几个。手机端由系统编译装进虚拟 iPhone 来测，编译命令在 dev-mobile.json 里，不用写进清单。\
      一条用例要等它的每个端的环境都准备好才能测，所以默认只写这个功能大多数用例用得到的端；个别用例多用或少用端、或要单独环境的，再用用例编号写一项（如 \"C-下单-007\": [\"后台网页\"]），它代替默认的。\n\
      - order：先测哪些业务功能，按顺序写名字。文档写了先后、或有的功能坏了别的就没法测时才写。系统按它一批一批测，每批是单独的会话，互相看不到。\n\
      - guides：项目自己写的、测试的人动手前要看的说明（怎么操作、怎么读结果、环境怎么切换、踩过哪些坑），文件路径数组。系统会把原文交给测试员，不要写用例、报告模板和很长的总览；没有就不写。\n\
@@ -338,13 +344,14 @@ fn fields() -> String {
         .into()
 }
 
-/// 集成测试在项目的浏览器里用的标签页，放在专用工作区名下。登记它能打开的地址，返回它的目录（不一定已经建了）。
-/// 清单里没有网页就没有。
-pub fn browser(data_root: &Path, project: &Project) -> Result<PathBuf> {
+/// 能不能编译要测的手机应用；不能就说明差什么。`root`：代码在哪。
+fn phone(data_root: &Path, project: &Project, root: &Path) -> Result<()> {
+    crewforge_engine::debug::host(data_root)?.check_mobile(&tools(data_root, project)?, root)
+}
+
+/// 集成测试用的标签页和虚拟 iPhone，都放在专用工作区名下。登记浏览器能打开的地址，返回它的目录（不一定已经建了）。
+pub fn tools(data_root: &Path, project: &Project) -> Result<PathBuf> {
     let sites = manifest::load(&project.path)?.map(|m| m.sites()).unwrap_or_default();
-    if sites.is_empty() {
-        bail!("集成测试清单里没有网页：先在“测试”里整理清单");
-    }
     let dir = crewforge_engine::workspace::WorkspaceManager::new(data_root).worktree_path(&project.path, crate::session::AI_TEST);
     crewforge_engine::debug::host(data_root)?.set_sites(&dir, &sites)?;
     Ok(dir)

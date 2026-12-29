@@ -149,6 +149,8 @@ pub struct Host {
     opening: tokio::sync::Mutex<()>,
     entry: mcp::Entry,
     phones: phone::Phones,
+    /// 提出人的手机应用从哪里编译：他没有自己的工作区，用项目主目录
+    sources: Mutex<HashMap<String, PathBuf>>,
 }
 
 /// 一个项目的浏览器；没开着是 None。
@@ -186,7 +188,7 @@ fn host_on(root: &Path, ports: std::ops::RangeInclusive<u16>, xcrun: PathBuf) ->
     if let Some(host) = hosts.get(root) {
         return Ok(host.clone());
     }
-    let host = Arc::new(Host { root: root.into(), records: Records::open(root, ports)?, spaces: Default::default(), browsers: Default::default(), opening: Default::default(), entry: Default::default(), phones: phone::Phones::new(root, xcrun) });
+    let host = Arc::new(Host { root: root.into(), records: Records::open(root, ports)?, spaces: Default::default(), browsers: Default::default(), opening: Default::default(), entry: Default::default(), phones: phone::Phones::new(root, xcrun), sources: Default::default() });
     // 没搬成、没清掉不影响使用，下次再试
     let _ = host.settle_profiles();
     hosts.insert(root.into(), host.clone());
@@ -371,6 +373,8 @@ impl Host {
         let sites = if is_person(&key) {
             Vec::new()
         } else if let Some(sites) = self.records.sites(&key) {
+            // 空的在浏览器里是“哪里都能去”，不能给 AI
+            anyhow::ensure!(!sites.is_empty(), "集成测试清单里没有网页：先在“测试”里整理清单");
             sites
         } else {
             let service = live.service.as_ref().context("产品服务还没有启动，先启动它")?;

@@ -147,8 +147,8 @@ pub enum Mode {
     /// 导入已有项目时起草接入文档：架构师只改那几份文件（见 import/adopt.rs），改动全部列给人看
     Import,
     /// 集成测试（AI 驱动，见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md）：Claude Code 式权限，不开沙箱，用测试专用的内置浏览器；
-    /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）。`browser`：这一批要不要浏览器
-    Test { browser: bool },
+    /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）。`browser`、`phone`：这一批要不要浏览器、虚拟 iPhone
+    Test { browser: bool, phone: bool },
     /// 解决合并冲突：工作区停在把主分支并进来的冲突状态。按角色之外，有冲突的文件也能改（包括测试、用例和文档）；
     /// 内容和 git 自动合并的结果一样的文件是并进来的，不算这个角色的改动。见 docs/决策记录/合并冲突交给开发解决.md
     Merge,
@@ -453,7 +453,7 @@ async fn execute<A: Approver>(
     }
     // 拿着它，凭证在这次执行里一直有效；函数结束时失效
     let debugging = match mode {
-        Mode::Test { browser: true } => Some(test_browser(app, project_id).await?),
+        Mode::Test { browser, phone } if browser || phone => Some(test_tools(app, project_id, (browser, phone)).await?),
         _ => debug_tools(app.root(), config, role, mode, worktree).await?,
     };
     let (mut process, policy) = if config.engine == "copilot" {
@@ -598,11 +598,11 @@ async fn execute<A: Approver>(
     }
 }
 
-/// 集成测试在项目的浏览器里用的标签页。
-async fn test_browser(app: &AppData, project_id: &str) -> Result<crewforge_engine::debug::Access> {
+/// 集成测试用的浏览器标签页和虚拟 iPhone，只给这一批用得到的。
+async fn test_tools(app: &AppData, project_id: &str, uses: (bool, bool)) -> Result<crewforge_engine::debug::Access> {
     let project = app.projects()?.into_iter().find(|p| p.id == project_id).with_context(|| format!("项目不存在：{project_id}"))?;
-    let dir = crate::integration::browser(app.root(), &project)?;
-    crewforge_engine::debug::host(app.root())?.grant(&dir).await
+    let dir = crate::integration::tools(app.root(), &project)?;
+    crewforge_engine::debug::host(app.root())?.grant_for(&dir, uses).await
 }
 
 /// 开发实现任务、在对话里改东西时，给它本工作区的产品服务和浏览器（docs/design-workspace-debug.md 第 7 节）。

@@ -29,7 +29,7 @@ pub struct Overview {
     pub others: Vec<Other>,
 }
 
-/// 一个 AI 正开着的页面。
+/// 一个 AI 正开着的页面或模拟器。
 #[derive(Debug, Clone, Serialize)]
 pub struct Other {
     /// 工作区：需求号、对话号，或 aitest

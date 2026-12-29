@@ -3,7 +3,7 @@
 //! 每次执行开始时发一个凭证，凭它认出是哪个工作区，执行结束就失效。模型看不到、也不能指定工作区。
 
 use super::page::At;
-use super::{Host, Hold, PhoneState, ServiceState, page};
+use super::{Host, Hold, PhoneState, ServiceState, key, page};
 use anyhow::{Context, Result, bail};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
@@ -41,11 +41,15 @@ const PHONE_GUIDE: &str = "\n手机应用：app_run 编译、装进本工作区�
 - 改完代码要再 app_run 一次才看得到。编译要几十秒到几分钟，先把要改的改完再编译；没编译过先看它给的错误，缺依赖就自己安装。\n\
 - 系统弹窗（比如要通知权限）也在 app_read 里，要先处理。";
 
+/// 集成测试：代码不归它改
+const TEST_PHONE_GUIDE: &str = "\n手机应用：先 app_run 编译、装进测试专用的虚拟 iPhone 并打开（每次开测都要做一次，不然可能是上次的旧版本；第一次要几分钟，没好就过一会再用它看）→ app_read 读界面 → 按编号点、输入 → 再读一遍核对。\n\
+- 编译不过、打不开就是没法继续，不要改代码。系统弹窗（比如要通知权限）也在 app_read 里，要先处理。";
+
 #[derive(Default)]
 pub(super) struct Entry {
     port: tokio::sync::OnceCell<u16>,
-    /// 凭证 → 工作区
-    tokens: Mutex<HashMap<String, PathBuf>>,
+    /// 凭证 → 工作区，和这次用到哪些：（网页，手机应用）
+    tokens: Mutex<HashMap<String, (PathBuf, (bool, bool))>>,
 }
 
 /// 一次执行的使用权；丢掉就失效。拿着它时这个工作区不会因为闲置被关。
@@ -87,27 +91,36 @@ impl Drop for Access {
 impl Host {
     /// 这个工作区能给模型用哪些：（网页，手机应用）。项目写了命令，并且人确认过才行；文件写坏了的那一项不给。
     pub async fn ready(&self, worktree: &Path) -> (bool, bool) {
-        // 集成测试只测网页，手机还不支持
-        if self.is_testing(worktree).unwrap_or(false) {
-            return (true, false);
-        }
-        let web = self.service_state(worktree).await.is_ok_and(|s| !matches!(s, ServiceState::NotSet | ServiceState::Unconfirmed { .. }));
+        let web = match key(worktree).ok().and_then(|k| self.records.sites(&k)) {
+            // 集成测试：测的是部署好的产品，清单里有网页就行
+            Some(sites) => !sites.is_empty(),
+            None => self.service_state(worktree).await.is_ok_and(|s| !matches!(s, ServiceState::NotSet | ServiceState::Unconfirmed { .. })),
+        };
         let phone = self.phone_state(worktree).is_ok_and(|s| !matches!(s, PhoneState::NotSet | PhoneState::Unconfirmed { .. }));
         (web, phone)
     }
 
     /// 给一次执行发凭证。
     pub async fn grant(self: &Arc<Self>, worktree: &Path) -> Result<Access> {
+        self.grant_for(worktree, (true, true)).await
+    }
+
+    /// 同上，只给这次用得到的：（网页，手机应用）。
+    pub async fn grant_for(self: &Arc<Self>, worktree: &Path, uses: (bool, bool)) -> Result<Access> {
         let port = *self.entry.port.get_or_try_init(|| listen(self.clone())).await?;
         let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let hold = self.hold(worktree)?;
         let kind = match self.ready(worktree).await {
-            _ if self.is_testing(worktree)? => "test",
+            _ if self.is_testing(worktree)? => match uses {
+                (_, false) => "test",
+                (false, true) => "testapp",
+                (true, true) => "testall",
+            },
             (true, false) => "web",
             (false, true) => "app",
             _ => "all",
         };
-        self.entry.tokens.lock().unwrap().insert(token.clone(), worktree.into());
+        self.entry.tokens.lock().unwrap().insert(token.clone(), (worktree.into(), uses));
         Ok(Access { host: self.clone(), token, port, kind, _hold: hold })
     }
 }
@@ -136,7 +149,7 @@ async fn listen(host: Arc<Host>) -> Result<u16> {
 async fn answer(host: &Arc<Host>, request: Request<Incoming>) -> Result<Response<Full<Bytes>>, hyper::http::Error> {
     let plain = |status: StatusCode| Response::builder().status(status).body(Full::default());
     let token = request.headers().get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
-    let Some(worktree) = host.entry.tokens.lock().unwrap().get(token).cloned() else { return plain(StatusCode::UNAUTHORIZED) };
+    let Some((worktree, uses)) = host.entry.tokens.lock().unwrap().get(token).cloned() else { return plain(StatusCode::UNAUTHORIZED) };
     // 不主动推消息，也没有会话要关
     if request.method() != Method::POST {
         return plain(StatusCode::METHOD_NOT_ALLOWED);
@@ -146,12 +159,13 @@ async fn answer(host: &Arc<Host>, request: Request<Incoming>) -> Result<Response
     // 没有编号的是通知，不用回
     let Some(id) = message.get("id").filter(|id| !id.is_null()) else { return plain(StatusCode::ACCEPTED) };
     let params = &message["params"];
-    let (web, phone) = host.ready(&worktree).await;
+    let ready = host.ready(&worktree).await;
+    let (web, phone) = (ready.0 && uses.0, ready.1 && uses.1);
     let testing = host.is_testing(&worktree).unwrap_or(false);
     let outcome = match message["method"].as_str().unwrap_or_default() {
         "initialize" => json!({"result": {
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-03-26"),
-            "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": format!("{GUIDE}{}{}{}", if web { SHARED_GUIDE } else { "" }, if testing { TEST_GUIDE } else if web { WEB_GUIDE } else { "" }, if phone { PHONE_GUIDE } else { "" }),
+            "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": format!("{GUIDE}{}{}{}", if web { SHARED_GUIDE } else { "" }, if testing && web { TEST_GUIDE } else if web { WEB_GUIDE } else { "" }, if testing && phone { TEST_PHONE_GUIDE } else if phone { PHONE_GUIDE } else { "" }),
         }}),
         "ping" => json!({"result": {}}),
         "tools/list" => json!({"result": {"tools": tools().into_iter().filter(|t| match t["name"].as_str().unwrap_or_default() {

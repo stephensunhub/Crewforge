@@ -16,7 +16,8 @@ const BUTTONS = ["left", "middle", "right"];
 const META = ["a", "z", "backspace", "arrowleft", "arrowright", "arrowup", "arrowdown", "enter"];
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const modifiers = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
-const nameOf = (workspace: string) => workspace === "aitest" ? "AI 测试" : workspace === "arch" ? "架构师" : workspace.startsWith("v") ? `对话 ${workspace}` : `需求 ${workspace}`;
+/** AI 的标签页和模拟器写给人看的主人 */
+export const nameOf = (workspace: string) => workspace === "aitest" ? "AI 测试" : workspace === "arch" ? "架构师" : workspace.startsWith("v") ? `对话 ${workspace}` : `需求 ${workspace}`;
 const isBlank = (url: string) => url === "" || url === "about:blank";
 
 /** 隔一秒看一次；`workspace` 空着就不看。 */
