@@ -12,7 +12,7 @@ use crewforge_engine::provider::AgentProcess;
 use crewforge_engine::provider::claude::{
     AgentEvent, ApprovalRequest, ClaudeProcess, ClaudeSpec, Decision, TurnResult, sandbox_writable_dirs,
 };
-use crewforge_engine::provider::antigravity::{AntigravityProcess, AntigravitySpec};
+use crewforge_engine::provider::antigravity::{AntigravityProcess, AntigravitySpec, Debugging};
 use crewforge_engine::provider::codex::{CodexProcess, CodexSpec, Totals};
 use crewforge_engine::sandbox::{BUILTIN_DOMAINS, PUSH_HOSTS};
 use crewforge_engine::provider::copilot::{CopilotProcess, CopilotSpec};
@@ -470,6 +470,7 @@ async fn execute<A: Approver>(
         spec.read_only = read_only;
         spec.writable = sandbox_writable_dirs(worktree);
         spec.domains = unattended_domains(settings);
+        spec.debugging = debugging.as_ref().map(|access| Debugging { kind: access.kind(), url: access.url(), token: access.token().to_string() });
         (AgentProcess::Antigravity(AntigravityProcess::spawn(&spec, message).await?), Policy::new(worktree))
     } else {
         let mut spec = ClaudeSpec::new(session_id.into(), resume, system, worktree.into());
@@ -577,9 +578,9 @@ async fn execute<A: Approver>(
 }
 
 /// 开发实现任务、在对话里改东西时，给它本工作区的产品服务和浏览器（docs/design-workspace-debug.md 第 7 节）。
-/// 接了 Claude 和 Codex。项目没写启动命令、人还没确认，或文件写坏了，就没有这些工具，不影响执行。
+/// Copilot 还没接。项目没写启动命令、人还没确认，或文件写坏了，就没有这些工具，不影响执行。
 async fn debug_tools(data_root: &Path, config: &role::RoleConfig, role: Role, mode: Mode, worktree: &Path) -> Result<Option<crewforge_engine::debug::Access>> {
-    if !matches!(config.engine.as_str(), "claude" | "codex") || role != Role::Developer || !matches!(mode, Mode::Normal | Mode::Vibe) {
+    if config.engine == "copilot" || role != Role::Developer || !matches!(mode, Mode::Normal | Mode::Vibe) {
         return Ok(None);
     }
     let host = crewforge_engine::debug::host(data_root)?;

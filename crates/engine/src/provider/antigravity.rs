@@ -14,6 +14,53 @@ use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
 
+/// 调试工具（见 debug::mcp）只能从工作区里的插件读，没有按次传的参数。放在这里，跑完删掉。
+const PLUGIN: &str = ".agents/plugins/crewforge";
+
+/// Crewforge 自己的调试工具怎么连。
+#[derive(Debug, Clone)]
+pub struct Debugging {
+    /// 有哪些工具：web、app 或 all。它把工具说明存在各工作区共用的目录里，按服务名分开
+    pub kind: &'static str,
+    pub url: String,
+    pub token: String,
+}
+
+impl Debugging {
+    /// 它给服务起的名字：插件名加服务名。
+    fn server(&self) -> String {
+        format!("{}_{}", crate::debug::MCP_NAME, self.kind)
+    }
+}
+
+/// 写在工作区里的插件，丢掉就删。
+struct Plugin(PathBuf);
+
+impl Plugin {
+    fn write(cwd: &Path, debugging: &Debugging) -> Result<Self> {
+        let dir = cwd.join(PLUGIN);
+        std::fs::create_dir_all(&dir).with_context(|| format!("无法创建 {}", dir.display()))?;
+        let plugin = Self(dir);
+        let write = |name: &str, text: String| std::fs::write(plugin.0.join(name), text).with_context(|| format!("无法写入 {PLUGIN}/{name}"));
+        // 先写忽略：万一没删成，也不会混进角色的改动里
+        write(".gitignore", "*\n".into())?;
+        write("plugin.json", json!({"name": crate::debug::MCP_NAME}).to_string())?;
+        write("mcp_config.json", json!({"mcpServers": {debugging.kind: {"url": debugging.url, "headers": {"Authorization": format!("Bearer {}", debugging.token)}}}}).to_string())?;
+        Ok(plugin)
+    }
+}
+
+impl Drop for Plugin {
+    fn drop(&mut self) {
+        // 删不掉也不影响：git 忽略它，凭证也已经失效，下次执行会覆盖
+        let _ = std::fs::remove_dir_all(&self.0);
+        // 上两级是我们建的才会是空的；项目自己有东西就删不掉，正好留着
+        for dir in self.0.ancestors().skip(1).take(2) {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
 /// 读文件放行：和另外几个引擎一样能读工作区外（依赖源码等）。不放行的话读一次就整轮结束。
 const READ_ALL: &str = "read_file(*)";
 
@@ -54,11 +101,12 @@ pub struct AntigravitySpec {
     pub writable: Vec<PathBuf>,
     /// 命令能访问的域名
     pub domains: Vec<String>,
+    pub debugging: Option<Debugging>,
 }
 
 impl AntigravitySpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: default_program(), model: None, read_only: false, writable: Vec::new(), domains: Vec::new() }
+        Self { session_id, resume, persona, cwd, program: default_program(), model: None, read_only: false, writable: Vec::new(), domains: Vec::new(), debugging: None }
     }
 
     /// 只对本次会话生效的设置。用户自己 settings.json 里的放行规则仍然叠加，CLI 没有屏蔽的办法。
@@ -72,6 +120,8 @@ impl AntigravitySpec {
             let mut allow = vec![READ_ALL.to_string(), format!("write_file({cwd})")];
             allow.extend(self.writable.iter().filter_map(|p| real(p)).map(|p| format!("write_file({p})")));
             allow.extend(self.domains.iter().map(|d| format!("read_url({d})")));
+            // 只放行这一组：它们只操作本工作区，启动命令人已经确认过
+            allow.extend(self.debugging.iter().map(|d| format!("mcp({}/*)", d.server())));
             json!({"allow": allow})
         };
         json!({"enableTerminalSandbox": true, "toolPermission": "proceed-in-sandbox", "permissions": permissions})
@@ -178,9 +228,18 @@ impl AntigravityParser {
         let info = &s["tool_info"];
         if self.tools.insert(index) {
             let params = &info["parameters"];
+            let mcp;
             let (name, input) = match s["tool_name"].as_str().unwrap_or("tool") {
                 "run_command" => ("Bash", json!({"command": params["CommandLine"]})),
-                "write_file" => ("Edit", json!({"file_path": params["Path"]})),
+                "write_file" | "edit_file" => ("Edit", json!({"file_path": params["Path"]})),
+                "read_file" => ("Read", json!({"file_path": params["Path"]})),
+                "call_mcp_tool" => {
+                    let text = |key: &str| params[key].as_str().unwrap_or_default();
+                    // 我们的工具按种类起了不同的服务名，记录里和别的引擎写成一样的
+                    let server = if text("ServerName").starts_with(&format!("{}_", crate::debug::MCP_NAME)) { crate::debug::MCP_NAME } else { text("ServerName") };
+                    mcp = format!("mcp__{server}__{}", text("ToolName"));
+                    (mcp.as_str(), params["Arguments"].clone())
+                }
                 other => (other, params.clone()),
             };
             out.push(AgentEvent::ToolUse { id: id.clone(), name: name.into(), input });
@@ -232,10 +291,13 @@ pub struct AntigravityProcess {
     stderr: super::StderrTail,
     /// 本次执行的 CLI 日志，读完模型名就删
     log: PathBuf,
+    /// 执行期间放在工作区里，结束就删
+    _plugin: Option<Plugin>,
 }
 
 impl AntigravityProcess {
     pub async fn spawn(spec: &AntigravitySpec, prompt: &str) -> Result<Self> {
+        let plugin = spec.debugging.as_ref().map(|d| Plugin::write(&spec.cwd, d)).transpose()?;
         let log = std::env::temp_dir().join(format!("crewforge-agy-{}.log", uuid::Uuid::new_v4()));
         let mut cmd = Command::new(&spec.program);
         cmd.args(spec.args(prompt, &log))
@@ -250,7 +312,7 @@ impl AntigravityProcess {
         let stdout = BufReader::new(child.stdout.take().context("无法获取 stdout")?);
         let stderr = super::StderrTail::collect(child.stderr.take().context("无法获取 stderr")?);
         let registered = child.id().and_then(crate::proc_registry::register);
-        Ok(Self { child, _registered: registered, stdout, pending: VecDeque::new(), parser: AntigravityParser::new(spec.model.clone()), stderr, log })
+        Ok(Self { child, _registered: registered, stdout, pending: VecDeque::new(), parser: AntigravityParser::new(spec.model.clone()), stderr, log, _plugin: plugin })
     }
 
     pub async fn next_event(&mut self) -> Result<Option<AgentEvent>> {
@@ -359,6 +421,47 @@ mod tests {
         assert_eq!(events[5], AgentEvent::Text("好了".into()));
         let AgentEvent::Result(r) = &events[6] else { panic!("{events:?}") };
         assert_eq!((r.is_error, r.text.as_str(), r.input_tokens, r.output_tokens, r.cache_read_tokens), (false, "好了", Some(10), Some(3), Some(7)));
+    }
+
+    #[test]
+    fn the_debug_plugin_lives_only_while_the_run_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| String::from_utf8(std::process::Command::new("git").current_dir(tmp.path()).args(args).output().unwrap().stdout).unwrap();
+        git(&["init", "-q"]);
+        let mut s = spec(tmp.path(), false);
+        assert!(!s.settings().to_string().contains("mcp("));
+        let debugging = Debugging { kind: "web", url: "http://127.0.0.1:1/mcp".into(), token: "秘密".into() };
+        s.debugging = Some(debugging.clone());
+        assert!(s.settings()["permissions"]["allow"].as_array().unwrap().contains(&json!("mcp(crewforge_web/*)")));
+        assert!(!s.args("x", Path::new("/l")).join(" ").contains("秘密"));
+        let plugin = Plugin::write(tmp.path(), &debugging).unwrap();
+        let config: Value = serde_json::from_str(&std::fs::read_to_string(tmp.path().join(PLUGIN).join("mcp_config.json")).unwrap()).unwrap();
+        assert_eq!(config["mcpServers"]["web"]["headers"]["Authorization"], "Bearer 秘密");
+        assert_eq!(git(&["status", "--porcelain"]), "", "不会混进角色的改动");
+        drop(plugin);
+        assert!(!tmp.path().join(".agents").exists());
+        // 项目自己有 .agents 的，只删我们的
+        std::fs::create_dir_all(tmp.path().join(".agents/plugins/own")).unwrap();
+        drop(Plugin::write(tmp.path(), &debugging).unwrap());
+        assert!(tmp.path().join(".agents/plugins/own").exists() && !tmp.path().join(PLUGIN).exists());
+    }
+
+    #[test]
+    fn debug_tool_calls_look_the_same_as_claudes() {
+        // 取自真实 CLI 的输出（2026-12-29），字段有删减
+        let mut p = AntigravityParser::new(None);
+        let mut events = Vec::new();
+        for line in [
+            r#"{"event":"step_update","step_update":{"step_index":6,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"Arguments":{"ref":4},"ServerName":"crewforge_web","ToolName":"browser_click"}}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":6,"state":"ERROR","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"Arguments":{"ref":4},"ServerName":"crewforge_web","ToolName":"browser_click"},"output":"点不到","error":{"message":"点不到"}}}}"#,
+            r#"{"event":"step_update","step_update":{"step_index":7,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"parameters":{"Arguments":{},"ServerName":"别的","ToolName":"x"}}}}"#,
+        ] {
+            events.extend(p.feed(line));
+        }
+        let AgentEvent::ToolUse { name, input, .. } = &events[0] else { panic!("{events:?}") };
+        assert_eq!((name.as_str(), &input["ref"]), ("mcp__crewforge__browser_click", &json!(4)));
+        assert!(matches!(&events[1], AgentEvent::ToolResult { content, is_error: true, .. } if content == "点不到"));
+        assert!(matches!(&events[2], AgentEvent::ToolUse { name, .. } if name == "mcp__别的__x"));
     }
 
     #[test]

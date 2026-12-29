@@ -532,3 +532,26 @@ async fn codex_gets_the_debug_tools_too() {
     assert!(read("args").contains("resume t-1") || read("args").contains("t-1"), "{}", read("args"));
     assert_ne!(read("token"), first);
 }
+
+/// Antigravity 从工作区里的插件拿调试工具：执行时在，跑完就没了，不算角色的改动。
+#[tokio::test]
+async fn antigravity_gets_the_debug_tools_through_a_temporary_plugin() {
+    let mut f = fixture(true);
+    write(&f.project.path, "dev-service.json", r#"{"command": "x", "url": "http://127.0.0.1:{port}/"}"#);
+    commit(&f.project.path, "启动命令");
+    let dir = f.tmp.path().to_path_buf();
+    let fake = dir.join("fake-agy");
+    std::fs::write(&fake, format!("#!/bin/sh\ncat .agents/plugins/crewforge/mcp_config.json > '{0}/plugin' 2>/dev/null || : > '{0}/plugin'\nprintf '%s ' \"$@\" > '{0}/args'\n{CHANGE}\necho '{{\"event\":\"init\",\"conversation_id\":\"c-1\"}}'\necho '{{\"event\":\"step_update\",\"step_update\":{{\"step_index\":1,\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"好的\"}}}}'\necho '{{\"event\":\"result\",\"result\":{{\"status\":\"SUCCESS\",\"response\":\"好的\"}}}}'\n", dir.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(f.app.root().join("roles.toml"), format!("[developer]\nengine = \"antigravity\"\nprogram = \"{}\"\n", fake.display())).unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    f.send("看看").await.unwrap();
+    assert!(read("plugin").is_empty() && !read("args").contains("mcp("), "没确认过就没有");
+
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, &f.view().id);
+    crewforge_engine::debug::host(f.app.root()).unwrap().confirm_shown(&worktree, "x").unwrap();
+    f.send("再看看").await.unwrap();
+    assert!(read("plugin").contains(r#""web":{"#) && read("plugin").contains("Bearer ") && read("args").contains("mcp(crewforge_web/*)"), "{}", read("plugin"));
+    assert!(!worktree.join(".agents").exists());
+    assert!(!git(&f.project.path, &["log", "--all", "--name-only", "--format="]).contains(".agents"), "没有提交进去");
+}

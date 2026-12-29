@@ -44,6 +44,8 @@ pub struct Access {
     host: Arc<Host>,
     token: String,
     port: u16,
+    /// 这个工作区有哪些工具
+    kind: &'static str,
     _hold: Hold,
 }
 
@@ -54,6 +56,11 @@ impl Access {
 
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    /// web、app 或 all。有的引擎把工具说明存在各工作区共用的地方，按种类分开才不会互相盖掉。
+    pub fn kind(&self) -> &'static str {
+        self.kind
     }
 
     /// 给 Claude Code 的 `--mcp-config`。
@@ -81,8 +88,13 @@ impl Host {
         let port = *self.entry.port.get_or_try_init(|| listen(self.clone())).await?;
         let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let hold = self.hold(worktree)?;
+        let kind = match self.ready(worktree).await {
+            (true, false) => "web",
+            (false, true) => "app",
+            _ => "all",
+        };
         self.entry.tokens.lock().unwrap().insert(token.clone(), worktree.into());
-        Ok(Access { host: self.clone(), token, port, _hold: hold })
+        Ok(Access { host: self.clone(), token, port, kind, _hold: hold })
     }
 }
 
