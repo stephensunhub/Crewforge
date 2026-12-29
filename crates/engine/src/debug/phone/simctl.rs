@@ -26,6 +26,11 @@ pub(super) struct Simctl {
     pub prefix: String,
 }
 
+/// 没有这台设备。
+fn is_gone(e: &anyhow::Error) -> bool {
+    format!("{e:#}").contains("Invalid device")
+}
+
 impl Simctl {
     pub fn new(root: &Path, xcrun: PathBuf) -> Self {
         let mark = root.to_string_lossy().bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x01000193));
@@ -84,17 +89,20 @@ impl Simctl {
         self.run(&["simctl", "bootstatus", udid, "-b"], BOOT).await.map(|_| ())
     }
 
-    /// 已经关着的不算错。
+    /// 已经关着的、已经不在了的（人在 Xcode 里删过）不算错。
     pub async fn shutdown(&self, udid: &str) -> Result<()> {
         match self.run(&["simctl", "shutdown", udid], QUICK).await {
-            Err(e) if !format!("{e:#}").contains("current state: Shutdown") => Err(e),
+            Err(e) if !format!("{e:#}").contains("current state: Shutdown") && !is_gone(&e) => Err(e),
             _ => Ok(()),
         }
     }
 
     pub async fn delete(&self, udid: &str) -> Result<()> {
         self.shutdown(udid).await?;
-        self.run(&["simctl", "delete", udid], QUICK).await.map(|_| ())
+        match self.run(&["simctl", "delete", udid], QUICK).await {
+            Err(e) if !is_gone(&e) => Err(e),
+            _ => Ok(()),
+        }
     }
 
     pub async fn install(&self, udid: &str, app: &Path) -> Result<()> {

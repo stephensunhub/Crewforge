@@ -85,6 +85,7 @@ pub struct Event {
     pub params: Value,
 }
 
+#[derive(Clone)]
 struct Tab {
     /// 给人和模型认的编号，关掉别的也不变
     number: u64,
@@ -102,6 +103,8 @@ pub(super) struct Shown {
     pub url: String,
     pub title: String,
     pub private: Option<String>,
+    /// 弹着框，要换过去处理
+    pub dialog: bool,
 }
 
 type Answer = std::result::Result<Value, String>;
@@ -112,14 +115,14 @@ struct Wire {
     next: AtomicU64,
     /// None：已经断开，不再收新的请求
     waiting: Mutex<Option<HashMap<u64, oneshot::Sender<Answer>>>>,
-    /// 主人 → 它那一份
-    parts: Mutex<HashMap<String, Weak<Link>>>,
+    /// 各主人的那一份。按对象认，不按名字：被停下的那次和重试的那次名字一样
+    parts: Mutex<Vec<Weak<Link>>>,
     /// 会话 → 主人
-    sessions: Mutex<HashMap<String, String>>,
+    sessions: Mutex<HashMap<String, Weak<Link>>>,
     /// 标签页 → 主人
-    targets: Mutex<HashMap<String, String>>,
+    targets: Mutex<HashMap<String, Weak<Link>>>,
     /// 正在给谁新开标签页：新开的没有“谁打开的”，靠它认
-    opening: Mutex<Option<String>>,
+    opening: Mutex<Option<Weak<Link>>>,
     /// 新开标签页一个一个来
     one: tokio::sync::Mutex<()>,
     /// 下一个标签页的编号，整个浏览器里不重复
@@ -152,7 +155,8 @@ struct Link {
     reach: RwLock<Reach>,
     /// 最近一次被拦下的地址
     blocked: Mutex<Option<String>>,
-    dialog: watch::Sender<Option<Dialog>>,
+    /// 弹着的框，每个标签页最多一个
+    dialogs: watch::Sender<Vec<Dialog>>,
     /// 控制台报错和失败的请求，取走就清掉
     problems: Mutex<VecDeque<String>>,
     /// 还没有结果的请求 → 地址
@@ -238,21 +242,21 @@ impl Wire {
             "Target.detachedFromTarget" => {
                 let session = params["sessionId"].as_str().unwrap_or_default();
                 let owner = self.sessions.lock().unwrap().remove(session);
-                if let Some(link) = owner.and_then(|o| self.part(&o)) {
+                if let Some(link) = owner.and_then(|o| o.upgrade()) {
                     link.detached(session);
                 }
             }
             _ => {
                 let owner = self.sessions.lock().unwrap().get(&session).cloned();
-                if let Some(link) = owner.and_then(|o| self.part(&o)) {
+                if let Some(link) = owner.and_then(|o| o.upgrade()) {
                     link.receive(session, method, params);
                 }
             }
         }
     }
 
-    fn part(&self, owner: &str) -> Option<Arc<Link>> {
-        self.parts.lock().unwrap().get(owner).and_then(Weak::upgrade)
+    fn person(&self) -> Option<Arc<Link>> {
+        self.parts.lock().unwrap().iter().filter_map(Weak::upgrade).find(|l| l.owner == PERSON)
     }
 
     /// 来了一个标签页：定下归谁，交给它的主人装好再加载。
@@ -260,12 +264,16 @@ impl Wire {
         let (Some(session), target) = (params["sessionId"].as_str(), &params["targetInfo"]) else { return };
         let id = target["targetId"].as_str().unwrap_or_default();
         let opener = target["openerId"].as_str().and_then(|o| self.targets.lock().unwrap().get(o).cloned());
-        let owner = opener.or_else(|| self.opening.lock().unwrap().clone()).unwrap_or_else(|| PERSON.into());
+        let owner = opener.or_else(|| self.opening.lock().unwrap().clone());
+        let owner = match owner {
+            Some(link) => link.upgrade(),
+            None => self.person(),
+        };
         let (wire, session, target) = (self.clone(), session.to_string(), target.clone());
-        match self.part(&owner).filter(|_| target["type"] == "page") {
+        match owner.filter(|_| target["type"] == "page") {
             Some(link) => {
-                self.sessions.lock().unwrap().insert(session.clone(), owner.clone());
-                self.targets.lock().unwrap().insert(id.into(), owner);
+                self.sessions.lock().unwrap().insert(session.clone(), Arc::downgrade(&link));
+                self.targets.lock().unwrap().insert(id.into(), Arc::downgrade(&link));
                 tokio::spawn(async move { link.attached(session, &target).await });
             }
             None => {
@@ -280,7 +288,7 @@ impl Wire {
     fn close(&self) {
         // 丢掉发送端，正在等回应的马上得到“已经关闭”
         self.waiting.lock().unwrap().take();
-        for link in self.parts.lock().unwrap().values().filter_map(Weak::upgrade) {
+        for link in self.parts.lock().unwrap().iter().filter_map(Weak::upgrade) {
             link.tabs.send_modify(Vec::clear);
         }
     }
@@ -314,13 +322,16 @@ impl Link {
             privates: Mutex::default(),
             reach: RwLock::new(Reach::new(sites)),
             blocked: Mutex::new(None),
-            dialog: watch::channel(None).0,
+            dialogs: watch::channel(Vec::new()).0,
             problems: Mutex::default(),
             requests: Mutex::default(),
             frame: watch::channel(Frame::default()).0,
             calls: Mutex::default(),
         });
-        wire.parts.lock().unwrap().insert(owner.into(), Arc::downgrade(&link));
+        let mut parts = wire.parts.lock().unwrap();
+        parts.retain(|l| l.strong_count() > 0);
+        parts.push(Arc::downgrade(&link));
+        drop(parts);
         link
     }
 
@@ -342,7 +353,11 @@ impl Link {
         {
             self.wire.forget_private(vec![id]);
         }
-        self.dialog.send_if_modified(|d| d.take_if(|d| d.session == session).is_some());
+        self.closed_dialog(session);
+    }
+
+    fn closed_dialog(&self, session: &str) {
+        self.dialogs.send_modify(|all| all.retain(|d| d.session != session));
     }
 
     fn receive(self: &Arc<Self>, session: String, method: &str, params: &Value) {
@@ -359,10 +374,14 @@ impl Link {
             }
             "Page.javascriptDialogOpening" => {
                 let text = |name: &str| params[name].as_str().unwrap_or_default().to_string();
-                self.dialog.send_replace(Some(Dialog { session: session.clone(), kind: text("type"), message: text("message") }));
+                let dialog = Dialog { session: session.clone(), kind: text("type"), message: text("message") };
+                self.dialogs.send_modify(|all| {
+                    all.retain(|d| d.session != session);
+                    all.push(dialog);
+                });
             }
             "Page.javascriptDialogClosed" => {
-                self.dialog.send_replace(None);
+                self.closed_dialog(&session);
             }
             _ => self.watch_problems(&session, method, params),
         }
@@ -486,10 +505,24 @@ impl Link {
     }
 
     /// 新开一个标签页并换过去，返回编号。`private` 是无痕的名字。
-    async fn new_tab(&self, private: Option<&str>) -> Result<u64> {
+    /// 另起一个任务做完：要的人中途走了（点了停止），也要等到标签页来了再关掉，不能留下一个没人管的。
+    async fn new_tab(self: &Arc<Self>, private: Option<&str>) -> Result<u64> {
+        let (tell, made) = tokio::sync::oneshot::channel();
+        let (link, private) = (self.clone(), private.map(str::to_string));
+        tokio::spawn(async move {
+            let opened = link.open_tab(private.as_deref()).await;
+            if let Err(Ok((_, target))) = tell.send(opened) {
+                // 浏览器已经关了就没有了
+                let _ = link.send(None, "Target.closeTarget", json!({"targetId": target})).await;
+            }
+        });
+        made.await.context("新标签页没有打开")?.map(|(number, _)| number)
+    }
+
+    async fn open_tab(self: &Arc<Self>, private: Option<&str>) -> Result<(u64, String)> {
         let _one = self.wire.one.lock().await;
         let mut tabs = self.tabs.subscribe();
-        *self.wire.opening.lock().unwrap() = Some(self.owner.clone());
+        *self.wire.opening.lock().unwrap() = Some(Arc::downgrade(self));
         // 中途放弃也要收回，不然之后的标签页会算到它名下
         let _back = Opening(&self.wire);
         let mut params = json!({"url": "about:blank"});
@@ -499,7 +532,7 @@ impl Link {
         let target = self.send(None, "Target.createTarget", params).await?["targetId"].as_str().unwrap_or_default().to_string();
         let ready = tokio::time::timeout(ANSWER, tabs.wait_for(|tabs| tabs.iter().any(|t| t.target == target))).await;
         let number = ready.context("新标签页没有打开")?.context("浏览器已经关闭")?.iter().find(|t| t.target == target).map(|t| t.number);
-        number.context("新标签页没有打开")
+        Ok((number.context("新标签页没有打开")?, target))
     }
 }
 
@@ -660,6 +693,26 @@ impl Drop for Browser {
     }
 }
 
+impl Drop for Chrome {
+    fn drop(&mut self) {
+        // 正常不用了会先 close_all；中途被放弃的（点了停止）在这里关，不然没有人再管得到。提出人的跟着浏览器走
+        if self.is_person() || !self.is_open() {
+            return;
+        }
+        let targets: Vec<String> = self.link.tabs.borrow().iter().map(|t| t.target.clone()).collect();
+        let link = self.link.clone();
+        // 应用正在退出时没有运行环境，Chrome 跟着退出
+        if let Ok(now) = tokio::runtime::Handle::try_current() {
+            now.spawn(async move {
+                for target in targets {
+                    // 已经关了的不用管
+                    let _ = link.send(None, "Target.closeTarget", json!({"targetId": target})).await;
+                }
+            });
+        }
+    }
+}
+
 impl Chrome {
     /// 浏览器还在，自己的标签页也还在。
     pub fn is_open(&self) -> bool {
@@ -686,13 +739,13 @@ impl Chrome {
 
     /// 打开着的标签页，最后一个是当前的。
     pub(super) async fn tabs(&self) -> Vec<Shown> {
-        let open: Vec<(u64, String, Option<String>)> = self.link.tabs.borrow().iter().map(|t| (t.number, t.target.clone(), t.private.clone())).collect();
+        let open: Vec<Tab> = self.link.tabs.borrow().clone();
         let mut found = Vec::new();
-        for (number, target, private) in open {
+        for Tab { number, target, private, session, .. } in open {
             // 正好在关的跳过
             if let Ok(info) = self.whole("Target.getTargetInfo", json!({"targetId": target})).await {
                 let text = |name: &str| info["targetInfo"][name].as_str().unwrap_or_default().to_string();
-                found.push(Shown { number, url: text("url"), title: text("title"), private });
+                found.push(Shown { number, url: text("url"), title: text("title"), private, dialog: self.link.dialogs.borrow().iter().any(|d| d.session == session) });
             }
         }
         found
@@ -764,9 +817,12 @@ impl Chrome {
         self.browser.whole(method, params).await
     }
 
-    /// 在每个标签页里算一个值，无痕的不算；不回应的跳过。
+    /// 在每个标签页里算一个值，无痕的不算；弹着框的、不回应的跳过。
     pub(super) async fn each_tab(&self, script: &str, limit: Duration) -> Vec<Value> {
-        let sessions: Vec<String> = self.link.tabs.borrow().iter().filter(|t| t.private.is_none()).map(|t| t.session.clone()).collect();
+        let sessions: Vec<String> = {
+            let dialogs = self.link.dialogs.borrow();
+            self.link.tabs.borrow().iter().filter(|t| t.private.is_none() && dialogs.iter().all(|d| d.session != t.session)).map(|t| t.session.clone()).collect()
+        };
         let mut found = Vec::new();
         for session in sessions {
             let ask = self.link.send(Some(&session), "Runtime.evaluate", json!({"expression": script, "returnByValue": true}));
@@ -784,21 +840,23 @@ impl Chrome {
 
     /// 在当前标签页执行一条调试命令。
     pub async fn send(&self, method: &str, params: Value) -> Result<Value> {
-        let session = self.link.tabs.borrow().last().map(|t| t.session.clone()).context("没有打开着的标签页")?;
-        self.link.send(Some(&session), method, params).await
+        self.link.send(Some(&self.tab()?.0), method, params).await
     }
 
     /// 同 [`Chrome::send`]，但期间页面弹了框就不等了：有框时页面不会回应，要先处理它。
     pub(super) async fn act(&self, method: &str, params: Value) -> Result<Option<Value>> {
-        let mut dialog = self.link.dialog.subscribe();
+        let (session, _) = self.tab()?;
+        let mut dialogs = self.link.dialogs.subscribe();
         tokio::select! {
-            done = self.send(method, params) => done.map(Some),
-            _ = dialog.wait_for(|d| d.is_some()) => Ok(None),
+            done = self.link.send(Some(&session), method, params) => done.map(Some),
+            _ = dialogs.wait_for(|all| all.iter().any(|d| d.session == session)) => Ok(None),
         }
     }
 
+    /// 当前标签页弹着的框。别的标签页的要换过去才能处理，见 [`Shown::dialog`]。
     pub fn dialog(&self) -> Option<Dialog> {
-        self.link.dialog.borrow().clone()
+        let session = self.tab().ok()?.0;
+        self.link.dialogs.borrow().iter().find(|d| d.session == session).cloned()
     }
 
     pub async fn answer_dialog(&self, accept: bool, text: Option<&str>) -> Result<Dialog> {
@@ -922,10 +980,10 @@ impl Chrome {
                 }
             }
         };
-        let mut dialog = self.link.dialog.subscribe();
+        let mut dialogs = self.link.dialogs.subscribe();
         tokio::select! {
             done = tokio::time::timeout(ANSWER, loaded) => done.with_context(|| format!("{url} 过了 {} 秒还没加载完", ANSWER.as_secs()))?,
-            _ = dialog.wait_for(|d| d.is_some()) => Ok(()),
+            _ = dialogs.wait_for(|all| all.iter().any(|d| d.session == session)) => Ok(()),
         }
     }
 }

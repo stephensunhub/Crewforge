@@ -204,13 +204,14 @@ pub async fn release_project(root: &Path, worktrees: &Path) -> Result<()> {
     let project = worktrees.file_name().and_then(|n| n.to_str()).context("无效的工作区路径")?;
     let mut keys = host.records.keys();
     keys.extend(host.spaces.lock().unwrap().keys().cloned());
+    // 哪一步没成都接着清别的（登录数据和确认过的命令不能留下），最后报第一个
+    let mut released = Ok(());
     for key in keys.iter().filter(|k| project_of(k) == project) {
-        host.release(key).await?;
+        released = released.and(host.release(key).await);
     }
-    // 浏览器删不掉也要接着忘掉别的，最后再报
     let gone = host.drop_browser(project).await;
     host.records.forget_project(project)?;
-    gone
+    released.and(gone)
 }
 
 impl Host {
@@ -383,16 +384,21 @@ impl Host {
             live.chrome = None;
         }
         match &live.chrome {
-            Some(chrome) if chrome.sites() != sites => chrome.set_sites(&sites),
+            Some(chrome) if chrome.sites() != sites => {
+                chrome.set_sites(&sites);
+                self.clean_port(&key, chrome).await?;
+            }
             Some(_) => {}
             None => {
                 let project = project_of(&key);
                 let chrome = Arc::new(self.shared_browser(&key).await?.open_for(owner_of(&key), &sites).await?);
-                if !is_person(&key)
-                    && let Ok(kept) = self.keep(project).await
-                {
-                    // 带不上就当没登录，不影响使用
-                    let _ = chrome.bring(&kept, &self.products(project), &sites).await;
+                if !is_person(&key) {
+                    let kept = self.keep(project).await;
+                    self.clean_port(&key, &chrome).await?;
+                    if let Ok(kept) = kept {
+                        // 带不上就当没登录，不影响使用
+                        let _ = chrome.bring(&kept, &self.products(project), &sites).await;
+                    }
                 }
                 live.chrome = Some(chrome);
                 *space.chrome.lock().unwrap() = live.chrome.clone();
@@ -401,6 +407,14 @@ impl Host {
         let done = work(live.chrome.as_ref().context("浏览器没有开起来")?).await;
         space.touch();
         done
+    }
+
+    /// 分到的端口以前的工作区用过：清掉那边留下的网页存储，否则会当成“已经有自己的登录”。没清成的下次再清。
+    async fn clean_port(&self, key: &str, chrome: &Chrome) -> Result<()> {
+        if !is_person(key) && self.records.has_stale_port(key) && chrome.forget_site(&chrome.home()).await.is_ok() {
+            self.records.cleaned_port(key)?;
+        }
+        Ok(())
     }
 
     /// 这个项目的浏览器；没开就开，放回上次的登录和提出人开着的页面。
@@ -488,26 +502,50 @@ impl Host {
             return Ok(());
         }
         idle.sort();
-        match idle.pop() {
-            Some((_, project)) => {
-                self.close_browser(&project).await;
-                Ok(())
+        while let Some((_, project)) = idle.pop() {
+            if self.close_idle_browser(&project, Duration::ZERO).await {
+                return Ok(());
             }
-            None => bail!("已经开着 {MAX_BROWSERS} 个项目的浏览器，都在用，等其中一个结束再试"),
         }
+        bail!("已经开着 {MAX_BROWSERS} 个项目的浏览器，都在用，等其中一个结束再试")
     }
 
-    /// 关掉项目的浏览器，数据留着。
-    async fn close_browser(&self, project: &str) {
+    /// 闲置够久才关。存登录要几秒，期间可能又有人用了，所以占住之后再看一次；关完才放开，这时来用的等着，再开一个新的。
+    async fn close_idle_browser(&self, project: &str, limit: Duration) -> bool {
         // 没存成的，上次存的还在
         let _ = self.keep(project).await;
+        let members = self.members(project);
+        let mut held = Vec::new();
+        for (_, space) in &members {
+            // 占不住的正在用
+            let Ok(live) = space.live.try_lock() else { return false };
+            if space.idle_for().is_none_or(|t| t < limit) {
+                return false;
+            }
+            held.push(live);
+        }
+        let shared = self.browsers.lock().unwrap().get(project).cloned();
+        let Some(shared) = shared else { return false };
+        // 不等：正在开的人可能在等我们手里的 `opening`
+        let Ok(mut browser) = shared.0.try_lock() else { return false };
+        for (_, space) in &members {
+            space.chrome.lock().unwrap().take();
+        }
+        if let Some(browser) = browser.take() {
+            browser.stop().await;
+        }
+        true
+    }
+
+    /// 不管有没有人用都关掉。关完才放开锁，免得用同一份数据又开一个。
+    async fn close_browser(&self, project: &str) {
         let shared = self.browsers.lock().unwrap().get(project).cloned();
         let Some(shared) = shared else { return };
-        let browser = shared.0.lock().await.take();
+        let mut browser = shared.0.lock().await;
         for (_, space) in self.members(project) {
             space.chrome.lock().unwrap().take();
         }
-        if let Some(browser) = browser {
+        if let Some(browser) = browser.take() {
             browser.stop().await;
         }
     }
@@ -549,7 +587,7 @@ impl Host {
         }
         for project in projects {
             if self.project_idle_for(&project).is_some_and(|t| t >= limit) {
-                self.close_browser(&project).await;
+                self.close_idle_browser(&project, limit).await;
             }
         }
         self.sweep_phones(limit).await;

@@ -374,18 +374,20 @@ impl Host {
 
     /// 工作区结束：关机并删掉设备。`space` 是还在内存里的那份。
     pub(super) async fn release_phone(&self, key: &str, space: Option<&super::Space>) -> Result<()> {
+        // 没关成也接着忘掉、删掉，最后再报
+        let mut off = Ok(());
         if let Some(space) = space {
             space.phone.stops.send_modify(|n| *n += 1);
             let mut live = space.phone.live.lock().await;
             live.gone = true;
-            self.power_off(key, &space.phone, &mut live).await?;
+            off = self.power_off(key, &space.phone, &mut live).await;
         }
         if let Some(udid) = self.records.device(key) {
             // 先忘掉：没删成的下次启动时按“没有记录”认出来再删
             self.records.forget_device(key)?;
             self.phones.ctl.delete(&udid).await?;
         }
-        Ok(())
+        off
     }
 
     /// 应用启动时调用：上次没关的关掉，没有记录的删掉。没用过模拟器的什么都不做。

@@ -103,7 +103,7 @@ impl Browser {
         }).collect();
         // 地址 → 几个标签页看到的。都空了说明退出登录了，存的也要去掉，不然以后又带出来
         let mut seen: BTreeMap<String, (Stored, Stored)> = BTreeMap::new();
-        for chrome in tabs.iter().filter(|c| c.dialog().is_none()) {
+        for chrome in tabs {
             for page in chrome.each_tab("[location.origin, {...localStorage}, {...sessionStorage}]", QUICK).await {
                 let Some(name) = page[0].as_str().and_then(|o| products.name(o)) else { continue };
                 let stored = |v: &Value| serde_json::from_value::<Stored>(v.clone()).unwrap_or_default();
@@ -142,6 +142,11 @@ impl Browser {
 }
 
 impl Chrome {
+    /// 清掉这个地址的网页存储（localStorage、IndexedDB、Service Worker 等）。Cookie 不分端口、是大家共用的，不动。
+    pub(super) async fn forget_site(&self, url: &str) -> Result<()> {
+        self.send("Storage.clearDataForOrigin", json!({"origin": origin_of(url), "storageTypes": "local_storage,indexeddb,websql,service_workers,cache_storage,file_systems"})).await.map(|_| ())
+    }
+
     /// 给当前标签页带上这几个地址的登录。那边已经有自己的网页存储就不动。放完停在空白页，由调用方打开页面。
     pub(super) async fn bring(&self, kept: &Kept, products: &Products, urls: &[String]) -> Result<()> {
         let nothing = Stored::new();

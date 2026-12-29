@@ -3,7 +3,8 @@
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use super::project_of;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -109,6 +110,8 @@ struct Data {
     confirmed: BTreeMap<String, Manifest>,
     /// 项目/工作区 → 端口。一直用同一个：浏览器按地址加端口存登录状态
     ports: BTreeMap<String, u16>,
+    /// 项目 → 以前的工作区用过、现在空出来的端口：项目共用的浏览器里还留着那边的网页存储，再分到时要先清
+    stale: BTreeMap<String, BTreeSet<u16>>,
     /// 项目/工作区 → 浏览器能打开的几个地址。集成测试用：测的是已经部署好的产品，不是工作区自己的服务
     sites: BTreeMap<String, Vec<String>>,
     /// 项目 → 人确认过的手机应用编译方式
@@ -125,6 +128,13 @@ pub(super) struct Records {
     path: PathBuf,
     ports: RangeInclusive<u16>,
     data: Mutex<Data>,
+}
+
+/// 不再用现在的端口。
+fn leave_port(d: &mut Data, key: &str) {
+    if let Some(port) = d.ports.remove(key) {
+        d.stale.entry(project_of(key).into()).or_default().insert(port);
+    }
 }
 
 impl Records {
@@ -260,8 +270,24 @@ impl Records {
                 .clone()
                 .find(|p| !d.ports.values().any(|used| used == p) && is_free(*p))
                 .with_context(|| format!("{}～{} 的端口都被占了", self.ports.start(), self.ports.end()))?;
+            leave_port(d, key);
             d.ports.insert(key.into(), port);
             Ok((port, before.is_some()))
+        })
+    }
+
+    /// 这个工作区的端口以前是同项目别的工作区用的，网页存储还没清。
+    pub fn has_stale_port(&self, key: &str) -> bool {
+        let data = self.data.lock().unwrap();
+        data.ports.get(key).is_some_and(|port| data.stale.get(project_of(key)).is_some_and(|all| all.contains(port)))
+    }
+
+    pub fn cleaned_port(&self, key: &str) -> Result<()> {
+        self.change(|d| {
+            if let (Some(port), Some(all)) = (d.ports.get(key), d.stale.get_mut(project_of(key))) {
+                all.remove(port);
+            }
+            Ok(())
         })
     }
 
@@ -271,7 +297,7 @@ impl Records {
         }
         self.change(|d| {
             d.sites.remove(key);
-            d.ports.remove(key);
+            leave_port(d, key);
             Ok(())
         })
     }
@@ -287,6 +313,7 @@ impl Records {
         self.change(|d| {
             d.confirmed.remove(project);
             d.mobile.remove(project);
+            d.stale.remove(project);
             d.ports.retain(|key, _| key.split('/').next() != Some(project));
             Ok(())
         })

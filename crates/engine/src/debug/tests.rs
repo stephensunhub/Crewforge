@@ -1189,3 +1189,84 @@ async fn real_chrome_private_tabs_are_separate() {
     assert_eq!(mine(who).await, "|");
     release_project(f.tmp.path(), a.parent().unwrap()).await.unwrap();
 }
+
+/// 移除项目时哪一步没成，登录数据和确认过的命令也不能留下。
+#[tokio::test]
+async fn removing_a_project_clears_everything_even_when_a_phone_cannot_be_deleted() {
+    for (says, fails) in [("Invalid device: x", false), ("CoreSimulator 出错了", true)] {
+        let f = Fixture::new();
+        let xcrun = f.tmp.path().join("xcrun");
+        std::fs::write(&xcrun, format!("#!/bin/sh\necho '{says}' >&2\nexit 148\n")).unwrap();
+        std::fs::set_permissions(&xcrun, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = f.space("001", SERVE, 30);
+        let key = key(&dir).unwrap();
+        f.host.records.set_device(&key, "设备").unwrap();
+        let profile = f.tmp.path().join(PROFILES).join(project_of(&key));
+        std::fs::create_dir_all(profile.join(SHARED)).unwrap();
+        assert!(f.host.records.confirmed(project_of(&key)).is_some());
+        assert_eq!(release_project(f.tmp.path(), dir.parent().unwrap()).await.is_err(), fails, "{says}");
+        assert!(!profile.exists() && f.host.records.confirmed(project_of(&key)).is_none() && f.host.records.device(&key).is_none(), "{says}");
+    }
+}
+
+#[test]
+fn a_port_left_by_another_workspace_is_marked_until_cleaned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let records = Records::open(tmp.path(), 41100..=41107).unwrap();
+    let (port, _) = records.assign("p/001").unwrap();
+    assert!(!records.has_stale_port("p/001"), "第一次用的没有东西要清");
+    records.forget("p/001").unwrap();
+    assert_eq!(records.assign("p/002").unwrap().0, port);
+    assert!(records.has_stale_port("p/002"));
+    records.cleaned_port("p/002").unwrap();
+    assert!(!records.has_stale_port("p/002"));
+    records.forget("p/002").unwrap();
+    records.assign("q/001").unwrap();
+    assert!(!records.has_stale_port("q/001"), "别的项目用的是自己的浏览器");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要本机有 Chrome for Testing"]
+async fn real_chrome_reused_ports_dialogs_and_abandoned_tabs() {
+    let f = Fixture::new();
+    f.real_chrome();
+    let a = f.space("001", SERVE, 30);
+    let url = f.host.start_service(&a).await.unwrap().url;
+    let eval = async |dir: &Path, script: &str| f.host.with_chrome(dir, async |c| { c.open(&c.home()).await?; c.eval(script).await }).await.unwrap();
+    eval(&a, "localStorage.old='旧'").await;
+    release(f.tmp.path(), &a).await.unwrap();
+
+    // 下一个工作区分到同一个端口：看不到上一个留下的
+    let b = f.space("002", SERVE, 30);
+    assert_eq!(f.host.start_service(&b).await.unwrap().url, url);
+    assert_eq!(eval(&b, "localStorage.old ?? '没有'").await, "没有");
+
+    // 两个标签页各弹各的框，都处理得了
+    f.host.with_chrome(&b, async |c| {
+        let first = c.tabs().await.last().unwrap().number;
+        c.eval("setTimeout(() => alert('一'), 0)").await?;
+        c.new_tab().await?;
+        c.open(&c.home()).await?;
+        c.eval("setTimeout(() => alert('二'), 0)").await?;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert_eq!(c.tabs().await.iter().filter(|t| t.dialog).count(), 2);
+        assert_eq!(c.answer_dialog(true, None).await?.message, "二");
+        c.switch_tab(first)?;
+        assert_eq!(c.answer_dialog(true, None).await?.message, "一");
+        assert_eq!(c.eval("1+1").await?, 2);
+        Ok(())
+    }).await.unwrap();
+
+    // 开标签页时被停下：不留下没人管的
+    let count = async || f.host.with_chrome(&b, async |c| Ok(c.whole("Target.getTargets", json!({})).await?["targetInfos"].as_array().unwrap().iter().filter(|t| t["type"] == "page").count())).await.unwrap();
+    let before = count().await;
+    let c = f.space("003", SERVE, 30);
+    f.host.start_service(&c).await.unwrap();
+    for ms in [1, 5, 20, 60] {
+        let _ = tokio::time::timeout(Duration::from_millis(ms), f.host.with_chrome(&c, async |_| { std::future::pending::<()>().await; Ok(()) })).await;
+    }
+    release(f.tmp.path(), &c).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(count().await, before);
+    release_project(f.tmp.path(), b.parent().unwrap()).await.unwrap();
+}

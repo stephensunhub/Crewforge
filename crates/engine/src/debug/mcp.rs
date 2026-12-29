@@ -377,7 +377,7 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
                     "list" => {
                         let tabs = c.tabs().await;
                         let current = tabs.last().map_or(0, |t| t.number);
-                        return Ok(Reply::Text(tabs.iter().map(|t| format!("[{}] {}　{}{}{}", t.number, t.title, t.url, t.private.as_ref().map(|p| format!("　无痕 {p}")).unwrap_or_default(), if t.number == current { "　← 现在" } else { "" })).collect::<Vec<_>>().join("\n")));
+                        return Ok(Reply::Text(tabs.iter().map(|t| format!("[{}] {}　{}{}{}{}", t.number, t.title, t.url, t.private.as_ref().map(|p| format!("　无痕 {p}")).unwrap_or_default(), if t.dialog { "　弹着框，换过去处理" } else { "" }, if t.number == current { "　← 现在" } else { "" })).collect::<Vec<_>>().join("\n")));
                     }
                     "new" => {
                         let private = args["private"].as_str().map(str::trim).filter(|p| !p.is_empty());
