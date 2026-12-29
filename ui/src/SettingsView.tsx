@@ -5,20 +5,30 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { api } from "./studio/api";
 import type { Settings, SettingsPage } from "./studio/types";
 
+const RULES = [
+  ["common", "通用", "所有角色都带"],
+  ["architect", "架构师", "只给架构师"],
+  ["tester", "测试", "只给测试"],
+  ["developer", "开发", "只给开发"],
+] as const;
+
 export function SettingsView({ onError }: { onError: (m: string) => void }) {
   const [page, setPage] = useState<SettingsPage | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [domain, setDomain] = useState("");
-  const [rules, setRules] = useState({ saved: "", draft: "" });
+  const [rules, setRules] = useState<Record<string, { saved: string; draft: string }>>({});
 
   const load = useCallback(async () => {
     try {
       const next = await api.settings();
-      const text = await api.codingRules();
-      // 别的设置保存后也会重读：没保存的编辑要留着
-      setRules((r) => ({ saved: text, draft: r.draft === r.saved ? text : r.draft }));
       setPage(next);
       setDraft(next.settings);
+      const texts = await Promise.all(RULES.map(([key]) => api.rules(key)));
+      // 别的设置保存后也会重读：没保存的编辑要留着
+      setRules((old) => Object.fromEntries(RULES.map(([key], i) => {
+        const r = old[key];
+        return [key, { saved: texts[i], draft: r && r.draft !== r.saved ? r.draft : texts[i] }];
+      })));
     } catch (e) {
       onError(String(e));
     }
@@ -73,15 +83,22 @@ export function SettingsView({ onError }: { onError: (m: string) => void }) {
           <button className="btn primary" disabled={!dirty} onClick={() => void act(() => api.saveLimits(draft))} title="保存" aria-label="保存"><StateIcon name="check" /></button>
         </div>
 
-        <div className="setting">
-          <b>编码规范</b>
-          <div className="hint">所有项目的全部角色每次执行时都带上。和角色职责、项目规则冲突时以后两者为准。清空则不带。</div>
-          <textarea style={{ maxHeight: "none", height: 360, resize: "vertical", margin: "8px 0" }} value={rules.draft} onChange={(e) => setRules({ ...rules, draft: e.target.value })} />
-          <div className="form-btns">
-            {rules.draft !== rules.saved && <button className="btn" onClick={() => setRules({ ...rules, draft: rules.saved })} title="还原" aria-label="还原"><StateIcon name="undo" /></button>}
-            <button className="btn primary" disabled={rules.draft === rules.saved} onClick={() => void act(() => api.saveCodingRules(rules.draft))} title="保存" aria-label="保存"><StateIcon name="check" /></button>
-          </div>
-        </div>
+        {RULES.map(([key, name, who]) => {
+          const r = rules[key];
+          if (!r) return null;
+          const edit = (draft: string) => setRules({ ...rules, [key]: { ...r, draft } });
+          return (
+            <div className="setting" key={key}>
+              <b>{name}规范</b>
+              <div className="hint">{who}，所有项目每次执行时带上。和角色职责、项目自己的约定冲突时以后两者为准。清空则不带。</div>
+              <textarea aria-label={`${name}规范`} style={{ maxHeight: "none", height: 170, resize: "vertical", margin: "8px 0" }} value={r.draft} onChange={(e) => edit(e.target.value)} />
+              <div className="form-btns">
+                {r.draft !== r.saved && <button className="btn" onClick={() => edit(r.saved)} title="还原" aria-label="还原"><StateIcon name="undo" /></button>}
+                <button className="btn primary" disabled={r.draft === r.saved} onClick={() => void act(() => api.saveRules(key, r.draft))} title="保存" aria-label="保存"><StateIcon name="check" /></button>
+              </div>
+            </div>
+          );
+        })}
 
         <div className="setting">
           <b>沙箱网络白名单</b>

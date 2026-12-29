@@ -107,7 +107,7 @@ async fn three_roles_each_complete_one_run_on_the_requirement_branch() {
         assert!(message.contains(expected), "首条消息缺少 {expected}：{message}");
     }
     let system = after(&f.args(), "--append-system-prompt").to_string();
-    assert!(system.contains("你是架构师") && system.contains("## 任务边界") && !system.contains("## 修复升级"));
+    assert!(system.contains("你是架构师") && system.contains("# 工作规范") && !system.contains("## 任务边界"), "带设置页的规范，不再摘 core.md：{system}");
 
     f.fake("mkdir -p docs/用例; printf '# 退款\\n\\n## C-退款-001 可退款\\n类型：集成　验证：自动\\n' > docs/用例/退款.md");
     let tester = f.run("001", Role::Tester, "写用例", &deny).await.unwrap();
@@ -266,24 +266,28 @@ async fn finished_sessions_can_be_taken_over_in_a_terminal() {
 }
 
 #[tokio::test]
-async fn coding_rules_reach_every_role_and_edits_apply_to_the_next_run() {
+async fn each_role_gets_common_and_own_rules_and_edits_apply_to_the_next_run() {
     let mut f = fixture();
     let deny = Deny::default();
     f.fake("true");
-    for role in Role::ALL {
+    let marks = [(Role::Architect, "只设计能跑通"), (Role::Tester, "每条验收标准"), (Role::Developer, "先查全部调用方")];
+    for (role, own) in marks {
         f.run("001", role, "一", &deny).await.unwrap();
-        assert!(after(&f.args(), "--append-system-prompt").contains("## MVP 与迭代"), "没改过用内置的");
+        let system = after(&f.args(), "--append-system-prompt").to_string();
+        assert!(system.contains("到了就停") && system.contains(own), "{system}");
+        assert!(marks.iter().filter(|(r, _)| *r != role).all(|(_, other)| !system.contains(other)), "不带别的角色的：{system}");
     }
     let root = f.app.root().to_path_buf();
-    crewforge_store::settings::save_coding_rules(&root, "金额一律用整数分").unwrap();
+    crewforge_store::settings::save_rules(&root, "developer", "金额一律用整数分").unwrap();
     f.run("001", Role::Developer, "二", &deny).await.unwrap();
     assert!(f.args().contains(&"--resume".to_string()));
     let system = after(&f.args(), "--append-system-prompt").to_string();
-    assert!(system.contains("金额一律用整数分") && !system.contains("## MVP 与迭代"), "{system}");
+    assert!(system.contains("金额一律用整数分") && !system.contains("先查全部调用方"), "{system}");
     assert_eq!(f.last_message(), "二", "Claude 走系统提示，不在消息里重复");
-    crewforge_store::settings::save_coding_rules(&root, "  ").unwrap();
+    crewforge_store::settings::save_rules(&root, "developer", "").unwrap();
+    crewforge_store::settings::save_rules(&root, "common", "  ").unwrap();
     f.run("001", Role::Developer, "三", &deny).await.unwrap();
-    assert!(!after(&f.args(), "--append-system-prompt").contains("# 编码规范"));
+    assert!(!after(&f.args(), "--append-system-prompt").contains("# 工作规范"));
 }
 
 #[tokio::test]
@@ -310,9 +314,9 @@ async fn codex_sessions_resume_with_its_own_id_and_count_only_new_usage() {
     assert!(domains.contains("registry.npmjs.org") && !domains.contains("github.com"), "没有审批拦推送：{domains}");
     let second = f.run("001", Role::Architect, "再看一遍", &deny).await.unwrap();
     assert!(second.resumed && f.args().contains(&"resume".to_string()) && f.args().contains(&"codex-thread".to_string()));
-    // Codex 续接不重发系统提示，编码规范跟着消息给
+    // Codex 续接不重发系统提示，规范跟着消息给
     let prompt = std::fs::read_to_string(f.tmp.path().join("prompt")).unwrap();
-    assert!(prompt.starts_with("# 编码规范") && prompt.ends_with("# 本次指示\n\n再看一遍"), "{prompt}");
+    assert!(prompt.starts_with("# 工作规范") && prompt.ends_with("# 本次指示\n\n再看一遍"), "{prompt}");
     f.run("001", Role::Architect, "第三次", &deny).await.unwrap();
     for result in [&first.result, &second.result] {
         assert_eq!((result.input_tokens, result.output_tokens, result.cache_read_tokens), (Some(40), Some(7), Some(60)));

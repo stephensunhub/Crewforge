@@ -56,14 +56,6 @@ impl Role {
         }
     }
 
-    /// core.md 里每次随会话带上的章节，其余让它按需自己读。
-    pub fn protocol_sections(self) -> &'static [&'static str] {
-        match self {
-            Role::Developer => &["任务边界", "修复升级", "诚实与验证", "权威与冲突", "知识同步检查"],
-            _ => &["任务边界", "诚实与验证", "权威与冲突", "知识同步检查"],
-        }
-    }
-
     /// path 是仓库内的相对路径。
     pub fn access(self, path: &str) -> Access {
         let cases_or_bugs = path.starts_with("docs/用例/") || path.starts_with("docs/bug/");

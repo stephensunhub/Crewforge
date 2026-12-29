@@ -102,19 +102,31 @@ impl Settings {
 
 const FILE: &str = "settings.toml";
 
-const CODING_RULES: &str = "编码规范.md";
+/// 给角色的规范：(键, 文件名, 内置内容)。`common` 所有角色都带，其余按角色带。
+const RULES: &[(&str, &str, &str)] = &[
+    ("common", "通用.md", include_str!("../templates/规范/通用.md")),
+    ("architect", "架构师.md", include_str!("../templates/规范/架构师.md")),
+    ("tester", "测试.md", include_str!("../templates/规范/测试.md")),
+    ("developer", "开发.md", include_str!("../templates/规范/开发.md")),
+];
 
-/// 给所有角色的编码规范。每次执行时读取；没改过用内置的，改成空的就不带。
-pub fn coding_rules(data_root: &Path) -> Result<String> {
-    Ok(files::read_optional(&data_root.join(CODING_RULES))?.unwrap_or_else(|| include_str!("../templates/编码规范.md").to_string()))
+fn rules_entry(data_root: &Path, key: &str) -> Result<(std::path::PathBuf, &'static str)> {
+    let (_, file, builtin) = RULES.iter().find(|(k, _, _)| *k == key).with_context(|| format!("没有这一份规范：{key}"))?;
+    Ok((data_root.join("规范").join(file), *builtin))
 }
 
-pub fn save_coding_rules(data_root: &Path, text: &str) -> Result<()> {
+/// 每次执行时读取；没改过用内置的，改成空的就不带。
+pub fn rules(data_root: &Path, key: &str) -> Result<String> {
+    let (path, builtin) = rules_entry(data_root, key)?;
+    Ok(files::read_optional(&path)?.unwrap_or_else(|| builtin.to_string()))
+}
+
+pub fn save_rules(data_root: &Path, key: &str, text: &str) -> Result<()> {
     // Claude 的系统提示走命令行参数，不能无限长
     if text.chars().count() > 20_000 {
-        anyhow::bail!("编码规范最多 20000 字，现在是 {} 字", text.chars().count());
+        anyhow::bail!("一份规范最多 20000 字，现在是 {} 字", text.chars().count());
     }
-    files::write_atomic(&data_root.join(CODING_RULES), text)
+    files::write_atomic(&rules_entry(data_root, key)?.0, text)
 }
 
 pub fn load(data_root: &Path) -> Result<Settings> {

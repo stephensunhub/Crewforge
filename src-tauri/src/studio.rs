@@ -1033,13 +1033,13 @@ fn data_root() -> Result<PathBuf> {
 }
 
 #[tauri::command]
-pub async fn studio_coding_rules() -> Result<String> {
-    settings::coding_rules(&data_root()?).map_err(text)
+pub async fn studio_rules(key: String) -> Result<String> {
+    settings::rules(&data_root()?, &key).map_err(text)
 }
 
 #[tauri::command]
-pub async fn studio_save_coding_rules(content: String) -> Result<()> {
-    settings::save_coding_rules(&data_root()?, &content).map_err(text)
+pub async fn studio_save_rules(key: String, content: String) -> Result<()> {
+    settings::save_rules(&data_root()?, &key, &content).map_err(text)
 }
 
 fn change(edit: impl FnOnce(&mut Settings) -> Result<()>) -> Result<()> {

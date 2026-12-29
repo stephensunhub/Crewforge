@@ -29,8 +29,8 @@ pub const IMPORT_DUTY: &str = "你是架构师，正在把一个已有的项目�
 const ASK_WITH_OPTIONS: &str = "需要提出人拍板的选择可以用 AskUserQuestion 给出选项（把你推荐的放在第一个，标签后写“（推荐）”），提出人在界面上点选；开放式的问题直接写在回复里。";
 const ASK_IN_REPLY: &str = "需要提出人拍板的选择写在回复里，列出选项并标明你推荐哪个、为什么，然后结束本次执行等回答。";
 
-/// 系统提示：角色职责和通用协议里与它相关的章节。`can_ask`：引擎能不能在执行中途向提出人提问。
-pub fn system(role: Role, duty: &str, workdir: &Path, can_ask: bool) -> String {
+/// 系统提示：角色职责和格式说明。`can_ask`：引擎能不能在执行中途向提出人提问。
+pub fn system(role: Role, duty: &str, can_ask: bool) -> String {
     let ask = if can_ask { ASK_WITH_OPTIONS } else { ASK_IN_REPLY };
     let mut text = format!(
         "{}\n\n用中文回答。{ask}任务状态框（docs/任务/ 里的 [ ] [x] 等）只由系统改。不要自己切换分支、合并或推送。\n\
@@ -46,26 +46,19 @@ pub fn system(role: Role, duty: &str, workdir: &Path, can_ask: bool) -> String {
             text.push_str(crewforge_store::maps::OVERALL_FORMAT);
         }
     }
-    // 项目里没有框架副本时就不带
-    let core = std::fs::read_to_string(workdir.join("agent-playbook/core.md")).unwrap_or_default();
-    let picked: Vec<String> = role.protocol_sections().iter().filter_map(|name| section(&core, name)).collect();
-    if !picked.is_empty() {
-        text.push_str("\n\n以下摘自 agent-playbook/core.md，全文需要时自己读：\n\n");
-        text.push_str(&picked.join("\n\n"));
-    }
     text
 }
 
-fn section(text: &str, name: &str) -> Option<String> {
-    let start = text.find(&format!("\n## {name}\n"))? + 1;
-    let end = text[start + 3..].find("\n## ").map(|i| start + 3 + i).unwrap_or(text.len());
-    Some(text[start..end].trim().to_string())
-}
-
-/// 设置页里的编码规范，接在角色说明后面；空的不带。
-pub fn coding_rules(text: &str) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| format!("# 编码规范（以这一份为准，之前给过的旧版作废）\n\n和上面的职责、项目里的规则冲突时，以职责和项目规则为准。\n\n{text}"))
+/// 设置页里的规范：通用的加上本角色的，接在角色说明后面；两份都空就不带。
+pub fn rules(common: &str, role: &str) -> Option<String> {
+    let body: Vec<&str> = [common.trim(), role.trim()].into_iter().filter(|t| !t.is_empty()).collect();
+    (!body.is_empty()).then(|| {
+        format!(
+            "# 工作规范（以这一份为准，之前给过的旧版作废）\n\n\
+             项目里的 agent-playbook/core.md 不用读，由这一份代替。和上面的职责、AGENTS.md 或 rules/ 里项目自己的约定冲突时，以职责和项目约定为准。\n\n{}",
+            body.join("\n")
+        )
+    })
 }
 
 /// 新会话的第一条消息：项目背景、本次需求与任务、相关文档路径，最后是指示。
@@ -118,9 +111,8 @@ mod tests {
 
     #[test]
     fn only_engines_that_can_ask_are_told_to_use_the_question_tool() {
-        let dir = Path::new("/nonexistent");
-        assert!(system(Role::Developer, "职责", dir, true).contains("AskUserQuestion"));
-        let without = system(Role::Developer, "职责", dir, false);
+        assert!(system(Role::Developer, "职责", true).contains("AskUserQuestion"));
+        let without = system(Role::Developer, "职责", false);
         assert!(!without.contains("AskUserQuestion") && without.contains("写在回复里"));
     }
 }

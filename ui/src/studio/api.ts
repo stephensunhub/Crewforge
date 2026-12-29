@@ -147,8 +147,8 @@ export const api = {
   discoverAntigravityModels: () => invoke<number>("studio_discover_antigravity_models"),
   installCopilot: () => invoke<string>("studio_install_copilot"),
   settings: () => invoke<SettingsPage>("studio_settings"),
-  codingRules: () => invoke<string>("studio_coding_rules"),
-  saveCodingRules: (content: string) => invoke<void>("studio_save_coding_rules", { content }),
+  rules: (key: string) => invoke<string>("studio_rules", { key }),
+  saveRules: (key: string, content: string) => invoke<void>("studio_save_rules", { key, content }),
   saveLimits: (s: Settings) =>
     invoke<void>("studio_save_limits", { concurrency: s.concurrency, silenceMinutes: s.silence_minutes, pauseAtPercent: s.pause_at_percent, paused: s.paused, keepAwake: s.keep_awake }),
   checkDomain: (domain: string) => invoke<Domain>("studio_check_domain", { domain }),
