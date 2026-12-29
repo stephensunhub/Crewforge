@@ -5,6 +5,7 @@
 
 mod chrome;
 mod config;
+mod login;
 mod mcp;
 mod person;
 mod phone;
@@ -179,6 +180,7 @@ pub async fn release_project(root: &Path, worktrees: &Path) -> Result<()> {
     for key in keys.iter().filter(|k| project_of(k) == project) {
         host.release(key).await?;
     }
+    host.forget_project_login(project)?;
     host.records.forget_project(project)
 }
 
@@ -197,6 +199,15 @@ impl Host {
         self.confirm(worktree, &manifest)
     }
 
+    /// 集成测试的浏览器：测的是已经部署好的产品，能打开这几个地址，第一个当首页。登录状态一直留着，项目移除时才清。
+    pub fn set_sites(&self, worktree: &Path, sites: &[String]) -> Result<()> {
+        self.records.set_sites(&key(worktree)?, sites)
+    }
+
+    fn is_testing(&self, worktree: &Path) -> Result<bool> {
+        Ok(self.records.sites(&key(worktree)?).is_some())
+    }
+
     /// 这个工作区用的启动方式。工作区里还没有这份文件（建得早，主分支后来才加）就用确认过的。
     fn manifest(&self, key: &str, worktree: &Path) -> Result<Option<Manifest>> {
         Ok(Manifest::load(worktree)?.or_else(|| self.records.confirmed(project_of(key))))
@@ -210,6 +221,9 @@ impl Host {
 
     pub async fn service_state(&self, worktree: &Path) -> Result<ServiceState> {
         let key = key(worktree)?;
+        if let Some(sites) = self.records.sites(&key) {
+            return Ok(ServiceState::Running { url: sites.first().cloned().unwrap_or_default() });
+        }
         let space = self.spaces.lock().unwrap().get(&key).cloned();
         if let Some(space) = &space {
             if space.starting.load(Ordering::SeqCst) {
@@ -320,16 +334,17 @@ impl Host {
         if live.gone {
             bail!("这个工作区已经结束了");
         }
-        let url = match &live.service {
-            Some(service) => match service.shown.exit() {
-                None => service.shown.url.clone(),
+        let sites = match (self.records.sites(&key), &live.service) {
+            (Some(sites), _) => sites,
+            (None, Some(service)) => match service.shown.exit() {
+                None => vec![service.shown.url.clone()],
                 Some(how) => bail!("产品服务{how}，先重新启动"),
             },
-            None => bail!("产品服务还没有启动，先启动它"),
+            (None, None) => bail!("产品服务还没有启动，先启动它"),
         };
         space.touch();
         // 换过端口的要重开：浏览器只认启动时的地址
-        if live.chrome.as_ref().is_some_and(|c| !c.is_open() || !url.starts_with(c.origin()))
+        if live.chrome.as_ref().is_some_and(|c| !c.is_open() || c.sites() != sites)
             && let Some(old) = live.chrome.take()
         {
             old.stop().await;
@@ -341,7 +356,14 @@ impl Host {
             if !program.is_file() {
                 bail!("还没有调试用的浏览器：把 Chrome for Testing 的 chrome-mac-arm64 文件夹放进 {}", self.root.join("tools/chrome-for-testing").display());
             }
-            live.chrome = Some(Arc::new(Chrome::start(&program, &self.root.join(PROFILES).join(&key), &url).await?));
+            let profile = self.root.join(PROFILES).join(&key);
+            let fresh = !profile.exists();
+            let chrome = Arc::new(Chrome::start(&program, &profile, &sites).await?);
+            if fresh {
+                // 带不上就当没登录，不影响使用
+                let _ = self.bring_login(&key, &chrome).await;
+            }
+            live.chrome = Some(chrome);
             *space.chrome.lock().unwrap() = live.chrome.clone();
         }
         let done = work(live.chrome.as_ref().context("浏览器没有开起来")?).await;
@@ -390,6 +412,9 @@ impl Host {
             let Ok(mut live) = space.live.try_lock() else { continue };
             if space.idle_for().is_some_and(|t| t >= limit) {
                 shut(&space, &mut live).await;
+            } else if let Some(chrome) = live.chrome.as_ref().filter(|c| c.is_open()) {
+                // 应用被强行关掉时来不及存，所以平时也存
+                let _ = chrome.keep_session().await;
             }
         }
         self.sweep_phones(limit).await;

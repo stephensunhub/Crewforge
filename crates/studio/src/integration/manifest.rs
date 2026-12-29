@@ -84,13 +84,28 @@ pub struct Surface {
 #[serde(deny_unknown_fields)]
 pub struct Account {
     pub name: String,
-    /// register：AI 自己注册；login：人先在 Chrome 里登录好；secret：密钥（还不支持）
+    /// register：AI 自己注册；login：人先在测试浏览器里登录好；secret：密钥（还不支持）
     pub how: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
 }
 
 impl Manifest {
+    /// 测网页时浏览器能打开的地址，第一个当首页。本机的另加 127.0.0.1 那个写法：
+    /// 登录状态按网址分开，两个账户要同时在线时各用一个。
+    pub fn sites(&self) -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
+        for url in self.surfaces.iter().filter(|s| s.kind == "web").map(|s| s.url.trim().to_string()) {
+            let twin = url.replacen("://localhost", "://127.0.0.1", 1);
+            for one in [url, twin] {
+                if !one.is_empty() && !found.contains(&one) {
+                    found.push(one);
+                }
+            }
+        }
+        found
+    }
+
     pub fn surface(&self, name: &str) -> Option<&Surface> {
         self.surfaces.iter().find(|s| s.name == name)
     }

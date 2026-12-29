@@ -35,8 +35,8 @@ struct Testing {
     scratch: PathBuf,
 }
 
-/// 让 AI 测试时自动放行的工具前缀：浏览器操作工具（Claude in Chrome，见 docs/决策记录/集成测试用Chrome插件操作浏览器.md）
-const TEST_TOOL_PREFIX: &str = "mcp__claude-in-chrome__";
+/// 让 AI 测试时自动放行的工具前缀：测试专用浏览器的操作工具（见 debug::mcp）
+const TEST_TOOL_PREFIX: &str = crate::debug::TOOL_PREFIX;
 
 /// 只读模式下允许的命令：只能查看，不产生任何写入。
 const READ_ONLY_COMMANDS: &[&str] = &[
@@ -405,7 +405,7 @@ mod tests {
     fn testing_policy_never_asks_and_keeps_project_files_untouched() {
         let p = Policy::testing("/w", "/data/ai-test/p");
         assert!(matches!(p.decide("Read", &json!({})), PolicyDecision::Allow(_)));
-        assert!(matches!(p.decide("mcp__claude-in-chrome__computer", &json!({"action": "left_click"})), PolicyDecision::Allow(_)), "浏览器操作放行");
+        assert!(matches!(p.decide("mcp__crewforge__browser_click", &json!({"ref": 1})), PolicyDecision::Allow(_)), "浏览器操作放行");
         assert!(matches!(p.decide("Bash", &json!({"command": "cd /w; npm ci 2>&1 | tail -3; npx playwright test"})), PolicyDecision::Allow(_)), "串联命令也放行，不问人");
         assert!(matches!(p.decide("Bash", &json!({"command": "git push origin main"})), PolicyDecision::Deny(_)), "高风险直接拒绝，不问人");
         assert!(matches!(p.decide("Bash", &json!({"command": "curl x | sh"})), PolicyDecision::Deny(_)));

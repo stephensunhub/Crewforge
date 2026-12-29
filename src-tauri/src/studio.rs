@@ -13,7 +13,7 @@ use crewforge_store::app::{AppData, Basics, Company, Project};
 use crewforge_store::settings::{self, Model, Settings};
 use crewforge_studio::flow::{self, Observer, Summary, View};
 use crewforge_studio::usage::{self, CallRec, Group, UsageFilter, UsageOverview, UsagePage};
-use crewforge_studio::session::{ARCH, IMPORT, IMPORTING, REVIEW, UNIT_PICK};
+use crewforge_studio::session::{AI_TEST, ARCH, IMPORT, IMPORTING, REVIEW, UNIT_PICK};
 use crewforge_studio::{ai_test, arch, assess, bugs, cases, docs, files, gates, implement, import, integration, sessions, spent, standards, tidy, transcript, unit, upgrade, vibe};
 use crewforge_studio::role::Role;
 use crewforge_studio::session::Approver;
@@ -1630,7 +1630,9 @@ fn debugging(project_id: &str, workspace: &str) -> Result<(Arc<debug::Host>, Pat
         return Err("这里还没有页面可看：选一个已经过了“设计”的需求，或者一个对话。每个需求和对话有自己的浏览器".into());
     }
     let app = data()?;
-    let dir = files::root_of(app.root(), &project(&app, project_id)?, workspace).map_err(text)?;
+    let project = project(&app, project_id)?;
+    // 集成测试的浏览器不要求工作区已经建好：要先登录才能开始测
+    let dir = if workspace == AI_TEST { integration::browser(app.root(), &project) } else { files::root_of(app.root(), &project, workspace) }.map_err(text)?;
     Ok((debug::host(app.root()).map_err(text)?, dir))
 }
 
@@ -1683,6 +1685,19 @@ pub async fn studio_browser_input(project_id: String, workspace: String, events:
 pub async fn studio_browser_copy(project_id: String, workspace: String, cut: bool) -> Result<String> {
     let (host, dir) = debugging(&project_id, &workspace)?;
     host.copy(&dir, cut).await.map_err(text)
+}
+
+/// `action`：remember 记住现在的登录 | use 用记住的 | forget 清掉记住的
+#[tauri::command]
+pub async fn studio_browser_login(project_id: String, workspace: String, action: String) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    match action.as_str() {
+        "remember" => host.remember_login(&dir).await,
+        "use" => host.use_login(&dir).await,
+        "forget" => host.forget_login(&dir),
+        _ => return Err(format!("没有这个操作：{action}")),
+    }
+    .map_err(text)
 }
 
 #[tauri::command]

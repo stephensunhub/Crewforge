@@ -2,6 +2,7 @@
 //!
 //! 每次执行开始时发一个凭证，凭它认出是哪个工作区，执行结束就失效。模型看不到、也不能指定工作区。
 
+use super::page::At;
 use super::{Host, Hold, PhoneState, ServiceState, page};
 use anyhow::{Context, Result, bail};
 use http_body_util::{BodyExt, Full, Limited};
@@ -21,6 +22,8 @@ pub const TOOL_PREFIX: &str = "mcp__crewforge__";
 const PATIENCE: Duration = Duration::from_secs(50);
 const LOG_LINES: usize = 100;
 const BODY_LIMIT: usize = 1 << 20;
+/// 接口返回的内容最多给模型看多少字
+const BODY_SHOWN: usize = 8000;
 
 const GUIDE: &str = "这些工具操作你这个工作区自己的产品和设备，和别的需求互不影响。改了界面或行为，就用它们实际打开看一遍，再说做完了。\n\
 - 数据库等后端可能和别的需求共用，不要清空或批量改数据。测试账号自己在本地产品里注册。\n\
@@ -28,6 +31,9 @@ const GUIDE: &str = "这些工具操作你这个工作区自己的产品和设�
 - 不要用命令自己另起服务、模拟器或浏览器代替。";
 const WEB_GUIDE: &str = "\n网页：service_start 启动服务 → browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。\n\
 - 改完代码：有热更新的直接重读；改了依赖或配置用 service_restart。服务起不来先看它给的日志，缺依赖就自己安装。";
+/// 集成测试：产品已经在运行，不归这里启动
+const TEST_GUIDE: &str = "\n网页：browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。登录状态会留着。\n\
+- 几个账户同时登录、前后台联动时，用 browser_tabs 开几个标签页来回切。登录状态按网址分开，同一个网址只能登录一个账户。";
 const PHONE_GUIDE: &str = "\n手机应用：app_run 编译、装进本工作区的虚拟 iPhone 并打开 → app_read 读界面 → 按编号点、输入 → 再读一遍核对。\n\
 - 改完代码要再 app_run 一次才看得到。编译要几十秒到几分钟，先把要改的改完再编译；没编译过先看它给的错误，缺依赖就自己安装。\n\
 - 系统弹窗（比如要通知权限）也在 app_read 里，要先处理。";
@@ -78,6 +84,10 @@ impl Drop for Access {
 impl Host {
     /// 这个工作区能给模型用哪些：（网页，手机应用）。项目写了命令，并且人确认过才行；文件写坏了的那一项不给。
     pub async fn ready(&self, worktree: &Path) -> (bool, bool) {
+        // 集成测试只测网页，手机还不支持
+        if self.is_testing(worktree).unwrap_or(false) {
+            return (true, false);
+        }
         let web = self.service_state(worktree).await.is_ok_and(|s| !matches!(s, ServiceState::NotSet | ServiceState::Unconfirmed { .. }));
         let phone = self.phone_state(worktree).is_ok_and(|s| !matches!(s, PhoneState::NotSet | PhoneState::Unconfirmed { .. }));
         (web, phone)
@@ -89,6 +99,7 @@ impl Host {
         let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
         let hold = self.hold(worktree)?;
         let kind = match self.ready(worktree).await {
+            _ if self.is_testing(worktree)? => "test",
             (true, false) => "web",
             (false, true) => "app",
             _ => "all",
@@ -133,13 +144,18 @@ async fn answer(host: &Arc<Host>, request: Request<Incoming>) -> Result<Response
     let Some(id) = message.get("id").filter(|id| !id.is_null()) else { return plain(StatusCode::ACCEPTED) };
     let params = &message["params"];
     let (web, phone) = host.ready(&worktree).await;
+    let testing = host.is_testing(&worktree).unwrap_or(false);
     let outcome = match message["method"].as_str().unwrap_or_default() {
         "initialize" => json!({"result": {
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-03-26"),
-            "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": format!("{GUIDE}{}{}", if web { WEB_GUIDE } else { "" }, if phone { PHONE_GUIDE } else { "" }),
+            "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": format!("{GUIDE}{}{}", if testing { TEST_GUIDE } else if web { WEB_GUIDE } else { "" }, if phone { PHONE_GUIDE } else { "" }),
         }}),
         "ping" => json!({"result": {}}),
-        "tools/list" => json!({"result": {"tools": tools().into_iter().filter(|t| if t["name"].as_str().is_some_and(|n| n.starts_with("app_")) { phone } else { web }).collect::<Vec<_>>()}}),
+        "tools/list" => json!({"result": {"tools": tools().into_iter().filter(|t| match t["name"].as_str().unwrap_or_default() {
+            name if name.starts_with("app_") => phone,
+            name if name.starts_with("service_") => web && !testing,
+            _ => web,
+        }).collect::<Vec<_>>()}}),
         "tools/call" => {
             let args = &params["arguments"];
             let result = match call(host, &worktree, params["name"].as_str().unwrap_or_default(), args).await {
@@ -171,11 +187,15 @@ fn tools() -> Vec<Value> {
         tool("service_logs", "看产品服务的状态和最近的日志", json!({}), &[]),
         tool("browser_open", "在浏览器里打开产品的一个页面", json!({"url": {"type": "string", "description": "产品里的路径，如 /orders?id=1，也可以写完整地址；不写就是首页"}}), &[]),
         tool("browser_read", "读当前页面：一行一项，每项都有编号，可以按编号操作", json!({}), &[]),
-        tool("browser_click", "点击一项", json!({"ref": number}), &["ref"]),
+        tool("browser_click", "点击一项；画布、图表里没有编号的，写截图上的位置 x、y", json!({"ref": number, "x": {"type": "number"}, "y": {"type": "number"}}), &[]),
+        tool("browser_hover", "把鼠标停在一项或一个位置上，不点", json!({"ref": number, "x": {"type": "number"}, "y": {"type": "number"}}), &[]),
+        tool("browser_drag", "按住从一处拖到另一处，写截图上的位置", json!({"x": {"type": "number"}, "y": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"}}), &["x", "y", "x2", "y2"]),
+        tool("browser_requests", "看页面自己发出的接口请求：不写 body 时列出最近的，写了就看那一条返回的内容", json!({"contains": {"type": "string", "description": "只列地址里含这段字的"}, "body": {"type": "integer", "description": "列表里的编号"}}), &[]),
         tool("browser_type", "把输入框的内容换成 text；下拉框是选中名字为 text 的那一项", json!({"ref": number, "text": {"type": "string"}}), &["ref", "text"]),
         tool("browser_key", "按键，作用在光标所在处", json!({"key": {"type": "string", "description": "如 Enter、Escape、ArrowDown、Shift+Tab、Meta+a"}}), &["key"]),
         tool("browser_scroll", "滚动大半屏", json!({"direction": {"type": "string", "enum": ["down", "up"]}, "ref": {"type": "integer", "description": "要滚的是页面里带滚动条的区域时，写其中一项的编号"}}), &["direction"]),
         tool("browser_dialog", "处理页面弹出的提示框、确认框、输入框", json!({"accept": {"type": "boolean", "description": "true 是确定，false 是取消"}, "text": {"type": "string", "description": "输入框要填的内容"}}), &["accept"]),
+        tool("browser_tabs", "标签页：list 列出，new 新开（可带 url），switch 换到某个，close 关掉某个", json!({"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "tab": {"type": "integer", "description": "标签页编号，switch 和 close 要写"}, "url": {"type": "string", "description": "new 时打开的路径或地址"}}), &["action"]),
         tool("browser_screenshot", "截当前看得见的画面，用来看布局、颜色和画布", json!({}), &[]),
         tool("browser_problems", "看上次查看以后的控制台报错和失败的请求", json!({}), &[]),
         tool("app_run", "编译手机应用，装进本工作区的虚拟 iPhone 并打开；已经开着就换成新编译的。没编译过时返回输出", json!({}), &[]),
@@ -201,6 +221,13 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
             Value::Null if !required => Ok(None),
             // 模型有时把编号写成文字
             v => Ok(Some(v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()).context("ref 要写最近一次读到的编号")? as usize)),
+        }
+    };
+    let place = || -> Result<At> {
+        match (number(false)?, args["x"].as_f64(), args["y"].as_f64()) {
+            (Some(n), ..) => Ok(At::Item(n)),
+            (None, Some(x), Some(y)) => Ok(At::Point(x, y)),
+            _ => bail!("写编号 ref，或截图上的位置 x 和 y"),
         }
     };
     let text = |name: &str| args[name].as_str().with_context(|| format!("要写 {name}"));
@@ -286,8 +313,42 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
         }
         "browser_read" => host.with_chrome(worktree, async |c| c.read().await.map(Reply::Text)).await,
         "browser_click" => {
-            let n = number(true)?.unwrap_or_default();
-            host.with_chrome(worktree, async |c| { let what = c.click(n).await?; done(c, format!("点了 {what}")).await }).await
+            let at = place()?;
+            host.with_chrome(worktree, async |c| {
+                let what = match at {
+                    At::Item(n) => c.click(n).await?,
+                    At::Point(x, y) => {
+                        c.click_at(x, y).await?;
+                        format!("({x}, {y})")
+                    }
+                };
+                done(c, format!("点了 {what}")).await
+            })
+            .await
+        }
+        "browser_hover" => {
+            let at = place()?;
+            host.with_chrome(worktree, async |c| { let what = c.hover(at).await?; done(c, format!("停在 {what}")).await }).await
+        }
+        "browser_drag" => {
+            let point = |x: &str, y: &str| Ok::<_, anyhow::Error>(At::Point(args[x].as_f64().with_context(|| format!("要写 {x}"))?, args[y].as_f64().with_context(|| format!("要写 {y}"))?));
+            let (from, to) = (point("x", "y")?, point("x2", "y2")?);
+            host.with_chrome(worktree, async |c| { c.drag(from, to).await?; done(c, "拖好了".into()).await }).await
+        }
+        "browser_requests" => {
+            let contains = args["contains"].as_str().unwrap_or_default();
+            let body = args["body"].as_u64();
+            host.with_chrome(worktree, async |c| {
+                if let Some(number) = body {
+                    let text = c.call_body(number).await?;
+                    let long = text.chars().count() > BODY_SHOWN;
+                    return Ok(Reply::Text(if long { format!("{}\n（太长，只列了前 {BODY_SHOWN} 字）", text.chars().take(BODY_SHOWN).collect::<String>()) } else { text }));
+                }
+                let calls = c.calls(contains);
+                let from = calls.len().saturating_sub(40);
+                Ok(Reply::Text(if calls.is_empty() { "没有这样的请求".into() } else { calls[from..].iter().map(|k| format!("[{}] {} {}", k.number, k.status, k.line)).collect::<Vec<_>>().join("\n") }))
+            })
+            .await
         }
         "browser_type" => {
             let (n, value) = (number(true)?.unwrap_or_default(), text("text")?);
@@ -305,6 +366,37 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
             };
             let n = number(false)?;
             host.with_chrome(worktree, async |c| { c.scroll(down, n).await?; done(c, "滚好了，重新读页面看位置".into()).await }).await
+        }
+        "browser_tabs" => {
+            let tab = || args["tab"].as_u64().or_else(|| args["tab"].as_str()?.trim().parse().ok()).context("要写标签页编号 tab");
+            host.with_chrome(worktree, async |c| {
+                let what = match text("action")? {
+                    "list" => {
+                        let tabs = c.tabs().await;
+                        let current = tabs.last().map_or(0, |t| t.0);
+                        return Ok(Reply::Text(tabs.iter().map(|(n, url, title)| format!("[{n}] {title}　{url}{}", if *n == current { "　← 现在" } else { "" })).collect::<Vec<_>>().join("\n")));
+                    }
+                    "new" => {
+                        let number = c.new_tab().await?;
+                        c.open(&c.address(args["url"].as_str().unwrap_or_default())).await?;
+                        format!("新开了 {number} 号")
+                    }
+                    "switch" => {
+                        let number = tab()?;
+                        c.switch_tab(number)?;
+                        format!("换到了 {number} 号")
+                    }
+                    "close" => {
+                        let number = tab()?;
+                        c.close_tab(number).await?;
+                        format!("关掉了 {number} 号")
+                    }
+                    other => bail!("action 只能是 list、new、switch、close：{other}"),
+                };
+                c.settle().await?;
+                done(c, what).await
+            })
+            .await
         }
         "browser_dialog" => {
             let accept = args["accept"].as_bool().context("要写 accept")?;

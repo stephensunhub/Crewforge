@@ -13,7 +13,7 @@ use crewforge_store::repo::{Case, CaseKind};
 use manifest::{Environment, Manifest, Ready, SUPPORTED};
 use serde::Serialize;
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const DRAFTED: &str = "integration_drafted";
@@ -106,7 +106,7 @@ pub struct Plan {
 pub struct Preview {
     pub batches: Vec<Shown>,
     pub blocked: Vec<Blocked>,
-    /// 开测前你要先在 Chrome 里登录好的：“后台网页（http://…）的管理员”
+    /// 开测前你要先在测试浏览器里登录好的：“后台网页（http://…）的管理员”
     pub logins: Vec<String>,
 }
 
@@ -317,11 +317,23 @@ fn fields() -> String {
      · name：如“用户端网页”。kind：web（网页）、api（没有界面、由程序调用的后端接口）、cli（命令行）、mobile（手机应用）、desktop（桌面应用）。environment：用哪个环境。\n\
      · 有界面的端就从界面测，不要因为它调用后端就再写一个 api；api 只给本来就是给别的程序调用的接口。\n\
      · url：web 和 api 必写，只能是本机地址。accounts：用到哪些账号的 name。guide：接口说明等文档的路径，没有就不写。\n\
-     - accounts：每项 name、how、note。how 写 register（AI 自己注册本地测试账户）、login（提出人先在自己的浏览器里登录好，AI 只用登录状态，拿不到密码，也不能自己登录；如管理员）或 secret（接口密钥）。不要写密码、密钥本身；文档里写的是别的登录办法时，照这里的意思改写 note。\n\
+     - accounts：每项 name、how、note。how 写 register（AI 自己注册本地测试账户）、login（提出人先在测试浏览器里登录好，AI 只用登录状态，拿不到密码，也不能自己登录；如管理员）或 secret（接口密钥）。不要写密码、密钥本身；文档里写的是别的登录办法时，照这里的意思改写 note。\n\
      - cases：对象，业务功能名（docs/用例/ 下的文件名，不带 .md）对应端的 name 数组。要在几个端之间来回看的写几个。\
      一条用例要等它的每个端的环境都准备好才能测，所以默认只写这个功能大多数用例用得到的端；个别用例多用或少用端、或要单独环境的，再用用例编号写一项（如 \"C-下单-007\": [\"后台网页\"]），它代替默认的。\n\
      - order：先测哪些业务功能，按顺序写名字。文档写了先后、或有的功能坏了别的就没法测时才写。系统按它一批一批测，每批是单独的会话，互相看不到。\n\
      - guides：项目自己写的、测试的人动手前要看的说明（怎么操作、怎么读结果、环境怎么切换、踩过哪些坑），文件路径数组。系统会把原文交给测试员，不要写用例、报告模板和很长的总览；没有就不写。\n\
      - rules：项目自己的测试规矩，每条一句，guides 里已经写清楚的不用再抄，如“只测本机，不碰测试服务器”。"
         .into()
+}
+
+/// 集成测试的浏览器：放在专用工作区名下，登录状态一直留着。返回它的目录（不一定已经建了）。
+/// 清单里没有网页就没有。
+pub fn browser(data_root: &Path, project: &Project) -> Result<PathBuf> {
+    let sites = manifest::load(&project.path)?.map(|m| m.sites()).unwrap_or_default();
+    if sites.is_empty() {
+        bail!("集成测试清单里没有网页：先在“测试”里整理清单");
+    }
+    let dir = crewforge_engine::workspace::WorkspaceManager::new(data_root).worktree_path(&project.path, crate::session::AI_TEST);
+    crewforge_engine::debug::host(data_root)?.set_sites(&dir, &sites)?;
+    Ok(dir)
 }

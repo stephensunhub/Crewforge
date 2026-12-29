@@ -366,6 +366,9 @@ body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-scree
 .browser-head .link:disabled { opacity: .4; }
 .browser-head .link.on { color: var(--text); }
 .browser-url { flex: 1 1 260px; min-width: 80px; max-width: 560px; font-size: 12px; padding: 3px 8px; }
+.browser-tabs { display: flex; gap: 4px; flex: none; padding: 5px 10px; overflow-x: auto; background: var(--panel); border-bottom: 1px solid var(--line); }
+.browser-tabs button { display: inline-flex; align-items: center; gap: 6px; max-width: 180px; padding: 2px 8px; font-size: 12px; background: none; border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.browser-tabs button.on { background: var(--panel-2); color: var(--text); }
 .browser-note { margin: 8px 14px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .browser-dialog { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .browser-body { flex: 1; min-height: 0; position: relative; display: flex; overflow: auto; container-type: size; }

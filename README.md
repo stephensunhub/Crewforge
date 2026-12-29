@@ -53,7 +53,7 @@ Crewforge 是一个 macOS 本地桌面应用。架构师、测试、开发三个
 用例分单元和集成两层，按业务功能、按需求两种方式查看，都带“通过数 / 总数”。
 
 - **单元测试**：程序直接跑。
-- **集成测试**：由 AI 用 Chrome 插件真实操作产品，逐条给出结论和现象，中途可以停止。
+- **集成测试**：由 AI 在内置浏览器里真实操作产品，逐条给出结论和现象，中途可以停止。
 - **bug**：集成测试失败会自动提 bug，点“修复”就交给开发；修好后再测一遍，通过了自动关闭。
 
 ### 会话：每个 AI 进程都看得见
@@ -93,7 +93,7 @@ Crewforge 是一个 macOS 本地桌面应用。架构师、测试、开发三个
 - macOS、git、python3
 - Rust（edition 2024，1.85 及以上）、较新的 Node.js
 - 已安装并登录的 Claude Code CLI（在终端运行 `claude auth login`）
-- 可选：GitHub Copilot CLI；Codex CLI（装了 Codex 或 ChatGPT 桌面应用即可，先 `codex login`）；Antigravity CLI（`agy`，先 `agy login`）；Chrome 和 Claude in Chrome 插件（AI 集成测试操作网页时要用）
+- 可选：GitHub Copilot CLI；Codex CLI（装了 Codex 或 ChatGPT 桌面应用即可，先 `codex login`）；Antigravity CLI（`agy`，先 `agy login`）；Chrome for Testing（调试网页和 AI 集成测试时要用，放法见 [使用指南](docs/user-guide.md)）
 
 ```sh
 git clone https://github.com/stephensunhub/Crewforge.git && cd Crewforge

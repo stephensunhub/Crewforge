@@ -449,6 +449,8 @@ export default function Studio() {
   // 浏览器和变更跟着正在看的那个：开着对话就是对话的工作区，否则和终端一样
   const chatWorkspace = chatShown && !archChat && mode === "vibe" ? chat?.view.id ?? "" : "";
   const browserWorkspace = tab === "目录" && workspace ? workspace : chatWorkspace || terminalWorkspace;
+  // 看“测试”时是集成测试专用的浏览器：测的是部署好的产品，登录状态一直留着
+  const testing = tab === "测试";
   const toolLabel = browserWorkspace ? (browserWorkspace.startsWith("v") ? `对话 ${browserWorkspace}` : `需求 ${browserWorkspace}`) : "项目主目录";
   const draftService = () => {
     openChat();
@@ -684,7 +686,7 @@ export default function Studio() {
                 onStop={() => stop(UNIT_PICK)}
                 onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
                 onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
-            : casPicked !== null ? cases && <CasesPage key={project.id} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} onPreview={(scope, left) => api.aiPreview(project.id, scope, left)} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first))}
+            : casPicked !== null ? cases && <CasesPage key={project.id} onBrowser={() => openTool("browser")} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} onPreview={(scope, left) => api.aiPreview(project.id, scope, left)} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first))}
               onDraft={(comment) => act(() => api.integrationDraft(project.id, comment))} onEnable={() => act(() => api.integrationEnable(project.id))} onAccept={(id) => act(() => api.caseAccept(project.id, id))}
               onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
             : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
@@ -797,7 +799,7 @@ export default function Studio() {
           <div className="tools-slot" hidden={!toolsShown}>
             <ToolsPanel tabs={toolTabs} active={tool} onOpen={openTool} onPick={setTool} onCloseTab={closeTool} onClose={closeTools} width={toolsWidth}>
               {toolsShown && tool === "changes" && <ChangesPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} />}
-              {toolsShown && tool === "browser" && <BrowserPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} onDraft={draftService} />}
+              {toolsShown && tool === "browser" && <BrowserPage key={`${project.id}/${testing ? "aitest" : browserWorkspace}`} projectId={project.id} workspace={testing ? "aitest" : browserWorkspace} label={testing ? "集成测试" : toolLabel} onDraft={draftService} />}
               {toolsShown && tool === "simulator" && <SimulatorPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} onDraft={draftMobile} />}
               {terminalUsed.current && (
                 <TerminalPanel

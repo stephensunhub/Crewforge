@@ -27,6 +27,8 @@ export function BrowserPage({ projectId, workspace, label, onDraft }: {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [logOpen, setLogOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [told, setTold] = useState("");
   const running = view?.service.kind === "running";
   const open = running && !!view?.page;
 
@@ -56,13 +58,32 @@ export function BrowserPage({ projectId, workspace, label, onDraft }: {
     if (!view?.page && shownFor.current !== url) { shownFor.current = url; void show(); }
   }, [url, view?.page]);
 
+  const login = (action: "remember" | "use" | "forget", done: string) => act("login", async () => { await api.browserLogin(projectId, workspace, action); setTold(done); setLoginOpen(false); });
+  useEffect(() => { if (!told) return; const timer = setTimeout(() => setTold(""), 4000); return () => clearTimeout(timer); }, [told]);
   const state = view?.service;
   const starting = state?.kind === "starting" || busy === "start" || busy === "restart";
   return (
     <section className="browser" aria-label="浏览器">
-      <Bar view={view} label={label} starting={starting} busy={!!busy} logOpen={logOpen} onLog={() => setLogOpen((v) => !v)} onService={service}
+      <Bar view={view} label={label} starting={starting} busy={!!busy} logOpen={logOpen} onLog={() => setLogOpen((v) => !v)} loginOpen={loginOpen} onLogin={() => setLoginOpen((v) => !v)} onService={service}
         onGo={(go) => act("go", () => api.browserGo(projectId, workspace, go))} />
+      {loginOpen && open && (
+        <div className="note ok browser-note browser-dialog">
+          <span>{view.login ? `这个项目记住过登录（${new Date(view.login).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）。` : ""}记住之后，新的需求和对话第一次打开浏览器就带上这个登录。只存在本机，不存密码；产品自己设的过期照样会过期。</span>
+          <button className="btn primary" disabled={!!busy} onClick={() => login("remember", "记住了现在的登录")}>{view.login ? "换成现在的登录" : "记住现在的登录"}</button>
+          {view.login && <button className="btn" disabled={!!busy} onClick={() => login("use", "已经放进这个浏览器")}>在这里用记住的</button>}
+          {view.login && <button className="btn" disabled={!!busy} onClick={() => login("forget", "清掉了")}>清掉</button>}
+        </div>
+      )}
+      {told && <div className="note ok browser-note">{told}</div>}
       {error && !(state?.kind === "failed" && state.why === error) && <div className="note bad browser-note">{error}</div>}
+      {view?.page && view.page.tabs.length > 1 && (
+        <div className="browser-tabs" role="tablist" aria-label="标签页">
+          {[...view.page.tabs].sort((a, b) => a[0] - b[0]).map(([number, title]) => {
+            const current = number === view.page!.tabs[view.page!.tabs.length - 1][0];
+            return <button key={number} role="tab" aria-selected={current} className={current ? "on" : ""} onClick={() => act("go", () => api.browserGo(projectId, workspace, current ? { kind: "close_tab" } : { kind: "switch_tab", number }))} title={current ? "关掉这个标签页" : title}>{title || "空白页"}{current && <StateIcon name="x" />}</button>;
+          })}
+        </div>
+      )}
       {view?.page?.blocked && <div className="note warn browser-note">页面想去别的地址，已经拦下：{view.page.blocked}</div>}
       {view?.page?.dialog && <PageDialog kind={view.page.dialog[0]} message={view.page.dialog[1]} onAnswer={(accept, text) => act("go", () => api.browserGo(projectId, workspace, { kind: "dialog", accept, text }))} />}
       <div className="browser-body">
@@ -99,10 +120,10 @@ export function BrowserPage({ projectId, workspace, label, onDraft }: {
   );
 }
 
-function Bar({ view, label, starting, busy, logOpen, onLog, onService, onGo }: {
-  view: BrowserView | null; label: string; starting: boolean; busy: boolean; logOpen: boolean;
-  onLog: () => void; onService: (action: "restart" | "stop") => void;
-  onGo: (go: { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string }) => void;
+function Bar({ view, label, starting, busy, logOpen, onLog, loginOpen, onLogin, onService, onGo }: {
+  view: BrowserView | null; label: string; starting: boolean; busy: boolean; logOpen: boolean; loginOpen: boolean;
+  onLog: () => void; onLogin: () => void; onService: (action: "restart" | "stop") => void;
+  onGo: (go: { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string } | { kind: "switch_tab"; number: number }) => void;
 }) {
   const page = view?.page;
   const [typed, setTyped] = useState<string | null>(null);
@@ -118,13 +139,13 @@ function Bar({ view, label, starting, busy, logOpen, onLog, onService, onGo }: {
         <input className="browser-url" aria-label="地址" title={page.title} value={typed ?? page.url} spellCheck={false}
           onChange={(e) => setTyped(e.target.value)} onFocus={(e) => e.target.select()} onBlur={() => setTyped(null)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { onGo({ kind: "open", url: e.currentTarget.value }); e.currentTarget.blur(); } }} />
-        {page.tabs > 1 && <button className="link" onClick={() => onGo({ kind: "close_tab" })} title="关掉这个标签页，回到上一个">{page.tabs} 个标签页 <StateIcon name="x" /></button>}
       </>}
       <span className="spacer" />
       {starting && <span className="hint">启动中</span>}
-      {running && <button className={`link ${logOpen ? "on" : ""}`} onClick={onLog} title="产品服务的日志">日志</button>}
-      {running && <button className="link" disabled={busy} onClick={() => onService("restart")} title="重启产品服务">重启服务</button>}
-      {(running || view?.service.kind === "starting") && <button className="link" onClick={() => onService("stop")} title="停止产品服务">停止</button>}
+      {page && <button className={`link ${loginOpen ? "on" : ""}`} onClick={onLogin} title="记住登录，新的需求和对话自动带上">登录</button>}
+      {running && !view?.testing && <button className={`link ${logOpen ? "on" : ""}`} onClick={onLog} title="产品服务的日志">日志</button>}
+      {running && !view?.testing && <button className="link" disabled={busy} onClick={() => onService("restart")} title="重启产品服务">重启服务</button>}
+      {(running || view?.service.kind === "starting") && !view?.testing && <button className="link" onClick={() => onService("stop")} title="停止产品服务">停止</button>}
     </div>
   );
 }

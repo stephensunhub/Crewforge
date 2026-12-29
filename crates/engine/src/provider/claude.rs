@@ -40,9 +40,6 @@ pub struct ClaudeSpec {
     /// 权限模式（`--permission-mode`），默认 `default`。让 AI 测试用 `auto`：由 CLI 自带的检查判断操作安不安全，
     /// 拿不准的照样经 `--permission-prompt-tool` 问宿主
     pub permission_mode: String,
-    /// 打开 Claude in Chrome（`--chrome`）：用用户开着的 Chrome 和它的插件操作浏览器，在自己的标签页里干活、不抢焦点。
-    /// 集成测试用（docs/决策记录/集成测试用Chrome插件操作浏览器.md）；带 `--strict-mcp-config` 时照样可用
-    pub chrome: bool,
     /// 最后要交的报告的格式（`--json-schema`）：CLI 保证交上来的合格式，不合的让模型重交；None 是普通回复
     pub schema: Option<String>,
     /// 续接的会话之前已经记过的累计费用和按模型用量
@@ -51,7 +48,7 @@ pub struct ClaudeSpec {
 
 impl ClaudeSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into(), chrome: false, schema: None, counted: SessionTotal::default() }
+        Self { session_id, resume, persona, cwd, program: "claude".into(), model: None, sandbox: None, extra_domains: Vec::new(), mcp_config: None, permission_mode: "default".into(), schema: None, counted: SessionTotal::default() }
     }
 
     pub fn args(&self) -> Vec<String> {
@@ -73,9 +70,6 @@ impl ClaudeSpec {
         // 只用这里给的 MCP 配置（默认空的）并配合 --strict-mcp-config：屏蔽用户自己的 MCP 服务器
         a.push("--mcp-config".into());
         a.push(self.mcp_config.clone().unwrap_or_else(|| r#"{"mcpServers":{}}"#.into()));
-        if self.chrome {
-            a.push("--chrome".into());
-        }
         if let Some(schema) = &self.schema {
             a.push("--json-schema".into());
             a.push(schema.clone());
@@ -606,9 +600,6 @@ mod tests {
         with.mcp_config = Some(r#"{"mcpServers":{"x":{"command":"x"}}}"#.into());
         let b = with.args();
         assert!(b.windows(2).any(|w| w == ["--mcp-config", r#"{"mcpServers":{"x":{"command":"x"}}}"#]));
-        assert!(!a.contains(&"--chrome".to_string()), "默认不开 Chrome");
-        with.chrome = true;
-        assert!(with.args().contains(&"--chrome".to_string()), "集成测试打开 Claude in Chrome");
         assert!(!a.contains(&"--json-schema".to_string()));
         with.schema = Some("{}".into());
         assert!(with.args().windows(2).any(|w| w == ["--json-schema", "{}"]));

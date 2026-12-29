@@ -204,12 +204,16 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     let asked = f.asked();
     assert_eq!(asked.len(), 4);
     assert!(asked[0].contains("照做，测完这一条马上恢复") && !asked[0].contains("判断不了"), "只让它报告看到什么，不让它下结论");
-    assert!(asked[0].contains("tabs_create_mcp") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在本地产品里注册"));
-    assert!(asked[2].contains("http://admin.localhost:8088/") && asked[2].contains("提出人已经在 Chrome 里登录好"));
-    assert!(asked[3].contains("后端接口：") && !asked[3].contains("tabs_create_mcp"));
+    assert!(asked[0].contains("browser_read") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在本地产品里注册"));
+    assert!(asked[2].contains("http://admin.localhost:8088/") && asked[2].contains("提出人已经在这个浏览器里登录好"));
+    assert!(asked[3].contains("后端接口：") && !asked[3].contains("browser_read"));
     let args = std::fs::read_to_string(f.tmp.path().join("args")).unwrap();
-    let chrome: Vec<bool> = args.split("\n=====\n").filter(|a| !a.is_empty()).map(|a| a.contains("--chrome")).collect();
+    let chrome: Vec<bool> = args.split("\n=====\n").filter(|a| !a.is_empty()).map(|a| a.contains("Bearer ")).collect();
     assert_eq!(chrome, [true, true, true, false], "只有测网页才带浏览器");
+    assert!(!args.contains("--chrome"), "不再用人自己的 Chrome");
+    // 清单里的几个网址都能打开，另加 127.0.0.1 的写法；登录状态的目录不会被当成没人要的清掉
+    let kept = std::fs::read_to_string(f.app.root().join("debug.json")).unwrap();
+    assert!(kept.contains("http://admin.localhost:8088/") && kept.contains("http://127.0.0.1") && kept.contains("/aitest"), "{kept}");
     let last = f.last();
     assert_eq!((last.summary.as_str(), last.ok, last.cost_usd), ("通过 24，失败 0，判断不了 0", true, Some(2.0)), "几批合成一次");
     assert!(last.detail.contains("手机应用") && last.detail.contains("演练集群"), "{}", last.detail);

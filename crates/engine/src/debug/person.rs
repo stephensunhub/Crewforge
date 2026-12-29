@@ -21,13 +21,18 @@ pub struct Overview {
     pub page: Option<PageState>,
     /// 人正在操作，模型在等
     pub person: bool,
+    /// 项目记住的登录是什么时候的（Unix 毫秒）
+    pub login: Option<u64>,
+    /// 集成测试的浏览器：打开的是部署好的产品，没有自己的服务
+    pub testing: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PageState {
     pub url: String,
     pub title: String,
-    pub tabs: usize,
+    /// (编号, 标题)，最后一个是当前的
+    pub tabs: Vec<(u64, String)>,
     /// (种类, 文字)
     pub dialog: Option<(String, String)>,
     /// 刚拦下的跳转
@@ -64,6 +69,7 @@ pub enum Go {
     Forward,
     Reload,
     CloseTab,
+    SwitchTab { number: u64 },
     Dialog { accept: bool, text: String },
 }
 
@@ -139,7 +145,7 @@ impl Host {
         Ok(chrome.map(|c| (space, c)))
     }
 
-    fn browser(&self, worktree: &Path) -> Result<(Arc<Space>, Arc<Chrome>)> {
+    pub(super) fn browser(&self, worktree: &Path) -> Result<(Arc<Space>, Arc<Chrome>)> {
         self.open_browser(worktree)?.context("浏览器没有开着")
     }
 
@@ -156,14 +162,15 @@ impl Host {
             Some((space, c)) => {
                 person = space.person_is_busy();
                 // 正在关的时候会读不到，当作没开
-                match (c.address_and_title().await, c.tab()) {
-                    (Ok((url, title)), Ok((_, tabs))) => Some(PageState { url, title, tabs, dialog: c.dialog().map(|Dialog { kind, message, .. }| (kind, message)), blocked: c.last_blocked() }),
+                let tabs = c.tabs().await;
+                match tabs.last().cloned() {
+                    Some((_, url, title)) => Some(PageState { url, title, tabs: tabs.into_iter().map(|(number, _, title)| (number, title)).collect(), dialog: c.dialog().map(|Dialog { kind, message, .. }| (kind, message)), blocked: c.last_blocked() }),
                     _ => None,
                 }
             }
             None => None,
         };
-        Ok(Overview { service, log, page, person })
+        Ok(Overview { service, log, page, person, login: self.login_saved(&key(worktree)?), testing: self.is_testing(worktree)? })
     }
 
     /// 人要看画面：浏览器没开就开，还是空白页就打开首页。
@@ -220,11 +227,10 @@ impl Host {
             Go::Open { url } => chrome.open(&chrome.address(url)).await,
             Go::Reload => chrome.act("Page.reload", json!({})).await.map(|_| ()),
             Go::CloseTab => {
-                if chrome.tab()?.1 < 2 {
-                    bail!("只剩一个标签页，不能关");
-                }
-                chrome.act("Page.close", json!({})).await.map(|_| ())
+                let current = chrome.tabs().await.last().map_or(0, |t| t.0);
+                chrome.close_tab(current).await
             }
+            Go::SwitchTab { number } => chrome.switch_tab(*number),
             Go::Back | Go::Forward => {
                 let history = chrome.send("Page.getNavigationHistory", json!({})).await?;
                 let at = history["currentIndex"].as_i64().unwrap_or(0) + if matches!(go, Go::Back) { -1 } else { 1 };

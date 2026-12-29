@@ -56,11 +56,11 @@ const NEVER = "没测过";
 /** 筛选用的键：空字符串留给“全部” */
 const outcomes = (items: { result: string }[]): Outcome[] => KINDS.map((k) => ({ ...k, key: k.key || NEVER, n: items.filter((c) => kindOf(c) === k.key).length }));
 
-export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept, onDraft, onEnable, onStop, onOpenUnit, onMigrate, onOpenRequirement }: {
+export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept, onDraft, onEnable, onStop, onOpenUnit, onMigrate, onOpenRequirement, onBrowser }: {
   cases: Cases; running: Running; /** 架构师或测试正在整理清单 */ drafting: boolean;
   onPreview: (scope: AiScope, left: boolean) => Promise<AiPreview>; onRun: (scope: AiScope, left: boolean, first: boolean) => void;
   /** 你看过了，这条算通过 */ onAccept: (id: string) => void; onDraft: (comment: string) => void; onEnable: () => void; onStop: () => void; onOpenUnit: () => void;
-  /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void;
+  /** 打开测试浏览器去登录 */ onBrowser: () => void; /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void;
 }) {
   const [requirement, setRequirement] = useState("");
   const [query, setQuery] = useState("");
@@ -136,7 +136,7 @@ export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept
         })}
         {total.length > 0 && <div className="hint" style={{ marginTop: 12 }}>这里读主分支；还没合并的用例在对应的需求里看。</div>}
       </div>
-      {asking && <StartDialog what={asking.case ?? (asking.requirement ? `需求 ${asking.requirement}` : "全部")} scope={asking} onPreview={onPreview} onStart={(left, first) => { onRun(asking, left, first); setAsking(null); }} onClose={() => setAsking(null)} />}
+      {asking && <StartDialog what={asking.case ?? (asking.requirement ? `需求 ${asking.requirement}` : "全部")} scope={asking} onPreview={onPreview} onStart={(left, first) => { onRun(asking, left, first); setAsking(null); }} onClose={() => setAsking(null)} onBrowser={() => { setAsking(null); onBrowser(); }} />}
     </>
   );
 }

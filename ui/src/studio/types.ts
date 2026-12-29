@@ -267,16 +267,20 @@ export type ServiceState =
 export interface BrowserView {
   service: ServiceState;
   log: string;
-  page: { url: string; title: string; tabs: number; /** 种类和文字 */ dialog: [string, string] | null; blocked: string | null } | null;
+  page: { url: string; title: string; /** 编号和标题，最后一个是当前的 */ tabs: [number, string][]; /** 种类和文字 */ dialog: [string, string] | null; blocked: string | null } | null;
   /** 人正在操作，模型在等 */
   person: boolean;
+  /** 项目记住的登录是什么时候的（Unix 毫秒） */
+  login: number | null;
+  /** 集成测试的浏览器：打开的是部署好的产品，没有自己的服务 */
+  testing: boolean;
 }
 export type BrowserInput =
   | { kind: "mouse"; phase: "move" | "down" | "up"; x: number; y: number; button: string; buttons: number; clicks: number; modifiers: number }
   | { kind: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
   | { kind: "key"; down: boolean; key: string; code: string; virtual_key: number; modifiers: number; text: string }
   | { kind: "compose" | "insert"; text: string };
-export type BrowserGo = { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string } | { kind: "dialog"; accept: boolean; text: string };
+export type BrowserGo = { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string } | { kind: "switch_tab"; number: number } | { kind: "dialog"; accept: boolean; text: string };
 
 /** 一个改过的文件（crates/studio/src/files.rs 的 Change） */
 export interface FileChange { path: string; status: string; added: number; removed: number; text: string; note: string }

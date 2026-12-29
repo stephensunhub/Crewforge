@@ -146,7 +146,7 @@ pub enum Mode {
     Scaffold,
     /// 导入已有项目时起草接入文档：架构师只改那几份文件（见 import/adopt.rs），改动全部列给人看
     Import,
-    /// 集成测试（AI 驱动，见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md）：Claude Code 式权限，不开沙箱，用 Chrome 插件操作浏览器；
+    /// 集成测试（AI 驱动，见 docs/决策记录/集成测试只由AI驱动.md、让AI测试改用auto模式.md）：Claude Code 式权限，不开沙箱，用测试专用的内置浏览器；
     /// 不能改项目里的文件（全部算不能改，跑完由调用方撤销）。`browser`：这一批要不要浏览器
     Test { browser: bool },
     /// 解决合并冲突：工作区停在把主分支并进来的冲突状态。按角色之外，有冲突的文件也能改（包括测试、用例和文档）；
@@ -438,7 +438,10 @@ async fn execute<A: Approver>(
         bail!("集成测试（AI 驱动）目前只支持 Claude（要用浏览器操作工具）：请在“模型”页把测试角色换成 Claude");
     }
     // 拿着它，凭证在这次执行里一直有效；函数结束时失效
-    let debugging = debug_tools(app.root(), config, role, mode, worktree).await?;
+    let debugging = match mode {
+        Mode::Test { browser: true } => Some(test_browser(app, project_id).await?),
+        _ => debug_tools(app.root(), config, role, mode, worktree).await?,
+    };
     let (mut process, policy) = if config.engine == "copilot" {
         let mut spec = CopilotSpec::new(session_id.into(), resume, system, worktree.into());
         if !config.program.is_empty() {
@@ -481,11 +484,11 @@ async fn execute<A: Approver>(
         if resume {
             spec.counted = spent::counted(&app.events()?.events, session_id);
         }
-        let policy = if let Mode::Test { browser } = mode {
-            // 集成测试：自动模式，不开沙箱（要起开发服务）、不问人；用 Chrome 插件操作人开着的 Chrome（看得见、不抢焦点）
+        let policy = if let Mode::Test { .. } = mode {
+            // 集成测试：自动模式，不开沙箱、不问人；网页用测试专用的内置浏览器（docs/决策记录/集成测试改用内置浏览器.md）
             let scratch = ai_test_scratch(app.root(), project_id);
             std::fs::create_dir_all(&scratch)?;
-            spec.chrome = browser;
+            spec.mcp_config = debugging.as_ref().map(|access| access.claude_config());
             spec.schema = Some(crate::ai_test::schema());
             // auto 模式：由 Claude Code 自带的检查判断操作安不安全，大多数命令不再问人（docs/决策记录/让AI测试改用auto模式.md）
             spec.permission_mode = "auto".into();
@@ -575,6 +578,13 @@ async fn execute<A: Approver>(
             Err(e)
         }
     }
+}
+
+/// 集成测试用的浏览器。
+async fn test_browser(app: &AppData, project_id: &str) -> Result<crewforge_engine::debug::Access> {
+    let project = app.projects()?.into_iter().find(|p| p.id == project_id).with_context(|| format!("项目不存在：{project_id}"))?;
+    let dir = crate::integration::browser(app.root(), &project)?;
+    crewforge_engine::debug::host(app.root())?.grant(&dir).await
 }
 
 /// 开发实现任务、在对话里改东西时，给它本工作区的产品服务和浏览器（docs/design-workspace-debug.md 第 7 节）。

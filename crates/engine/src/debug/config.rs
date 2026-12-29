@@ -109,6 +109,8 @@ struct Data {
     confirmed: BTreeMap<String, Manifest>,
     /// 项目/工作区 → 端口。一直用同一个：浏览器按地址加端口存登录状态
     ports: BTreeMap<String, u16>,
+    /// 项目/工作区 → 浏览器能打开的几个地址。集成测试用：测的是已经部署好的产品，不是工作区自己的服务
+    sites: BTreeMap<String, Vec<String>>,
     /// 项目 → 人确认过的手机应用编译方式
     mobile: BTreeMap<String, Mobile>,
     /// 项目/工作区 → 虚拟设备编号
@@ -163,6 +165,20 @@ impl Records {
 
     pub fn is_confirmed(&self, project: &str, command: &str) -> bool {
         self.data.lock().unwrap().confirmed.get(project).is_some_and(|m| m.command == command)
+    }
+
+    pub fn sites(&self, key: &str) -> Option<Vec<String>> {
+        self.data.lock().unwrap().sites.get(key).cloned()
+    }
+
+    pub fn set_sites(&self, key: &str, sites: &[String]) -> Result<()> {
+        if self.sites(key).is_some_and(|s| s == sites) {
+            return Ok(());
+        }
+        self.change(|d| {
+            d.sites.insert(key.into(), sites.to_vec());
+            Ok(())
+        })
     }
 
     pub fn confirm_mobile(&self, project: &str, mobile: &Mobile) -> Result<()> {
@@ -250,10 +266,11 @@ impl Records {
     }
 
     pub fn forget(&self, key: &str) -> Result<()> {
-        if self.port(key).is_none() {
+        if self.port(key).is_none() && self.sites(key).is_none() {
             return Ok(());
         }
         self.change(|d| {
+            d.sites.remove(key);
             d.ports.remove(key);
             Ok(())
         })
@@ -278,7 +295,7 @@ impl Records {
     /// 用过调试环境的工作区。
     pub fn keys(&self) -> Vec<String> {
         let data = self.data.lock().unwrap();
-        data.ports.keys().chain(data.devices.keys()).cloned().collect()
+        data.ports.keys().chain(data.devices.keys()).chain(data.sites.keys()).cloned().collect()
     }
 }
 

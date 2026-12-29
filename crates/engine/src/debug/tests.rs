@@ -511,6 +511,20 @@ async fn real_chrome_can_be_read_and_operated_like_a_person_would() {
     assert!(problems.contains("控制台报错：算错了") && problems.contains("请求返回 404") && problems.contains("炸了"), "{problems}");
     assert_eq!(t("browser_problems", json!({})).await.unwrap(), "没有新的报错");
 
+    // 画布里的东西按位置点、悬停、拖；页面自己发的请求看得到返回
+    f.host.with_chrome(&dir, async |c| c.eval("(() => { const d = document.createElement('canvas'); d.width = 300; d.height = 200; d.style = 'position:fixed;left:600px;top:300px;background:#ccc;z-index:9'; d.did = []; for (const k of ['mousemove', 'click', 'mousedown', 'mouseup']) d.addEventListener(k, (e) => { if (d.did.at(-1) !== k) d.did.push(k); d.last = e.offsetX + ',' + e.offsetY; out.textContent = d.did.join('>') + ' ' + d.last; }); document.body.append(d); fetch('/frame.html?kline=1'); })()").await).await.unwrap();
+    t("browser_hover", json!({"x": 650, "y": 350})).await.unwrap();
+    shows("mousemove 50,50").await;
+    t("browser_click", json!({"x": 660, "y": 360})).await.unwrap();
+    shows("mousemove>mousedown>mouseup>click 60,60").await;
+    t("browser_drag", json!({"x": 650, "y": 350, "x2": 800, "y2": 400})).await.unwrap();
+    shows("200,100").await;
+    let calls = t("browser_requests", json!({"contains": "kline"})).await.unwrap();
+    assert!(calls.contains("200 GET") && calls.lines().count() == 1, "{calls}");
+    let number: u64 = calls[1..].split(']').next().unwrap().parse().unwrap();
+    assert!(t("browser_requests", json!({"body": number})).await.unwrap().contains("框里的按钮"));
+    f.host.with_chrome(&dir, async |c| c.eval("document.querySelector('canvas').remove()").await).await.unwrap();
+
     let covered = click("被挡住的").await.unwrap_err();
     assert!(covered.contains("盖着") && covered.contains("横幅"), "{covered}");
     click("框里的按钮").await.unwrap();
@@ -518,6 +532,8 @@ async fn real_chrome_can_be_read_and_operated_like_a_person_would() {
 
     let old = find("按钮“删除”").await;
     assert!(click("新窗口").await.unwrap().contains("2 个标签页"));
+    let tabs = t("browser_tabs", json!({"action": "list"})).await.unwrap();
+    assert!(tabs.contains("[1] 商店") && tabs.contains("[2] 第二页") && tabs.lines().last().unwrap().contains("← 现在"), "{tabs}");
     assert!(t("browser_click", old.clone()).await.unwrap_err().contains("重新读"), "换了页面，旧编号不能用");
     shows("新窗口的内容").await;
     click("关掉").await.unwrap();
@@ -964,4 +980,91 @@ async fn real_mobile_project_builds_and_can_be_read() {
     if let Ok(to) = std::env::var("CREWFORGE_TEST_SHOT") {
         std::fs::write(to, f.host.phone_picture(&dir, "").await.unwrap().unwrap().data).unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要本机有 Chrome for Testing"]
+async fn real_chrome_remembers_logins() {
+    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
+    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    let (a, b) = (f.space("001", SERVE, 30), f.space("v1", SERVE, 30));
+    let who = "[localStorage.long, sessionStorage.tab, document.cookie].join('|')";
+    let look = async |dir: &Path| f.host.with_chrome(dir, async |c| { c.open(c.home()).await?; c.eval(who).await }).await.unwrap().as_str().unwrap().to_string();
+    f.host.start_service(&a).await.unwrap();
+    f.host.with_chrome(&a, async |c| { c.open(c.home()).await?; c.eval("localStorage.long='甲'; sessionStorage.tab='乙'; document.cookie='sid=丙'; document.cookie='keep=丁; max-age=9999'").await }).await.unwrap();
+
+    // 闲置关掉再开：没写有效期的 Cookie 和 sessionStorage 也还在
+    f.host.sweep_idle(Duration::ZERO).await;
+    f.host.start_service(&a).await.unwrap();
+    assert_eq!(look(&a).await, "甲|乙|keep=丁; sid=丙");
+    let log = f.host.service_log(&a, 100).unwrap();
+    assert!(!log.contains("__crewforge"), "放回登录状态不去请求产品：{log}");
+
+    // 没记住之前，新工作区没有登录；记住以后带上，端口不同也行
+    assert!(f.host.remember_login(&b).await.is_err());
+    f.host.remember_login(&a).await.unwrap();
+    f.host.start_service(&b).await.unwrap();
+    assert_eq!(look(&b).await, "甲|乙|keep=丁; sid=丙");
+    assert!(f.host.overview(&b).await.unwrap().login.is_some());
+
+    // 各是各的：这边退出登录，那边不受影响；要用回来点一下
+    f.host.with_chrome(&b, async |c| c.eval("localStorage.clear(); sessionStorage.clear(); document.cookie='sid=; max-age=0'").await).await.unwrap();
+    assert_eq!(look(&b).await, "||keep=丁");
+    f.host.sweep_idle(Duration::ZERO).await;
+    f.host.start_service(&b).await.unwrap();
+    assert_eq!(look(&b).await, "||keep=丁", "退出登录后不会自己又登录上");
+    f.host.use_login(&b).await.unwrap();
+    assert_eq!(look(&b).await, "甲|乙|keep=丁; sid=丙");
+
+    release_project(f.tmp.path(), a.parent().unwrap()).await.unwrap();
+    assert!(f.host.login_saved("demo-1/v1").is_none());
+}
+
+/// 集成测试的浏览器：能打开清单里的几个地址，几个账户各登各的，标签页来回切，登录一直留着。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要本机有 Chrome for Testing"]
+async fn real_chrome_tests_a_deployed_product_with_several_sites() {
+    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
+    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    // 借一个工作区的服务当“已经部署好的产品”
+    let product = f.space("001", "exec python3 -u -m http.server {port} --bind 0.0.0.0", 30);
+    std::fs::write(product.join("index.html"), "<!doctype html><meta charset=utf8><title>产品</title><p id=p></p><script>p.textContent = location.host + ' 登录的是 ' + (localStorage.who ?? '没有人')</script>").unwrap();
+    let url = f.host.start_service(&product).await.unwrap().url;
+    let port = url.trim_end_matches('/').rsplit(':').next().unwrap().to_string();
+    let sites = [format!("http://localhost:{port}"), format!("http://127.0.0.1:{port}"), format!("http://admin.localhost:{port}")];
+    let dir = f.tmp.path().join("worktrees/demo-1/aitest");
+    f.host.set_sites(&dir, &sites).unwrap();
+    let access = f.host.grant(&dir).await.unwrap();
+    assert_eq!(access.kind(), "test");
+    let (_, list) = ask(&access, None, json!({"id": 1, "method": "tools/list"})).await;
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert!(names.contains(&"browser_tabs") && names.iter().all(|n| n.starts_with("browser_")), "产品不归它启动：{names:?}");
+
+    let t = async |name: &str, args: serde_json::Value| tool(&access, name, args).await;
+    t("browser_open", json!({})).await.unwrap();
+    let login = async |who: &str| { f.host.with_chrome(&dir, async |c| c.eval(&format!("localStorage.who='{who}'; location.reload()")).await).await.unwrap(); tokio::time::sleep(Duration::from_millis(500)).await };
+    login("A").await;
+    assert!(t("browser_tabs", json!({"action": "new", "url": sites[1]})).await.unwrap().contains("新开了 2 号"));
+    login("B").await;
+    assert!(t("browser_read", json!({})).await.unwrap().contains(&format!("127.0.0.1:{port} 登录的是 B")));
+    t("browser_tabs", json!({"action": "switch", "tab": 1})).await.unwrap();
+    assert!(t("browser_read", json!({})).await.unwrap().contains(&format!("localhost:{port} 登录的是 A")), "两边各登各的");
+    t("browser_open", json!({"url": sites[2]})).await.unwrap();
+    assert!(t("browser_open", json!({"url": "http://127.0.0.1:9/"})).await.unwrap_err().contains("只能打开"));
+    assert!(t("browser_tabs", json!({"action": "close", "tab": 2})).await.unwrap().contains("关掉了 2 号"));
+    assert!(t("browser_tabs", json!({"action": "close", "tab": 1})).await.is_err() && t("browser_tabs", json!({"action": "switch", "tab": 9})).await.is_err());
+    drop(access);
+
+    // 应用重开：登录还在，不会当成没人要的数据清掉
+    f.host.sweep_idle(Duration::ZERO).await;
+    f.host.drop_leftover_profiles().unwrap();
+    f.host.start_service(&product).await.unwrap();
+    f.host.with_chrome(&dir, async |c| c.open(&sites[1]).await).await.unwrap();
+    assert!(f.host.with_chrome(&dir, async |c| c.read().await).await.unwrap().contains("登录的是 B"));
+    release_project(f.tmp.path(), dir.parent().unwrap()).await.unwrap();
+    assert!(!f.profile("aitest").exists());
 }

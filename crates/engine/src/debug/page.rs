@@ -1,6 +1,6 @@
 //! 在页面上读和操作。模型主要看文字清单，按清单里的编号操作；截图用来看样式。
 
-use super::chrome::{Chrome, Refs, SIZE_CSS};
+use super::chrome::{Chrome, Refs, SIZE_CSS, origin_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -162,6 +162,12 @@ const PREPARE_INPUT: &str = "function (text) {
   area.focus(); getSelection().selectAllChildren(area); return 'ok';
 }";
 
+/// 页面上的一处：编号对应的那一项，或截图上的位置。
+pub enum At {
+    Item(usize),
+    Point(f64, f64),
+}
+
 impl Chrome {
     /// 产品里一个路径的完整地址，不写是首页；本来就是完整地址的原样返回，由打开时核对。
     pub(super) fn address(&self, path: &str) -> String {
@@ -171,7 +177,7 @@ impl Chrome {
         } else if path.starts_with("http://") || path.starts_with("https://") {
             path.into()
         } else {
-            format!("{}/{}", self.origin(), path.trim_start_matches('/'))
+            format!("{}/{}", origin_of(self.home()), path.trim_start_matches('/'))
         }
     }
 
@@ -247,7 +253,8 @@ impl Chrome {
         let at = self.eval("[document.title, location.href]").await?;
         let mut text = format!("页面：{}　{}", at[0].as_str().unwrap_or_default(), at[1].as_str().unwrap_or_default());
         if tabs > 1 {
-            text.push_str(&format!("\n开着 {tabs} 个标签页，现在是最新的一个"));
+            let number = self.tabs().await.last().map_or(0, |t| t.0);
+            text.push_str(&format!("\n开着 {tabs} 个标签页，现在是 {number} 号"));
         }
         if let Some(blocked) = self.take_blocked() {
             text.push_str(&format!("\n页面想去别的地址，已经拦下：{blocked}"));
@@ -328,6 +335,51 @@ impl Chrome {
         self.mouse(x, y).await?;
         self.settle().await?;
         Ok(line)
+    }
+
+    /// 按截图上的位置点：画布里的东西没有编号。
+    pub async fn click_at(&self, x: f64, y: f64) -> Result<()> {
+        self.ensure_no_dialog()?;
+        self.mouse(x, y).await?;
+        self.settle().await
+    }
+
+    /// 把鼠标停在一项或一个位置上，不点。
+    pub async fn hover(&self, at: At) -> Result<String> {
+        let (what, x, y) = self.place(at).await?;
+        self.act("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0})).await?;
+        self.settle().await?;
+        Ok(what)
+    }
+
+    /// 按住从一处拖到另一处。
+    pub async fn drag(&self, from: At, to: At) -> Result<()> {
+        let ((_, x1, y1), (_, x2, y2)) = (self.place(from).await?, self.place(to).await?);
+        let send = async |kind: &str, x: f64, y: f64, buttons: u32| self.act("Input.dispatchMouseEvent", json!({"type": kind, "x": x, "y": y, "button": if kind == "mouseMoved" && buttons == 0 { "none" } else { "left" }, "buttons": buttons, "clickCount": 1})).await;
+        send("mouseMoved", x1, y1, 0).await?;
+        send("mousePressed", x1, y1, 1).await?;
+        // 分几步走，页面才认得出是在拖
+        for step in 1..=10 {
+            let part = f64::from(step) / 10.0;
+            send("mouseMoved", x1 + (x2 - x1) * part, y1 + (y2 - y1) * part, 1).await?;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        send("mouseReleased", x2, y2, 0).await?;
+        self.settle().await
+    }
+
+    async fn place(&self, at: At) -> Result<(String, f64, f64)> {
+        match at {
+            At::Item(number) => {
+                let (node, line) = self.target(number).await?;
+                let (x, y) = self.center(node).await?;
+                Ok((line, x, y))
+            }
+            At::Point(x, y) => {
+                self.ensure_no_dialog()?;
+                Ok((format!("({x}, {y})"), x, y))
+            }
+        }
     }
 
     /// 把输入框的内容换成 `text`；下拉框是选那一项。

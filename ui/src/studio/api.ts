@@ -165,6 +165,7 @@ export const api = {
   browserFrame: (projectId: string, workspace: string, after: number) => invoke<[number, string] | null>("studio_browser_frame", { projectId, workspace, after }),
   browserInput: (projectId: string, workspace: string, events: BrowserInput[]) => invoke<void>("studio_browser_input", { projectId, workspace, events }),
   browserCopy: (projectId: string, workspace: string, cut: boolean) => invoke<string>("studio_browser_copy", { projectId, workspace, cut }),
+  browserLogin: (projectId: string, workspace: string, action: "remember" | "use" | "forget") => invoke<void>("studio_browser_login", { projectId, workspace, action }),
   browserGo: (projectId: string, workspace: string, go: BrowserGo) => invoke<void>("studio_browser_go", { projectId, workspace, go }),
   /** 工作区自己的虚拟 iPhone */
   phone: (projectId: string, workspace: string) => invoke<PhoneView>("studio_phone", { projectId, workspace }),

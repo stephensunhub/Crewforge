@@ -202,3 +202,46 @@ async fn two_real_developers_debug_their_own_phones_at_the_same_time() {
         assert!(page.contains(title) && page.contains("现在是 3") && !page.contains(other), "{page}");
     }
 }
+
+/// 拿真实项目的副本跑几条集成测试用例，看结论和以前是不是一样。产品要已经在本机运行；会在本地产品里注册测试账户：
+/// `CREWFORGE_TEST_PROJECT=<副本> CREWFORGE_TEST_CASES=C-a-001,C-b-002 CREWFORGE_TEST_CHROME=… cargo test -p crewforge-studio --test debug_real integration -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要指定真实项目的副本，花额度"]
+async fn real_integration_cases_on_a_copy_of_a_project() {
+    use crewforge_store::app::Basics;
+    use crewforge_studio::{ai_test, cases, integration};
+    struct Quiet;
+    impl crewforge_studio::flow::Observer for Quiet {
+        fn event(&self, _role: Role, _event: &crewforge_engine::provider::claude::AgentEvent) {}
+        fn changed(&self) {}
+    }
+    let copy = std::env::var("CREWFORGE_TEST_PROJECT").expect("设置 CREWFORGE_TEST_PROJECT");
+    let wanted = std::env::var("CREWFORGE_TEST_CASES").expect("设置 CREWFORGE_TEST_CASES");
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("data");
+    let mut app = AppData::open(&root).unwrap();
+    std::fs::create_dir_all(root.join("tools")).unwrap();
+    std::os::unix::fs::symlink(std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME"), root.join("tools/chrome-for-testing")).unwrap();
+    std::fs::write(root.join("roles.toml"), "[tester]\nmodel = \"claude-sonnet-5-5\"\n").unwrap();
+    let company = app.create_company("示例公司", "").unwrap();
+    let project = app.register_project(None, &company.id, Basics { name: "副本", description: "", scope: "" }, Path::new(&copy), false, "").unwrap();
+    for id in wanted.split(',') {
+        let ask = integration::Ask { scope: cases::Scope::Case(id.into()), left: false, first: false };
+        let began = std::time::Instant::now();
+        let done = ai_test::run(&mut app, &project, &ask, &Deny::default(), &Quiet).await;
+        let events = app.events().unwrap().events;
+        let last = events.iter().rev().find(|e| e.kind == "ai_case_results").map(|e| e.data.clone()).unwrap_or_default();
+        println!("== {id} {:?} {done:?} ${}\n{}\n", began.elapsed(), last["cost_usd"], serde_json::to_string_pretty(&last["results"]).unwrap());
+    }
+    let log = std::fs::read_to_string(find(&root.join("transcripts"), "aitest")).unwrap();
+    let mut used = std::collections::BTreeMap::new();
+    for e in log.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        match e["kind"].as_str() {
+            Some("tool") => *used.entry(e["data"]["name"].as_str().unwrap_or_default().to_string()).or_insert(0) += 1,
+            Some("result") if e["data"]["is_error"] == true => println!("✗ {}", e["data"]["content"].as_str().unwrap_or_default().chars().take(200).collect::<String>()),
+            _ => {}
+        }
+    }
+    println!("{used:#?}");
+    std::fs::copy(find(&root.join("transcripts"), "aitest"), std::env::temp_dir().join("crewforge-aitest.jsonl")).unwrap();
+}
