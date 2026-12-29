@@ -586,7 +586,7 @@ async fn execute<A: Approver>(
     }
 }
 
-/// 集成测试用的浏览器。
+/// 集成测试在项目的浏览器里用的标签页。
 async fn test_browser(app: &AppData, project_id: &str) -> Result<crewforge_engine::debug::Access> {
     let project = app.projects()?.into_iter().find(|p| p.id == project_id).with_context(|| format!("项目不存在：{project_id}"))?;
     let dir = crate::integration::browser(app.root(), &project)?;

@@ -5,7 +5,7 @@ import type { AiPreview, IntegrationView } from "./types";
 
 export type AiScope = { requirement?: string; case?: string };
 const KIND: Record<string, string> = { web: "网页", api: "后端接口", cli: "命令行", mobile: "手机应用", desktop: "桌面应用" };
-const HOW: Record<string, string> = { register: "AI 自己注册", login: "你先在测试浏览器里登录好", secret: "密钥，还不支持" };
+const HOW: Record<string, string> = { register: "AI 自己注册", login: "你先在浏览器里登录好", secret: "密钥，还不支持" };
 const CAN = ["web", "api"];
 
 /** 还没有清单时的说明，或等你确认的草稿。 */
@@ -61,7 +61,7 @@ export function ManifestCard({ view, busy, drafting, hasCases, onDraft, onEnable
 }
 
 /** 开测前确认：先查产品起没起来（不花钱），再说会测几批。 */
-export function StartDialog({ what, scope, onPreview, onStart, onClose, onBrowser }: { what: string; scope: AiScope; onPreview: (scope: AiScope, left: boolean) => Promise<AiPreview>; onStart: (left: boolean, first: boolean) => void; onClose: () => void; /** 打开测试浏览器去登录 */ onBrowser: () => void }) {
+export function StartDialog({ what, scope, onPreview, onStart, onClose, onBrowser }: { what: string; scope: AiScope; onPreview: (scope: AiScope, left: boolean) => Promise<AiPreview>; onStart: (left: boolean, first: boolean) => void; onClose: () => void; /** 在浏览器里打开要登录的网页 */ onBrowser: (url: string) => void }) {
   const [left, setLeft] = useState(false);
   const [round, setRound] = useState(0);
   const [found, setFound] = useState<AiPreview | null>(null);
@@ -84,7 +84,7 @@ export function StartDialog({ what, scope, onPreview, onStart, onClose, onBrowse
       {found && total > 0 && <>
         <div>会测 <b>{total}</b> 条，分 <b>{found.batches.length}</b> 批，测完一批记一批，中途停下不丢结果。</div>
         <ul className="ai-batches">{found.batches.map((b, i) => <li key={i}>{b.feature} <span className="hint">{b.count} 条 · {b.surfaces.join("、")}</span></li>)}</ul>
-        {found.logins.length > 0 && <div className="note warn"><b>开始前请先在测试浏览器里登录好：</b><ul>{found.logins.map((l) => <li key={l}>{l}</li>)}</ul>AI 直接用登录状态，看不到密码。没登录的话，要用它的用例会写“判断不了”。<div className="btns"><button className="btn" onClick={onBrowser}><StateIcon name="browser" /> 打开测试浏览器</button></div></div>}
+        {found.logins.length > 0 && <div className="note warn"><b>开始前请先在浏览器里登录好（登录过的不用再登）：</b><ul>{found.logins.map((l) => <li key={`${l.url} ${l.account}`}>{l.surface}的{l.account} <button className="link" onClick={() => onBrowser(l.url)}>打开 {l.url}</button></li>)}</ul>AI 直接用登录状态，看不到密码。没登录的话，要用它的用例会写“判断不了”。</div>}
       </>}
       {(found?.blocked ?? []).map((b) => (
         <div key={b.reason} className="note warn">

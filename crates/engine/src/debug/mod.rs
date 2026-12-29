@@ -1,5 +1,5 @@
-//! 每个工作区自己的调试环境：一个产品服务、一个浏览器，由 Crewforge 启动、分配端口、回收。
-//! 见 docs/design-workspace-debug.md。
+//! 调试环境：每个工作区一个产品服务，由 Crewforge 启动、分配端口、回收；每个项目一个浏览器，大家共用。
+//! 见 docs/design-workspace-debug.md、docs/design-shared-browser.md。
 //!
 //! 只管进程和本机记录，不懂需求和对话：工作区按目录认（`worktrees/<项目>/<工作区>`）。
 
@@ -12,14 +12,16 @@ mod phone;
 mod page;
 mod service;
 
-pub use chrome::{Chrome, Dialog, Event};
+pub use chrome::{Chrome, Dialog, Event, PERSON};
 pub use config::{FILE, MOBILE_FILE, Manifest, Mobile};
 pub use mcp::{Access, NAME as MCP_NAME, TOOL_PREFIX};
 pub use phone::{PhoneOverview, PhoneState, Picture, Touch};
-pub use person::{Go, Input, Overview, PageState};
+pub use person::{Go, Input, Other, Overview, PageState};
 
 use anyhow::{Context, Result, bail};
+use chrome::Browser;
 use config::Records;
+use login::{Kept, Products};
 use serde::Serialize;
 use service::{Service, Shown};
 use std::collections::HashMap;
@@ -28,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-/// 同时开着的浏览器数，和默认的会话并发数一致
+/// 同时开着几个项目的浏览器
 const MAX_BROWSERS: usize = 3;
 /// 没人用多久后关掉
 const IDLE: Duration = Duration::from_secs(600);
@@ -36,6 +38,10 @@ const IDLE: Duration = Duration::from_secs(600);
 const WATCHING: Duration = Duration::from_secs(10);
 const CHROME: &str = "tools/chrome-for-testing/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing";
 const PROFILES: &str = "browser";
+/// 要删的浏览器数据先改成这个开头
+const GONE: &str = ".gone-";
+/// 项目共用的那份浏览器数据
+const SHARED: &str = "shared";
 
 /// 产品服务现在怎么样。
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -64,6 +70,7 @@ pub struct Started {
 #[derive(Default)]
 struct Live {
     service: Option<Service>,
+    /// 它在项目的浏览器里自己的标签页
     chrome: Option<Arc<Chrome>>,
     /// 工作区已经删了，不能再启动
     gone: bool,
@@ -117,7 +124,7 @@ impl Space {
     }
 }
 
-/// 拿着它，这个工作区的服务和浏览器就不会因为闲置被关。
+/// 拿着它，这个工作区的服务、标签页和项目的浏览器就不会因为闲置被关。
 pub struct Hold(Arc<Space>);
 
 impl Drop for Hold {
@@ -131,11 +138,17 @@ pub struct Host {
     root: PathBuf,
     records: Records,
     spaces: Mutex<HashMap<String, Arc<Space>>>,
+    /// 项目 → 它的浏览器
+    browsers: Mutex<HashMap<String, Arc<Shared>>>,
     /// 数开着几个和再开一个要连着做
     opening: tokio::sync::Mutex<()>,
     entry: mcp::Entry,
     phones: phone::Phones,
 }
+
+/// 一个项目的浏览器；没开着是 None。
+#[derive(Default)]
+struct Shared(tokio::sync::Mutex<Option<Arc<Browser>>>);
 
 /// 工作区的编号：`<项目>/<工作区>`。
 fn key(worktree: &Path) -> Result<String> {
@@ -146,6 +159,15 @@ fn key(worktree: &Path) -> Result<String> {
 
 fn project_of(key: &str) -> &str {
     key.split('/').next().unwrap_or(key)
+}
+
+/// 主人在项目里的名字：工作区的名字，或 [`PERSON`]。
+fn owner_of(key: &str) -> &str {
+    key.split('/').nth(1).unwrap_or(key)
+}
+
+fn is_person(key: &str) -> bool {
+    owner_of(key) == PERSON
 }
 
 /// 这个应用数据目录的调试环境；整个进程共用一份。
@@ -159,14 +181,14 @@ fn host_on(root: &Path, ports: std::ops::RangeInclusive<u16>, xcrun: PathBuf) ->
     if let Some(host) = hosts.get(root) {
         return Ok(host.clone());
     }
-    let host = Arc::new(Host { root: root.into(), records: Records::open(root, ports)?, spaces: Default::default(), opening: Default::default(), entry: Default::default(), phones: phone::Phones::new(root, xcrun) });
-    // 只是清理，没清掉不影响使用，下次再试
-    let _ = host.drop_leftover_profiles();
+    let host = Arc::new(Host { root: root.into(), records: Records::open(root, ports)?, spaces: Default::default(), browsers: Default::default(), opening: Default::default(), entry: Default::default(), phones: phone::Phones::new(root, xcrun) });
+    // 没搬成、没清掉不影响使用，下次再试
+    let _ = host.settle_profiles();
     hosts.insert(root.into(), host.clone());
     Ok(host)
 }
 
-/// 工作区要删了或用不上了：停掉服务和浏览器，删掉浏览器数据和端口记录。没用过调试环境的什么都不做。
+/// 工作区要删了或用不上了：停掉服务，关掉它的标签页，忘掉端口。项目共用的浏览器数据不动。没用过调试环境的什么都不做。
 pub async fn release(root: &Path, worktree: &Path) -> Result<()> {
     host(root)?.release(&key(worktree)?).await
 }
@@ -180,8 +202,10 @@ pub async fn release_project(root: &Path, worktrees: &Path) -> Result<()> {
     for key in keys.iter().filter(|k| project_of(k) == project) {
         host.release(key).await?;
     }
-    host.forget_project_login(project)?;
-    host.records.forget_project(project)
+    // 浏览器删不掉也要接着忘掉别的，最后再报
+    let gone = host.drop_browser(project).await;
+    host.records.forget_project(project)?;
+    gone
 }
 
 impl Host {
@@ -199,7 +223,7 @@ impl Host {
         self.confirm(worktree, &manifest)
     }
 
-    /// 集成测试的浏览器：测的是已经部署好的产品，能打开这几个地址，第一个当首页。登录状态一直留着，项目移除时才清。
+    /// 集成测试：测的是已经部署好的产品，AI 能打开这几个地址，第一个当首页。
     pub fn set_sites(&self, worktree: &Path, sites: &[String]) -> Result<()> {
         self.records.set_sites(&key(worktree)?, sites)
     }
@@ -221,6 +245,10 @@ impl Host {
 
     pub async fn service_state(&self, worktree: &Path) -> Result<ServiceState> {
         let key = key(worktree)?;
+        // 提出人自己的标签页不跟着哪个产品
+        if is_person(&key) {
+            return Ok(ServiceState::NotSet);
+        }
         if let Some(sites) = self.records.sites(&key) {
             return Ok(ServiceState::Running { url: sites.first().cloned().unwrap_or_default() });
         }
@@ -326,7 +354,7 @@ impl Host {
         Ok(space.and_then(|s| s.service.lock().unwrap().as_ref().map(|s| s.log_tail(lines))).unwrap_or_default())
     }
 
-    /// 用这个工作区的浏览器；没开就先开。产品服务要在运行：浏览器只能打开它的地址。
+    /// 用这个主人的标签页；浏览器没开就先开。工作区的 AI 只能打开自己的产品，所以产品服务要在运行；提出人的不用。
     pub async fn with_chrome<T>(&self, worktree: &Path, work: impl AsyncFnOnce(&Chrome) -> Result<T>) -> Result<T> {
         let key = key(worktree)?;
         let space = self.space(&key);
@@ -334,70 +362,165 @@ impl Host {
         if live.gone {
             bail!("这个工作区已经结束了");
         }
-        let sites = match (self.records.sites(&key), &live.service) {
-            (Some(sites), _) => sites,
-            (None, Some(service)) => match service.shown.exit() {
+        let sites = if is_person(&key) {
+            Vec::new()
+        } else if let Some(sites) = self.records.sites(&key) {
+            sites
+        } else {
+            let service = live.service.as_ref().context("产品服务还没有启动，先启动它")?;
+            match service.shown.exit() {
                 None => vec![service.shown.url.clone()],
                 Some(how) => bail!("产品服务{how}，先重新启动"),
-            },
-            (None, None) => bail!("产品服务还没有启动，先启动它"),
+            }
         };
         space.touch();
-        // 换过端口的要重开：浏览器只认启动时的地址
-        if live.chrome.as_ref().is_some_and(|c| !c.is_open() || c.sites() != sites)
-            && let Some(old) = live.chrome.take()
-        {
-            old.stop().await;
+        if live.chrome.as_ref().is_some_and(|c| !c.is_open()) {
+            live.chrome = None;
         }
-        if live.chrome.is_none() {
-            let _one = self.opening.lock().await;
-            self.make_room(&key).await?;
-            let program = self.root.join(CHROME);
-            if !program.is_file() {
-                bail!("还没有调试用的浏览器：把 Chrome for Testing 的 chrome-mac-arm64 文件夹放进 {}", self.root.join("tools/chrome-for-testing").display());
+        match &live.chrome {
+            Some(chrome) if chrome.sites() != sites => chrome.set_sites(&sites),
+            Some(_) => {}
+            None => {
+                let project = project_of(&key);
+                let chrome = Arc::new(self.shared_browser(&key).await?.open_for(owner_of(&key), &sites).await?);
+                if !is_person(&key)
+                    && let Ok(kept) = self.keep(project).await
+                {
+                    // 带不上就当没登录，不影响使用
+                    let _ = chrome.bring(&kept, &self.products(project), &sites).await;
+                }
+                live.chrome = Some(chrome);
+                *space.chrome.lock().unwrap() = live.chrome.clone();
             }
-            let profile = self.root.join(PROFILES).join(&key);
-            let fresh = !profile.exists();
-            let chrome = Arc::new(Chrome::start(&program, &profile, &sites).await?);
-            if fresh {
-                // 带不上就当没登录，不影响使用
-                let _ = self.bring_login(&key, &chrome).await;
-            }
-            live.chrome = Some(chrome);
-            *space.chrome.lock().unwrap() = live.chrome.clone();
         }
         let done = work(live.chrome.as_ref().context("浏览器没有开起来")?).await;
         space.touch();
         done
     }
 
+    /// 这个项目的浏览器；没开就开，放回上次的登录和提出人开着的页面。
+    async fn shared_browser(&self, key: &str) -> Result<Arc<Browser>> {
+        let project = project_of(key);
+        let shared = self.browsers.lock().unwrap().entry(project.into()).or_default().clone();
+        let mut live = shared.0.lock().await;
+        if let Some(browser) = live.as_ref().filter(|b| b.is_open()) {
+            return Ok(browser.clone());
+        }
+        *live = None;
+        let _one = self.opening.lock().await;
+        self.make_room(project).await?;
+        let program = self.root.join(CHROME);
+        if !program.is_file() {
+            bail!("还没有调试用的浏览器：把 Chrome for Testing 的 chrome-mac-arm64 文件夹放进 {}", self.root.join("tools/chrome-for-testing").display());
+        }
+        let profile = self.root.join(PROFILES).join(project).join(SHARED);
+        let browser = Arc::new(Browser::start(&program, &profile).await?);
+        let person = Arc::new(browser.open_for(PERSON, &[]).await?);
+        // 放不回去就当没登录，不影响使用
+        let _ = browser.put_back(&Kept::load(&profile), &self.products(project), &person).await;
+        *live = Some(browser.clone());
+        // 提出人的标签页一直在，他没来看也先登记上，关的时候才记得住。要用的就是他自己时，由外面登记
+        if !is_person(key) {
+            *self.space(&format!("{project}/{PERSON}")).chrome.lock().unwrap() = Some(person);
+        }
+        Ok(browser)
+    }
+
+    /// 这个项目的产品都在哪些地址上。
+    fn products(&self, project: &str) -> Products {
+        let mine: Vec<String> = self.records.keys().into_iter().filter(|k| project_of(k) == project).collect();
+        let fixed: Vec<String> = mine.iter().filter_map(|k| self.records.sites(k)).flatten().collect();
+        let own: Vec<String> = match self.records.confirmed(project) {
+            Some(manifest) => mine.iter().filter_map(|k| self.records.port(k)).map(|port| manifest.url_on(port)).collect(),
+            None => Vec::new(),
+        };
+        Products::new(&fixed, &own)
+    }
+
+    /// 这个项目现在用着的主人。
+    fn members(&self, project: &str) -> Vec<(String, Arc<Space>)> {
+        self.spaces.lock().unwrap().iter().filter(|(k, _)| project_of(k) == project).map(|(k, s)| (k.clone(), s.clone())).collect()
+    }
+
+    /// 存下登录和提出人开着的页面，返回最新的。浏览器没开着就是上次存的。
+    async fn keep(&self, project: &str) -> Result<Kept> {
+        let shared = self.browsers.lock().unwrap().get(project).cloned();
+        let browser = match shared {
+            Some(shared) => shared.0.lock().await.clone(),
+            None => None,
+        };
+        let Some(browser) = browser.filter(|b| b.is_open()) else { return Ok(Kept::load(&self.root.join(PROFILES).join(project).join(SHARED))) };
+        let (mut tabs, mut person) = (Vec::new(), None);
+        for (key, space) in self.members(project) {
+            if let Some(chrome) = space.chrome.lock().unwrap().clone().filter(|c| c.is_open()) {
+                if is_person(&key) {
+                    person = Some(chrome.clone());
+                }
+                tabs.push(chrome);
+            }
+        }
+        browser.keep(&self.products(project), &tabs, person.as_deref()).await
+    }
+
+    /// 项目里最近一次有人用是多久以前；正在用是 None。
+    fn project_idle_for(&self, project: &str) -> Option<Duration> {
+        self.members(project).iter().map(|(_, s)| if s.live.try_lock().is_ok() { s.idle_for() } else { None }).try_fold(Duration::MAX, |least, idle| Some(least.min(idle?)))
+    }
+
     /// 开着的满了就关掉闲置最久的；都在用就开不了。
-    async fn make_room(&self, for_key: &str) -> Result<()> {
-        let others: Vec<Arc<Space>> = self.spaces.lock().unwrap().iter().filter(|(k, _)| *k != for_key).map(|(_, s)| s.clone()).collect();
+    async fn make_room(&self, for_project: &str) -> Result<()> {
+        let others: Vec<(String, Arc<Shared>)> = self.browsers.lock().unwrap().iter().filter(|(p, _)| *p != for_project).map(|(p, s)| (p.clone(), s.clone())).collect();
         let (mut open, mut idle) = (0, Vec::new());
-        for space in others {
-            // 拿不到锁的正在用，算开着
-            match space.live.try_lock() {
-                Ok(live) if live.chrome.as_ref().is_none_or(|c| !c.is_open()) => continue,
-                Ok(_) => idle.extend(space.idle_for().map(|t| (t, space.clone()))),
-                Err(_) => {}
+        for (project, shared) in others {
+            // 拿不到锁的正在开，算开着
+            if shared.0.try_lock().is_ok_and(|b| b.as_ref().is_none_or(|b| !b.is_open())) {
+                continue;
             }
             open += 1;
+            idle.extend(self.project_idle_for(&project).map(|t| (t, project)));
         }
         if open < MAX_BROWSERS {
             return Ok(());
         }
-        idle.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
-        for (_, space) in idle {
-            if let Ok(mut live) = space.live.try_lock()
-                && let Some(chrome) = live.chrome.take()
-            {
-                space.chrome.lock().unwrap().take();
-                chrome.stop().await;
-                return Ok(());
+        idle.sort();
+        match idle.pop() {
+            Some((_, project)) => {
+                self.close_browser(&project).await;
+                Ok(())
             }
+            None => bail!("已经开着 {MAX_BROWSERS} 个项目的浏览器，都在用，等其中一个结束再试"),
         }
-        bail!("已经开着 {MAX_BROWSERS} 个浏览器，都在用，等其中一个结束再试")
+    }
+
+    /// 关掉项目的浏览器，数据留着。
+    async fn close_browser(&self, project: &str) {
+        // 没存成的，上次存的还在
+        let _ = self.keep(project).await;
+        let shared = self.browsers.lock().unwrap().get(project).cloned();
+        let Some(shared) = shared else { return };
+        let browser = shared.0.lock().await.take();
+        for (_, space) in self.members(project) {
+            space.chrome.lock().unwrap().take();
+        }
+        if let Some(browser) = browser {
+            browser.stop().await;
+        }
+    }
+
+    /// 项目移除了：浏览器关掉，数据删掉。
+    async fn drop_browser(&self, project: &str) -> Result<()> {
+        self.close_browser(project).await;
+        self.browsers.lock().unwrap().remove(project);
+        self.spaces.lock().unwrap().retain(|k, _| project_of(k) != project);
+        let dir = self.root.join(PROFILES).join(project);
+        if !dir.exists() {
+            return Ok(());
+        }
+        // 先改名：万一没删完，下次启动时认得出是不要的
+        let gone = dir.with_file_name(format!("{GONE}{project}"));
+        remove_dir(&gone)?;
+        std::fs::rename(&dir, &gone).with_context(|| format!("无法删除浏览器数据 {}", dir.display()))?;
+        remove_dir(&gone)
     }
 
     /// 关掉闲置的服务和浏览器，数据留着。应用定时调用。
@@ -406,15 +529,22 @@ impl Host {
     }
 
     async fn sweep_idle(&self, limit: Duration) {
-        let all: Vec<Arc<Space>> = self.spaces.lock().unwrap().values().cloned().collect();
-        for space in all {
-            // 正在启动或操作的不算闲置
+        let projects: Vec<String> = self.browsers.lock().unwrap().keys().cloned().collect();
+        for project in &projects {
+            // 先存再关标签页，关了就读不到 sessionStorage 了。应用被强行关掉时来不及存，所以没闲置也存
+            let _ = self.keep(project).await;
+        }
+        let all: Vec<(String, Arc<Space>)> = self.spaces.lock().unwrap().iter().map(|(k, s)| (k.clone(), s.clone())).collect();
+        for (key, space) in all {
+            // 正在启动或操作的不算闲置；提出人的标签页跟着浏览器走
             let Ok(mut live) = space.live.try_lock() else { continue };
-            if space.idle_for().is_some_and(|t| t >= limit) {
+            if !is_person(&key) && space.idle_for().is_some_and(|t| t >= limit) {
                 shut(&space, &mut live).await;
-            } else if let Some(chrome) = live.chrome.as_ref().filter(|c| c.is_open()) {
-                // 应用被强行关掉时来不及存，所以平时也存
-                let _ = chrome.keep_session().await;
+            }
+        }
+        for project in projects {
+            if self.project_idle_for(&project).is_some_and(|t| t >= limit) {
+                self.close_browser(&project).await;
             }
         }
         self.sweep_phones(limit).await;
@@ -453,33 +583,39 @@ impl Host {
             live.gone = true;
             shut(&space, &mut live).await;
         }
-        // 先忘掉端口：万一目录没删掉，下次启动时按“没有端口记录”认出来再删
         self.records.forget(key)?;
-        remove_dir(&self.root.join(PROFILES).join(key))?;
         phone
     }
 
-    /// 没有端口记录的浏览器数据是上次没删完的。
-    fn drop_leftover_profiles(&self) -> Result<()> {
-        let known = self.records.keys();
+    /// 启动时整理浏览器数据。以前每个工作区一份：集成测试那份里有提出人登录过的，改作项目共用的，其余的不要了。
+    /// 移除项目时没删完的接着删。
+    fn settle_profiles(&self) -> Result<()> {
         let Ok(projects) = std::fs::read_dir(self.root.join(PROFILES)) else { return Ok(()) };
         for project in projects.flatten() {
-            for space in std::fs::read_dir(project.path())?.flatten() {
-                if !known.contains(&key(&space.path())?) {
-                    remove_dir(&space.path())?;
-                }
+            let (dir, name) = (project.path(), project.file_name().to_string_lossy().into_owned());
+            if name.starts_with(GONE) {
+                remove_dir(&dir)?;
+                continue;
+            }
+            let shared = dir.join(SHARED);
+            if !shared.exists() && dir.join("aitest").is_dir() {
+                std::fs::rename(dir.join("aitest"), &shared)?;
+            }
+            for old in std::fs::read_dir(&dir)?.flatten().filter(|d| d.path() != shared) {
+                remove_dir(&old.path())?;
             }
         }
-        Ok(())
+        // 以前点“记住登录”存的：都在共用的浏览器里了
+        remove_dir(&self.root.join("logins"))
     }
 }
 
 async fn shut(space: &Space, live: &mut Live) {
     space.chrome.lock().unwrap().take();
     space.service.lock().unwrap().take();
-    // 先关浏览器：反过来的话它会一直报连不上
+    // 先关标签页：反过来的话它会一直报连不上
     if let Some(chrome) = live.chrome.take() {
-        chrome.stop().await;
+        chrome.close_all().await;
     }
     if let Some(mut service) = live.service.take() {
         service.stop().await;

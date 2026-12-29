@@ -107,8 +107,15 @@ pub struct Plan {
 pub struct Preview {
     pub batches: Vec<Shown>,
     pub blocked: Vec<Blocked>,
-    /// 开测前你要先在测试浏览器里登录好的：“后台网页（http://…）的管理员”
-    pub logins: Vec<String>,
+    /// 开测前你要先在浏览器里登录好的
+    pub logins: Vec<Login>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Login {
+    pub surface: String,
+    pub url: String,
+    pub account: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -123,7 +130,7 @@ pub async fn preview(app: &AppData, project: &Project, ask: &Ask) -> Result<Prev
     let mut logins = Vec::new();
     for s in plan.manifest.surfaces.iter().filter(|s| plan.batches.iter().any(|b| b.surfaces.contains(&s.name))) {
         for a in plan.manifest.accounts.iter().filter(|a| a.how == "login" && s.accounts.contains(&a.name)) {
-            logins.push(format!("{}（{}）的{}", s.name, s.url, a.name));
+            logins.push(Login { surface: s.name.clone(), url: s.url.clone(), account: a.name.clone() });
         }
     }
     let batches = plan.batches.iter().map(|b| Shown { feature: b.feature.clone(), surfaces: b.surfaces.clone(), count: b.cases.len() }).collect();
@@ -322,7 +329,7 @@ fn fields() -> String {
      · name：如“用户端网页”。kind：web（网页）、api（没有界面、由程序调用的后端接口）、cli（命令行）、mobile（手机应用）、desktop（桌面应用）。environment：用哪个环境。\n\
      · 有界面的端就从界面测，不要因为它调用后端就再写一个 api；api 只给本来就是给别的程序调用的接口。\n\
      · url：web 和 api 必写，只能是本机地址。accounts：用到哪些账号的 name。guide：接口说明等文档的路径，没有就不写。\n\
-     - accounts：每项 name、how、note。how 写 register（AI 自己注册本地测试账户）、login（提出人先在测试浏览器里登录好，AI 只用登录状态，拿不到密码，也不能自己登录；如管理员）或 secret（接口密钥）。不要写密码、密钥本身；文档里写的是别的登录办法时，照这里的意思改写 note。\n\
+     - accounts：每项 name、how、note。how 写 register（AI 自己注册本地测试账户）、login（提出人先在 Crewforge 的浏览器里登录好，AI 只用登录状态，拿不到密码，也不能自己登录；如管理员）或 secret（接口密钥）。不要写密码、密钥本身；文档里写的是别的登录办法时，照这里的意思改写 note。\n\
      - cases：对象，业务功能名（docs/用例/ 下的文件名，不带 .md）对应端的 name 数组。要在几个端之间来回看的写几个。\
      一条用例要等它的每个端的环境都准备好才能测，所以默认只写这个功能大多数用例用得到的端；个别用例多用或少用端、或要单独环境的，再用用例编号写一项（如 \"C-下单-007\": [\"后台网页\"]），它代替默认的。\n\
      - order：先测哪些业务功能，按顺序写名字。文档写了先后、或有的功能坏了别的就没法测时才写。系统按它一批一批测，每批是单独的会话，互相看不到。\n\
@@ -331,7 +338,7 @@ fn fields() -> String {
         .into()
 }
 
-/// 集成测试的浏览器：放在专用工作区名下，登录状态一直留着。返回它的目录（不一定已经建了）。
+/// 集成测试在项目的浏览器里用的标签页，放在专用工作区名下。登记它能打开的地址，返回它的目录（不一定已经建了）。
 /// 清单里没有网页就没有。
 pub fn browser(data_root: &Path, project: &Project) -> Result<PathBuf> {
     let sites = manifest::load(&project.path)?.map(|m| m.sites()).unwrap_or_default();

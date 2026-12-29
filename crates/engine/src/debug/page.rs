@@ -169,15 +169,19 @@ pub enum At {
 }
 
 impl Chrome {
-    /// 产品里一个路径的完整地址，不写是首页；本来就是完整地址的原样返回，由打开时核对。
+    /// 完整的地址。本来就完整的原样返回，由打开时核对。
+    /// AI 写的是产品里的路径，不写是首页；提出人写的是网址，省了开头的补上：本机的用 http，别的用 https。
     pub(super) fn address(&self, path: &str) -> String {
-        let path = path.trim();
-        if path.is_empty() {
-            self.home().into()
-        } else if path.starts_with("http://") || path.starts_with("https://") {
+        let (path, home) = (path.trim(), self.home());
+        if path.starts_with("http://") || path.starts_with("https://") {
             path.into()
+        } else if home.is_empty() {
+            let host = path.split(['/', ':', '?']).next().unwrap_or_default();
+            format!("{}://{path}", if host == "localhost" || host.ends_with(".localhost") || host.starts_with("127.") { "http" } else { "https" })
+        } else if path.is_empty() {
+            home
         } else {
-            format!("{}/{}", origin_of(self.home()), path.trim_start_matches('/'))
+            format!("{}/{}", origin_of(&home), path.trim_start_matches('/'))
         }
     }
 

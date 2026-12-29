@@ -1,7 +1,11 @@
-//! 一个工作区的浏览器：无界面的 Chrome for Testing，用进程管道控制（Chrome 的调试接口 CDP，消息之间用 0 字节隔开）。
+//! 一个项目的浏览器：无界面的 Chrome for Testing，用进程管道控制（Chrome 的调试接口 CDP，消息之间用 0 字节隔开）。
 //! 不开调试端口，本机其他程序连不进来；Crewforge 没了管道就断，Chrome 会自己退出。
+//! 见 docs/design-shared-browser.md。
 //!
-//! 页面只能打开本工作区服务的地址：每个标签页的网页请求都先拦下来看，点链接、跳转、新标签页都一样。
+//! [`Browser`] 是进程，数据和登录大家共用。[`Chrome`] 是其中一个主人的那几个标签页：提出人，或一个工作区里的 AI。
+//! 标签页归谁在它出现时就定了：点链接、脚本开的归开它的那一页的主人，新开的归要开的人。
+//!
+//! AI 的标签页只能打开它要测的地址：每个网页请求都先拦下来看，点链接、跳转、新标签页都一样。提出人的不限。
 
 use super::login::BLANK;
 use crate::proc_registry;
@@ -12,7 +16,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::pipe;
@@ -27,6 +31,8 @@ const PROBLEMS: usize = 50;
 const CALLS: usize = 200;
 const ANSWER: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_secs(3);
+/// 提出人自己的标签页归在这个名下（工作区的名字是需求号、对话号，不会重）
+pub const PERSON: &str = "me";
 
 /// 页面弹着的框（alert、confirm、prompt、离开确认）。不处理它，页面什么都不回应。
 #[derive(Debug, Clone, PartialEq)]
@@ -86,22 +92,50 @@ struct Tab {
 
 type Answer = std::result::Result<Value, String>;
 
-struct Link {
+/// 和 Chrome 进程的一条连接，几个主人共用。
+struct Wire {
     writer: tokio::sync::Mutex<pipe::Sender>,
     next: AtomicU64,
     /// None：已经断开，不再收新的请求
     waiting: Mutex<Option<HashMap<u64, oneshot::Sender<Answer>>>>,
+    /// 主人 → 它那一份
+    parts: Mutex<HashMap<String, Weak<Link>>>,
+    /// 会话 → 主人
+    sessions: Mutex<HashMap<String, String>>,
+    /// 标签页 → 主人
+    targets: Mutex<HashMap<String, String>>,
+    /// 正在给谁新开标签页：新开的没有“谁打开的”，靠它认
+    opening: Mutex<Option<String>>,
+    /// 新开标签页一个一个来
+    one: tokio::sync::Mutex<()>,
+    /// 下一个标签页的编号，整个浏览器里不重复
+    numbers: AtomicU64,
+}
+
+/// 能打开哪里。
+#[derive(Default)]
+struct Reach {
+    /// 清单里的地址，第一个当首页；空是哪里都能去
+    sites: Vec<String>,
+    origins: Vec<String>,
+}
+
+impl Reach {
+    fn new(sites: &[String]) -> Self {
+        Self { sites: sites.to_vec(), origins: sites.iter().map(|s| origin_of(s).to_string()).collect() }
+    }
+}
+
+/// 一个主人的标签页和它们发来的消息。
+struct Link {
+    wire: Arc<Wire>,
+    owner: String,
     events: broadcast::Sender<Event>,
     /// 打开着的标签页，最后一个是当前的
     tabs: watch::Sender<Vec<Tab>>,
-    /// 只许打开这些地址下的页面
-    origins: Vec<String>,
-    /// 产品的首页
-    home: String,
+    reach: RwLock<Reach>,
     /// 最近一次被拦下的地址
     blocked: Mutex<Option<String>>,
-    /// 下一个标签页的编号
-    numbers: AtomicU64,
     dialog: watch::Sender<Option<Dialog>>,
     /// 控制台报错和失败的请求，取走就清掉
     problems: Mutex<VecDeque<String>>,
@@ -112,18 +146,26 @@ struct Link {
     calls: Mutex<VecDeque<Call>>,
 }
 
-pub struct Chrome {
+/// 一个项目的浏览器进程。
+pub(super) struct Browser {
     group: i32,
+    wire: Arc<Wire>,
+    /// 提出人的那一份一直在：Chrome 自己开的第一个标签页归他
+    person: Arc<Link>,
+    profile: PathBuf,
+    exited: watch::Receiver<bool>,
+}
+
+/// 一个主人的标签页。
+pub struct Chrome {
+    browser: Arc<Browser>,
     link: Arc<Link>,
     pub(super) refs: Mutex<Refs>,
     /// 正在传画面的标签页
     casting: tokio::sync::Mutex<String>,
-    profile: PathBuf,
-    sites: Vec<String>,
-    exited: watch::Receiver<bool>,
 }
 
-impl Link {
+impl Wire {
     async fn send(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut message = json!({"id": id, "method": method, "params": params});
@@ -176,14 +218,92 @@ impl Link {
         let params = &message["params"];
         let session = message["sessionId"].as_str().unwrap_or_default().to_string();
         match method {
-            "Target.attachedToTarget" => {
-                let (link, params) = (self.clone(), params.clone());
-                tokio::spawn(async move { link.attached(&params).await });
-            }
+            "Target.attachedToTarget" => self.attached(params),
             "Target.detachedFromTarget" => {
-                self.tabs.send_modify(|tabs| tabs.retain(|t| params["sessionId"] != t.session.as_str()));
-                self.dialog.send_if_modified(|d| d.take_if(|d| params["sessionId"] == d.session.as_str()).is_some());
+                let session = params["sessionId"].as_str().unwrap_or_default();
+                let owner = self.sessions.lock().unwrap().remove(session);
+                if let Some(link) = owner.and_then(|o| self.part(&o)) {
+                    link.detached(session);
+                }
             }
+            _ => {
+                let owner = self.sessions.lock().unwrap().get(&session).cloned();
+                if let Some(link) = owner.and_then(|o| self.part(&o)) {
+                    link.receive(session, method, params);
+                }
+            }
+        }
+    }
+
+    fn part(&self, owner: &str) -> Option<Arc<Link>> {
+        self.parts.lock().unwrap().get(owner).and_then(Weak::upgrade)
+    }
+
+    /// 来了一个标签页：定下归谁，交给它的主人装好再加载。
+    fn attached(self: &Arc<Self>, params: &Value) {
+        let (Some(session), target) = (params["sessionId"].as_str(), &params["targetInfo"]) else { return };
+        let id = target["targetId"].as_str().unwrap_or_default();
+        let opener = target["openerId"].as_str().and_then(|o| self.targets.lock().unwrap().get(o).cloned());
+        let owner = opener.or_else(|| self.opening.lock().unwrap().clone()).unwrap_or_else(|| PERSON.into());
+        let (wire, session, target) = (self.clone(), session.to_string(), target.clone());
+        match self.part(&owner).filter(|_| target["type"] == "page") {
+            Some(link) => {
+                self.sessions.lock().unwrap().insert(session.clone(), owner.clone());
+                self.targets.lock().unwrap().insert(id.into(), owner);
+                tokio::spawn(async move { link.attached(session, &target).await });
+            }
+            None => {
+                tokio::spawn(async move {
+                    // 主人已经走了的不留；别的（后台脚本等）放行就行。已经不在了也不用管
+                    let _ = if target["type"] == "page" { wire.send(None, "Target.closeTarget", json!({"targetId": target["targetId"]})).await } else { wire.send(Some(&session), "Runtime.runIfWaitingForDebugger", json!({})).await };
+                });
+            }
+        }
+    }
+
+    fn close(&self) {
+        // 丢掉发送端，正在等回应的马上得到“已经关闭”
+        self.waiting.lock().unwrap().take();
+        for link in self.parts.lock().unwrap().values().filter_map(Weak::upgrade) {
+            link.tabs.send_modify(Vec::clear);
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.waiting.lock().unwrap().is_some()
+    }
+}
+
+impl Link {
+    fn new(wire: &Arc<Wire>, owner: &str, sites: &[String]) -> Arc<Self> {
+        let link = Arc::new(Self {
+            wire: wire.clone(),
+            owner: owner.into(),
+            events: broadcast::channel(256).0,
+            tabs: watch::channel(Vec::new()).0,
+            reach: RwLock::new(Reach::new(sites)),
+            blocked: Mutex::new(None),
+            dialog: watch::channel(None).0,
+            problems: Mutex::default(),
+            requests: Mutex::default(),
+            frame: watch::channel(Frame::default()).0,
+            calls: Mutex::default(),
+        });
+        wire.parts.lock().unwrap().insert(owner.into(), Arc::downgrade(&link));
+        link
+    }
+
+    async fn send(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+        self.wire.send(session, method, params).await
+    }
+
+    fn detached(&self, session: &str) {
+        self.tabs.send_modify(|tabs| tabs.retain(|t| t.session != session));
+        self.dialog.send_if_modified(|d| d.take_if(|d| d.session == session).is_some());
+    }
+
+    fn receive(self: &Arc<Self>, session: String, method: &str, params: &Value) {
+        match method {
             "Fetch.requestPaused" => {
                 let (link, params, session) = (self.clone(), params.clone(), session.clone());
                 tokio::spawn(async move { link.judge(&session, &params).await });
@@ -259,33 +379,29 @@ impl Link {
     }
 
     /// 新标签页：先装好拦截和窗口大小，再让它开始加载。
-    async fn attached(&self, params: &Value) {
-        let (Some(session), target) = (params["sessionId"].as_str(), &params["targetInfo"]) else { return };
-        if target["type"] == "page" {
-            let setup = async {
-                self.send(Some(session), "Fetch.enable", json!({"patterns": [{"resourceType": "Document"}]})).await?;
-                for domain in ["Page", "DOM", "Runtime", "Network", "Accessibility"] {
-                    self.send(Some(session), &format!("{domain}.enable"), json!({})).await?;
-                }
-                // 几个标签页都当作在前台，动画和定时器不会变慢
-                self.send(Some(session), "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
-                self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": SIZE.0, "height": SIZE.1, "deviceScaleFactor": 1, "mobile": false})).await
-            };
-            if setup.await.is_err() {
-                // 拦截没装上就不能让它加载。关掉失败说明它已经不在了
-                let _ = self.send(None, "Target.closeTarget", json!({"targetId": target["targetId"]})).await;
-                return;
+    async fn attached(&self, session: String, target: &Value) {
+        let session = session.as_str();
+        let setup = async {
+            self.send(Some(session), "Fetch.enable", json!({"patterns": [{"resourceType": "Document"}]})).await?;
+            for domain in ["Page", "DOM", "Runtime", "Network", "Accessibility"] {
+                self.send(Some(session), &format!("{domain}.enable"), json!({})).await?;
             }
+            // 几个标签页都当作在前台，动画和定时器不会变慢
+            self.send(Some(session), "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
+            self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": SIZE.0, "height": SIZE.1, "deviceScaleFactor": 1, "mobile": false})).await
+        };
+        if setup.await.is_err() {
+            // 拦截没装上就不能让它加载。关掉失败说明它已经不在了
+            let _ = self.send(None, "Target.closeTarget", json!({"targetId": target["targetId"]})).await;
+            return;
         }
         // 标签页可能已经关了，不用管
         let _ = self.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({})).await;
-        if target["type"] == "page" {
-            let tab = Tab { number: self.numbers.fetch_add(1, Ordering::Relaxed), session: session.into(), target: target["targetId"].as_str().unwrap_or_default().into() };
-            self.tabs.send_modify(|tabs| tabs.push(tab));
-        }
+        let tab = Tab { number: self.wire.numbers.fetch_add(1, Ordering::Relaxed), session: session.into(), target: target["targetId"].as_str().unwrap_or_default().into() };
+        self.tabs.send_modify(|tabs| tabs.push(tab));
     }
 
-    /// 顶层页面只放行本工作区的地址；页面里嵌的框架不拦。
+    /// 顶层页面只放行能去的地址；页面里嵌的框架不拦。
     async fn judge(&self, session: &str, params: &Value) {
         let url = params["request"]["url"].as_str().unwrap_or_default();
         // 标签页登记前就可能来请求，所以按“不是已知的子框架”判断：主框架的编号等于标签页的编号
@@ -293,7 +409,7 @@ impl Link {
         let top = self.tabs.borrow().iter().find(|t| t.session == session).is_none_or(|t| t.target == frame);
         let id = &params["requestId"];
         // 回复失败说明标签页已经关了，不用管
-        let blank = self.origins.iter().any(|o| url.strip_prefix(o.as_str()) == Some(BLANK));
+        let blank = url.strip_prefix(origin_of(url)) == Some(BLANK) && self.allows(url);
         let _ = if blank {
             // 放回登录状态用的空白页，不去打扰产品
             self.send(Some(session), "Fetch.fulfillRequest", json!({"requestId": id, "responseCode": 200, "responseHeaders": [{"name": "Content-Type", "value": "text/html"}], "body": ""})).await
@@ -306,13 +422,29 @@ impl Link {
     }
 
     fn allows(&self, url: &str) -> bool {
-        self.origins.iter().any(|o| same_origin(url, o))
+        let reach = self.reach.read().unwrap();
+        reach.origins.is_empty() || reach.origins.iter().any(|o| same_origin(url, o))
     }
 
-    fn close(&self) {
-        // 丢掉发送端，正在等回应的马上得到“已经关闭”
-        self.waiting.lock().unwrap().take();
-        self.tabs.send_modify(Vec::clear);
+    /// 新开一个标签页并换过去，返回编号。
+    async fn new_tab(&self) -> Result<u64> {
+        let _one = self.wire.one.lock().await;
+        let mut tabs = self.tabs.subscribe();
+        *self.wire.opening.lock().unwrap() = Some(self.owner.clone());
+        // 中途放弃也要收回，不然之后的标签页会算到它名下
+        let _back = Opening(&self.wire);
+        let target = self.send(None, "Target.createTarget", json!({"url": "about:blank"})).await?["targetId"].as_str().unwrap_or_default().to_string();
+        let ready = tokio::time::timeout(ANSWER, tabs.wait_for(|tabs| tabs.iter().any(|t| t.target == target))).await;
+        let number = ready.context("新标签页没有打开")?.context("浏览器已经关闭")?.iter().find(|t| t.target == target).map(|t| t.number);
+        number.context("新标签页没有打开")
+    }
+}
+
+struct Opening<'a>(&'a Wire);
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.0.opening.lock().unwrap().take();
     }
 }
 
@@ -327,10 +459,9 @@ pub(super) fn origin_of(url: &str) -> &str {
     url[host..].find(['/', '?', '#']).map_or(url, |i| &url[..host + i])
 }
 
-impl Chrome {
+impl Browser {
     /// `sites` 是能打开的地址，第一个当首页；只许打开和它们同源的页面。
-    pub async fn start(program: &Path, profile: &Path, sites: &[String]) -> Result<Self> {
-        let home = sites.first().context("没有写能打开哪些地址")?;
+    pub async fn start(program: &Path, profile: &Path) -> Result<Self> {
         std::fs::create_dir_all(profile).with_context(|| format!("无法创建浏览器数据目录 {}", profile.display()))?;
         let (their_in, our_out) = std::io::pipe().context("无法创建管道")?;
         let (our_in, their_out) = std::io::pipe().context("无法创建管道")?;
@@ -365,23 +496,19 @@ impl Chrome {
         drop((their_in, their_out));
         let group = child.id().context("浏览器一启动就结束了")? as i32;
         let Some(registered) = proc_registry::register_started(group as u32) else { bail!("应用正在退出") };
-        let link = Arc::new(Link {
+        let wire = Arc::new(Wire {
             writer: tokio::sync::Mutex::new(writer),
             next: AtomicU64::new(1),
             waiting: Mutex::new(Some(HashMap::new())),
-            events: broadcast::channel(256).0,
-            tabs: watch::channel(Vec::new()).0,
-            origins: sites.iter().map(|s| origin_of(s).to_string()).collect(),
-            home: home.to_string(),
-            blocked: Mutex::new(None),
+            parts: Mutex::default(),
+            sessions: Mutex::default(),
+            targets: Mutex::default(),
+            opening: Mutex::new(None),
+            one: Default::default(),
             numbers: AtomicU64::new(1),
-            dialog: watch::channel(None).0,
-            problems: Mutex::default(),
-            requests: Mutex::default(),
-            frame: watch::channel(Frame::default()).0,
-            calls: Mutex::default(),
         });
-        let reading = link.clone();
+        let person = Link::new(&wire, PERSON, &[]);
+        let reading = wire.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(reader);
             let mut buffer = Vec::new();
@@ -398,7 +525,7 @@ impl Chrome {
             reading.close();
         });
         let (tell, exited) = watch::channel(false);
-        let ended = link.clone();
+        let ended = wire.clone();
         tokio::spawn(async move {
             // 只关心它结束了，怎么结束的都一样处理
             let _ = child.wait().await;
@@ -407,36 +534,91 @@ impl Chrome {
             ended.close();
             tell.send_replace(true);
         });
-        let chrome = Self { group, link, refs: Mutex::default(), casting: Default::default(), profile: profile.into(), sites: sites.to_vec(), exited };
-        if let Err(e) = chrome.connect().await {
-            chrome.stop().await;
+        let browser = Self { group, wire, person, profile: profile.into(), exited };
+        if let Err(e) = browser.connect().await {
+            browser.stop().await;
             return Err(e.context("浏览器没有启动成功"));
         }
-        // 放不回去就当没登录，不影响使用
-        let _ = chrome.put_back_session().await;
-        Ok(chrome)
+        Ok(browser)
     }
 
     async fn connect(&self) -> Result<()> {
-        self.link.send(None, "Browser.setDownloadBehavior", json!({"behavior": "deny"})).await?;
+        self.wire.send(None, "Browser.setDownloadBehavior", json!({"behavior": "deny"})).await?;
         // 新开的标签页先停住，装好拦截才加载；已经开着的这一个也会马上报过来
-        self.link.send(None, "Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true})).await?;
-        let mut tabs = self.link.tabs.subscribe();
+        self.wire.send(None, "Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true})).await?;
+        let mut tabs = self.person.tabs.subscribe();
         tokio::time::timeout(ANSWER, tabs.wait_for(|tabs| !tabs.is_empty())).await.context("没有等到标签页")?.context("浏览器已经关闭")?;
         Ok(())
     }
 
     pub fn is_open(&self) -> bool {
-        self.link.waiting.lock().unwrap().is_some()
+        self.wire.is_open()
     }
 
-    /// 只在这个地址下能打开页面。
-    pub(super) fn origins(&self) -> &[String] {
-        &self.link.origins
+    pub fn profile(&self) -> &Path {
+        &self.profile
     }
 
-    pub(super) fn sites(&self) -> &[String] {
-        &self.sites
+    /// 对整个浏览器的命令，不针对哪个标签页。
+    pub async fn whole(&self, method: &str, params: Value) -> Result<Value> {
+        self.wire.send(None, method, params).await
+    }
+
+    /// 给一个主人开它自己的标签页。`sites` 是它能打开的地址，第一个当首页；提出人的写空，哪里都能去。
+    pub async fn open_for(self: &Arc<Self>, owner: &str, sites: &[String]) -> Result<Chrome> {
+        let link = if owner == PERSON { self.person.clone() } else { Link::new(&self.wire, owner, sites) };
+        if link.tabs.borrow().is_empty() {
+            link.new_tab().await?;
+        }
+        Ok(Chrome { browser: self.clone(), link, refs: Mutex::default(), casting: Default::default() })
+    }
+
+    /// 先请它正常退出（数据才会写完），过一会还在就强制结束。
+    pub async fn stop(&self) {
+        let mut exited = self.exited.clone();
+        if *self.exited.borrow() {
+            return;
+        }
+        // 关得太快可能来不及回应，看下面有没有退出就行
+        let _ = tokio::time::timeout(GRACE, self.whole("Browser.close", json!({}))).await;
+        if tokio::time::timeout(GRACE, exited.wait_for(|done| *done)).await.is_err() {
+            proc_registry::stop_group(self.group, GRACE).await;
+            // 发送的一方没了也算退出
+            let _ = exited.wait_for(|done| *done).await;
+        }
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        if !*self.exited.borrow() {
+            proc_registry::kill_now(self.group);
+        }
+    }
+}
+
+impl Chrome {
+    /// 浏览器还在，自己的标签页也还在。
+    pub fn is_open(&self) -> bool {
+        self.browser.is_open() && !self.link.tabs.borrow().is_empty()
+    }
+
+    fn is_person(&self) -> bool {
+        self.link.owner == PERSON
+    }
+
+    /// 只在这些地址下能打开页面；空是不限。
+    pub(super) fn origins(&self) -> Vec<String> {
+        self.link.reach.read().unwrap().origins.clone()
+    }
+
+    pub(super) fn sites(&self) -> Vec<String> {
+        self.link.reach.read().unwrap().sites.clone()
+    }
+
+    /// 产品换了端口：以后按新的地址拦。
+    pub(super) fn set_sites(&self, sites: &[String]) {
+        *self.link.reach.write().unwrap() = Reach::new(sites);
     }
 
     /// 打开着的标签页：编号、网址、标题，最后一个是当前的。
@@ -468,14 +650,23 @@ impl Chrome {
 
     /// 新开一个标签页并换过去，返回编号。
     pub(super) async fn new_tab(&self) -> Result<u64> {
-        let mut tabs = self.link.tabs.subscribe();
-        let target = self.whole("Target.createTarget", json!({"url": "about:blank"})).await?["targetId"].as_str().unwrap_or_default().to_string();
-        let ready = tokio::time::timeout(ANSWER, tabs.wait_for(|tabs| tabs.iter().any(|t| t.target == target))).await;
-        let number = ready.context("新标签页没有打开")?.context("浏览器已经关闭")?.iter().find(|t| t.target == target).map(|t| t.number);
-        number.context("新标签页没有打开")
+        self.link.new_tab().await
+    }
+
+    /// 关掉自己的全部标签页，不再用了。数据是大家的，不动。
+    pub(super) async fn close_all(&self) {
+        let targets: Vec<String> = self.link.tabs.borrow().iter().map(|t| t.target.clone()).collect();
+        for target in targets {
+            // 已经关了的不用管
+            let _ = tokio::time::timeout(GRACE, self.whole("Target.closeTarget", json!({"targetId": target}))).await;
+        }
     }
 
     pub(super) async fn close_tab(&self, number: u64) -> Result<()> {
+        // 和普通浏览器一样能关掉最后一个：先补一个空白的，不然浏览器会退出
+        if self.is_person() && self.link.tabs.borrow().len() == 1 {
+            self.new_tab().await?;
+        }
         let target = {
             let tabs = self.link.tabs.borrow();
             if tabs.len() < 2 {
@@ -490,13 +681,9 @@ impl Chrome {
         Ok(())
     }
 
-    pub(super) fn profile(&self) -> &Path {
-        &self.profile
-    }
-
     /// 对整个浏览器的命令，不针对哪个标签页。
     pub(super) async fn whole(&self, method: &str, params: Value) -> Result<Value> {
-        self.link.send(None, method, params).await
+        self.browser.whole(method, params).await
     }
 
     /// 在每个标签页里算一个值；不回应的跳过。
@@ -512,8 +699,9 @@ impl Chrome {
         found
     }
 
-    pub(super) fn home(&self) -> &str {
-        &self.link.home
+    /// 产品的首页；提出人的没有。
+    pub(super) fn home(&self) -> String {
+        self.sites().first().cloned().unwrap_or_default()
     }
 
     /// 在当前标签页执行一条调试命令。
@@ -631,7 +819,7 @@ impl Chrome {
     /// 打开页面，等到加载完；加载时弹了框就先返回。
     pub async fn open(&self, url: &str) -> Result<()> {
         if !self.link.allows(url) {
-            bail!("只能打开本工作区的地址 {}，不能打开 {url}", self.link.origins.join("、"));
+            bail!("只能打开本工作区的地址 {}，不能打开 {url}", self.origins().join("、"));
         }
         let session = self.link.tabs.borrow().last().map(|t| t.session.clone()).context("没有打开着的标签页")?;
         let mut events = self.events();
@@ -660,31 +848,6 @@ impl Chrome {
         tokio::select! {
             done = tokio::time::timeout(ANSWER, loaded) => done.with_context(|| format!("{url} 过了 {} 秒还没加载完", ANSWER.as_secs()))?,
             _ = dialog.wait_for(|d| d.is_some()) => Ok(()),
-        }
-    }
-
-    /// 先请它正常退出（登录状态才会写完），过一会还在就强制结束。
-    pub async fn stop(&self) {
-        let mut exited = self.exited.clone();
-        if *self.exited.borrow() {
-            return;
-        }
-        // 没存成的，上次存的还在
-        let _ = tokio::time::timeout(GRACE, self.keep_session()).await;
-        // 关得太快可能来不及回应，看下面有没有退出就行
-        let _ = tokio::time::timeout(GRACE, self.link.send(None, "Browser.close", json!({}))).await;
-        if tokio::time::timeout(GRACE, exited.wait_for(|done| *done)).await.is_err() {
-            proc_registry::stop_group(self.group, GRACE).await;
-            // 发送的一方没了也算退出
-            let _ = exited.wait_for(|done| *done).await;
-        }
-    }
-}
-
-impl Drop for Chrome {
-    fn drop(&mut self) {
-        if !*self.exited.borrow() {
-            proc_registry::kill_now(self.group);
         }
     }
 }

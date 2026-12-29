@@ -1,11 +1,14 @@
-// 工具栏里的浏览器页：当前需求或对话自己的产品服务和浏览器。AI 操作的和这里看到的是同一个，点一下就能接手。
+// 工具栏里的浏览器页：一个项目一个浏览器，数据和登录共用。前面是我自己的标签页，后面是 AI 正开着的，点进去就能看、能接手。
+// 当前需求或对话自己的产品服务单独一行，和浏览器是两回事（docs/design-shared-browser.md 第 5 节）。
 // 画面是后台 Chrome 传来的图片，鼠标、键盘、输入法都要自己转过去（docs/design-workspace-debug.md 第 8 节）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
-import type { BrowserInput, BrowserView } from "./types";
+import type { BrowserGo, BrowserInput, BrowserView } from "./types";
 
+/** 我自己的标签页归在这个名下（和 debug/chrome.rs 的 PERSON 一致） */
+export const MINE = "me";
 /** 页面固定的大小（和 debug/chrome.rs 的 SIZE 一致），这里按比例缩放显示 */
 const WIDTH = 1280, HEIGHT = 800;
 const BUTTONS = ["left", "middle", "right"];
@@ -13,141 +16,188 @@ const BUTTONS = ["left", "middle", "right"];
 const META = ["a", "z", "backspace", "arrowleft", "arrowright", "arrowup", "arrowdown", "enter"];
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const modifiers = (e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+const nameOf = (workspace: string) => workspace === "aitest" ? "AI 测试" : workspace === "arch" ? "架构师" : workspace.startsWith("v") ? `对话 ${workspace}` : `需求 ${workspace}`;
+const isBlank = (url: string) => url === "" || url === "about:blank";
 
-export function BrowserPage({ projectId, workspace, label, onDraft }: {
-  projectId: string;
-  /** 需求号或对话号；空是项目主目录，没有自己的浏览器 */
-  workspace: string;
-  label: string;
-  /** 让开发在对话里写启动命令 */
-  onDraft: () => void;
-}) {
-  const [view, setView] = useState<BrowserView | null>(null);
-  const [reason, setReason] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState("");
-  const [logOpen, setLogOpen] = useState(false);
-  const [loginOpen, setLoginOpen] = useState(false);
-  const [told, setTold] = useState("");
-  const running = view?.service.kind === "running";
-  const open = running && !!view?.page;
-
+/** 隔一秒看一次；`workspace` 空着就不看。 */
+function useView(projectId: string, workspace: string) {
+  const [got, setGot] = useState<{ workspace: string; view: BrowserView | null; reason: string } | null>(null);
   const refresh = useCallback(async () => {
-    try { setView(await api.browser(projectId, workspace)); setReason(""); }
-    catch (e) { setView(null); setReason(String(e)); }
+    if (!workspace) return;
+    try { setGot({ workspace, view: await api.browser(projectId, workspace), reason: "" }); }
+    catch (e) { setGot({ workspace, view: null, reason: String(e) }); }
   }, [projectId, workspace]);
   useEffect(() => {
     let gone = false;
-    void (async () => { while (!gone) { await refresh(); await wait(1000); } })();
+    void (async () => { while (!gone && workspace) { await refresh(); await wait(1000); } })();
     return () => { gone = true; };
-  }, [refresh]);
+  }, [refresh, workspace]);
+  // 刚换过来时上一个的还在，不能当成这一个的
+  const mine = got?.workspace === workspace ? got : null;
+  return { view: mine?.view ?? null, reason: mine?.reason ?? "", refresh };
+}
 
+export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
+  projectId: string;
+  /** 现在看的需求号或对话号，它的产品服务单独一行；空是没有 */
+  workspace: string;
+  label: string;
+  /** 变了就回到我自己的标签页：别处刚在那里打开了网页 */
+  turn: number;
+  /** 让开发在对话里写启动命令 */
+  onDraft: () => void;
+}) {
+  /** 正在看谁的标签页 */
+  const [who, setWho] = useState(MINE);
+  const mine = useView(projectId, MINE);
+  const other = useView(projectId, who === MINE ? "" : who);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState("");
+  const view = who === MINE ? mine.view : other.view;
+  const page = view?.page;
+
+  const act = async (what: string, work: () => Promise<unknown>) => {
+    setBusy(what);
+    setError("");
+    try { await work(); } catch (e) { setError(String(e)); } finally { setBusy(""); await Promise.all([mine.refresh(), other.refresh()]); }
+  };
+  const go = (to: BrowserGo) => act("go", () => api.browserGo(projectId, who, to));
+  const show = () => act("show", () => api.browserShow(projectId, MINE));
+  const openMine = (url: string) => act("go", async () => { await api.browserGo(projectId, MINE, { kind: "new_tab", url }); setWho(MINE); });
+
+  // 来看就打开；没打开成功的不反复试，留给人点
+  const shown = useRef(false);
+  useEffect(() => { if (!shown.current) { shown.current = true; void show(); } }, []);
+  useEffect(() => { setWho(MINE); }, [turn]);
+  // AI 的标签页关了（需求合并、闲置），回到自己的
+  const others = mine.view?.others ?? [];
+  const left = who !== MINE && mine.view !== null && !others.some((o) => o.workspace === who);
+  useEffect(() => { if (left) setWho(MINE); }, [left]);
+
+  const tabs = [...(mine.view?.page?.tabs ?? [])].sort((a, b) => a[0] - b[0]);
+  const currentOf = (all: [number, string][]) => all[all.length - 1]?.[0];
+  const myCurrent = currentOf(mine.view?.page?.tabs ?? []);
+  const theirs = who === MINE ? [] : page?.tabs ?? [];
+  const title = (text: string) => isBlank(text) ? "新标签页" : text;
+  return (
+    <section className="browser" aria-label="浏览器">
+      <div className="browser-tabs" role="tablist" aria-label="标签页">
+        {tabs.map(([number, name]) => {
+          const on = who === MINE && number === myCurrent;
+          return (
+            <span key={number} className={`browser-tab ${on ? "on" : ""}`}>
+              <button role="tab" aria-selected={on} title={title(name)} onClick={() => act("go", async () => { if (number !== myCurrent) await api.browserGo(projectId, MINE, { kind: "switch_tab", number }); setWho(MINE); })}>{title(name)}</button>
+              <button className="browser-tab-x" title="关掉这个标签页" aria-label={`关掉 ${title(name)}`} onClick={() => act("go", () => api.browserGo(projectId, MINE, { kind: "close_tab", number }))}><StateIcon name="x" /></button>
+            </span>
+          );
+        })}
+        <button className="link browser-new" disabled={!!busy} title="新标签页" aria-label="新标签页" onClick={() => openMine("")}><StateIcon name="plus" /></button>
+        {others.length > 0 && <span className="browser-split" />}
+        {others.map((o) => (
+          <span key={o.workspace} className={`browser-tab ${who === o.workspace ? "on" : ""}`}>
+            <button role="tab" aria-selected={who === o.workspace} title={`${nameOf(o.workspace)}的 AI ${o.working ? "正在操作" : "留下的页面"}：${o.title}`} onClick={() => setWho(o.workspace)}>
+              <StateIcon name={o.working ? "spinner" : "bot"} spin={o.working} label={o.working ? "正在操作" : "AI 的标签页"} /> <b>{nameOf(o.workspace)}</b> {title(o.title)}
+            </button>
+          </span>
+        ))}
+      </div>
+      <Bar key={who} view={view} fixed={who !== MINE} onGo={go} />
+      {theirs.length > 1 && (
+        <div className="browser-tabs browser-theirs" role="tablist" aria-label={`${nameOf(who)}的标签页`}>
+          {[...theirs].sort((a, b) => a[0] - b[0]).map(([number, name]) => {
+            const on = number === currentOf(theirs);
+            return <span key={number} className={`browser-tab ${on ? "on" : ""}`}><button role="tab" aria-selected={on} title={title(name)} onClick={() => { if (!on) void go({ kind: "switch_tab", number }); }}>{title(name)}</button></span>;
+          })}
+        </div>
+      )}
+      {workspace && <Service key={workspace} projectId={projectId} workspace={workspace} label={label} onOpen={openMine} onDraft={onDraft} />}
+      {error && <div className="note bad browser-note">{error}</div>}
+      {page?.blocked && <div className="note warn browser-note">AI 的标签页只能打开它要测的产品，已经拦下：{page.blocked}</div>}
+      {page?.dialog && <PageDialog kind={page.dialog[0]} message={page.dialog[1]} onAnswer={(accept, text) => go({ kind: "dialog", accept, text })} />}
+      <div className="browser-body">
+        {page && !(who === MINE && isBlank(page.url)) ? <Screen key={`${projectId}/${who}`} projectId={projectId} workspace={who} onError={setError} />
+          : (
+            <div className="placeholder">
+              {who !== MINE || page ? null : busy === "show" || (!mine.view && !mine.reason) ? <StateIcon name="spinner" label="正在打开浏览器" spin />
+                : <><div className="hint">{mine.reason || "浏览器没有开着"}</div><button className="btn primary" disabled={!!busy} onClick={show}><StateIcon name="browser" /> 打开浏览器</button></>}
+              {who === MINE && page && <>
+                <h2>在上面写网址打开网页</h2>
+                <div className="hint">这个项目的 AI 和你用同一个浏览器：你登录过的，它们测产品时也是登录好的；它们各开各的标签页，不动你的。</div>
+                <div className="hint">适合测产品、查资料。它不会自动更新，不要在这里登录银行、邮箱等重要账号。</div>
+              </>}
+            </div>
+          )}
+        {who !== MINE && view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，{nameOf(who)} 先等着</div>}
+      </div>
+    </section>
+  );
+}
+
+/** 后退、前进、刷新、地址。`fixed`：AI 的标签页，只能开它要测的产品 */
+function Bar({ view, fixed, onGo }: { view: BrowserView | null; fixed: boolean; onGo: (go: BrowserGo) => void }) {
+  const page = view?.page;
+  const [typed, setTyped] = useState<string | null>(null);
+  const button = (name: string, title: string, to: BrowserGo) => <button className="link" onClick={() => onGo(to)} disabled={!page} title={title} aria-label={title}><StateIcon name={name} /></button>;
+  return (
+    <div className="terminal-head browser-head">
+      {button("prev", "后退", { kind: "back" })}
+      {button("next", "前进", { kind: "forward" })}
+      {button("refresh", "刷新页面", { kind: "reload" })}
+      <input className="browser-url" aria-label="地址" placeholder="写网址，回车打开" title={page?.title} disabled={!page} value={typed ?? (isBlank(page?.url ?? "") ? "" : page!.url)} spellCheck={false}
+        onChange={(e) => setTyped(e.target.value)} onFocus={(e) => e.target.select()} onBlur={() => setTyped(null)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.currentTarget.value.trim()) { onGo({ kind: "open", url: e.currentTarget.value.trim() }); e.currentTarget.blur(); } }} />
+      {fixed && <span className="hint">AI 的标签页，你一操作它就先等着</span>}
+    </div>
+  );
+}
+
+/** 当前需求或对话自己的产品服务：测的是它的代码，端口也是它自己的 */
+function Service({ projectId, workspace, label, onOpen, onDraft }: { projectId: string; workspace: string; label: string; onOpen: (url: string) => Promise<void>; onDraft: () => void }) {
+  const { view, reason, refresh } = useView(projectId, workspace);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [logOpen, setLogOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const state = view?.service;
   const act = async (what: string, work: () => Promise<unknown>) => {
     setBusy(what);
     setError("");
     try { await work(); } catch (e) { setError(String(e)); } finally { setBusy(""); await refresh(); }
   };
-  const show = () => act("show", () => api.browserShow(projectId, workspace));
-  const service = (action: "start" | "restart" | "stop") => act(action, () => api.browserService(projectId, workspace, action));
-
-  // 服务一能用就把浏览器打开；没打开成功的不反复试，留给人点
-  const shownFor = useRef("");
-  const url = view?.service.kind === "running" ? view.service.url : "";
-  useEffect(() => {
-    if (!url) { shownFor.current = ""; return; }
-    if (!view?.page && shownFor.current !== url) { shownFor.current = url; void show(); }
-  }, [url, view?.page]);
-
-  const login = (action: "remember" | "use" | "forget", done: string) => act("login", async () => { await api.browserLogin(projectId, workspace, action); setTold(done); setLoginOpen(false); });
-  useEffect(() => { if (!told) return; const timer = setTimeout(() => setTold(""), 4000); return () => clearTimeout(timer); }, [told]);
-  const state = view?.service;
+  const run = (action: "start" | "restart" | "stop") => act(action, async () => {
+    await api.browserService(projectId, workspace, action);
+    if (action !== "start") return;
+    // 点启动就是想看它
+    const now = (await api.browser(projectId, workspace)).service;
+    if (now.kind === "running") await onOpen(now.url);
+  });
   const starting = state?.kind === "starting" || busy === "start" || busy === "restart";
-  return (
-    <section className="browser" aria-label="浏览器">
-      <Bar view={view} label={label} starting={starting} busy={!!busy} logOpen={logOpen} onLog={() => setLogOpen((v) => !v)} loginOpen={loginOpen} onLogin={() => setLoginOpen((v) => !v)} onService={service}
-        onGo={(go) => act("go", () => api.browserGo(projectId, workspace, go))} />
-      {loginOpen && open && (
-        <div className="note ok browser-note browser-dialog">
-          <span>{view.login ? `这个项目记住过登录（${new Date(view.login).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}）。` : ""}记住之后，新的需求和对话第一次打开浏览器就带上这个登录。只存在本机，不存密码；产品自己设的过期照样会过期。</span>
-          <button className="btn primary" disabled={!!busy} onClick={() => login("remember", "记住了现在的登录")}>{view.login ? "换成现在的登录" : "记住现在的登录"}</button>
-          {view.login && <button className="btn" disabled={!!busy} onClick={() => login("use", "已经放进这个浏览器")}>在这里用记住的</button>}
-          {view.login && <button className="btn" disabled={!!busy} onClick={() => login("forget", "清掉了")}>清掉</button>}
-        </div>
-      )}
-      {told && <div className="note ok browser-note">{told}</div>}
-      {error && !(state?.kind === "failed" && state.why === error) && <div className="note bad browser-note">{error}</div>}
-      {view?.page && view.page.tabs.length > 1 && (
-        <div className="browser-tabs" role="tablist" aria-label="标签页">
-          {[...view.page.tabs].sort((a, b) => a[0] - b[0]).map(([number, title]) => {
-            const current = number === view.page!.tabs[view.page!.tabs.length - 1][0];
-            return <button key={number} role="tab" aria-selected={current} className={current ? "on" : ""} onClick={() => act("go", () => api.browserGo(projectId, workspace, current ? { kind: "close_tab" } : { kind: "switch_tab", number }))} title={current ? "关掉这个标签页" : title}>{title || "空白页"}{current && <StateIcon name="x" />}</button>;
-          })}
-        </div>
-      )}
-      {view?.page?.blocked && <div className="note warn browser-note">页面想去别的地址，已经拦下：{view.page.blocked}</div>}
-      {view?.page?.dialog && <PageDialog kind={view.page.dialog[0]} message={view.page.dialog[1]} onAnswer={(accept, text) => act("go", () => api.browserGo(projectId, workspace, { kind: "dialog", accept, text }))} />}
-      <div className="browser-body">
-        {open ? <Screen key={`${projectId}/${workspace}`} projectId={projectId} workspace={workspace} onError={setError} />
-          : (
-            <div className="placeholder">
-              {reason ? <div className="hint">{reason}</div>
-                : !state || busy === "show" ? <StateIcon name="spinner" label={state ? "正在打开浏览器" : "加载中"} spin />
-                : state.kind === "not_set" ? <>
-                  <h2>还不知道怎么启动这个项目</h2>
-                  <div className="hint">要在项目里写一份启动命令（dev-service.json）。可以让开发在对话里写，你看过再确认。</div>
-                  <button className="btn primary" onClick={onDraft}><StateIcon name="code" /> 让开发写</button>
-                </> : state.kind === "unconfirmed" ? <>
-                  <h2>确认启动命令</h2>
-                  <pre className="tool-pre browser-command">{state.command}</pre>
-                  <div className="hint">{"确认后，这个项目的每个需求和对话都用它启动自己的服务，AI 也可以自己启动和重启。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。{port} 由 Crewforge 换成各自的端口。"}</div>
-                  <button className="btn primary" disabled={!!busy} onClick={() => act("confirm", async () => { await api.browserConfirm(projectId, workspace, state.command); await api.browserService(projectId, workspace, "start"); })}><StateIcon name="check" /> 确认并启动</button>
-                </> : starting ? <>
-                  <StateIcon name="spinner" label="正在启动" spin />
-                  <div className="hint">正在启动产品服务</div>
-                  <Log text={view?.log ?? ""} />
-                </> : state.kind === "running" ? <button className="btn primary" disabled={!!busy} onClick={show}><StateIcon name="eye" /> 打开浏览器</button>
-                : <>
-                  <h2>{state.kind === "failed" ? "产品服务没有启动成功" : state.kind === "exited" ? `产品服务自己${state.how}` : "产品服务没有启动"}</h2>
-                  {state.kind === "failed" ? <pre className="tool-pre bad browser-command">{state.why}</pre> : state.kind === "exited" && <Log text={view?.log ?? ""} />}
-                  <button className="btn primary" disabled={!!busy} onClick={() => service("start")}><StateIcon name="play" /> 启动</button>
-                </>}
-            </div>
-          )}
-        {view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，AI 等着</div>}
-      </div>
-      {logOpen && running && <Log text={view?.log ?? ""} />}
-    </section>
-  );
-}
-
-function Bar({ view, label, starting, busy, logOpen, onLog, loginOpen, onLogin, onService, onGo }: {
-  view: BrowserView | null; label: string; starting: boolean; busy: boolean; logOpen: boolean; loginOpen: boolean;
-  onLog: () => void; onLogin: () => void; onService: (action: "restart" | "stop") => void;
-  onGo: (go: { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string } | { kind: "switch_tab"; number: number }) => void;
-}) {
-  const page = view?.page;
-  const [typed, setTyped] = useState<string | null>(null);
-  const running = view?.service.kind === "running";
-  const button = (name: string, title: string, onClick: () => void, disabled = false) => <button className="link" onClick={onClick} disabled={disabled} title={title} aria-label={title}><StateIcon name={name} /></button>;
-  return (
-    <div className="terminal-head browser-head">
-      <b className="scope-name" title={label}>{label}</b>
-      {page && <>
-        {button("prev", "后退", () => onGo({ kind: "back" }))}
-        {button("next", "前进", () => onGo({ kind: "forward" }))}
-        {button("refresh", "刷新页面", () => onGo({ kind: "reload" }))}
-        <input className="browser-url" aria-label="地址" title={page.title} value={typed ?? page.url} spellCheck={false}
-          onChange={(e) => setTyped(e.target.value)} onFocus={(e) => e.target.select()} onBlur={() => setTyped(null)}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { onGo({ kind: "open", url: e.currentTarget.value }); e.currentTarget.blur(); } }} />
-      </>}
+  if (!state) return reason ? <div className="browser-service"><b>{label}</b><span className="hint">{reason}</span></div> : null;
+  const said = starting ? "产品启动中" : state.kind === "running" ? "产品在运行" : state.kind === "not_set" ? "还不知道怎么启动这个项目" : state.kind === "unconfirmed" ? "启动命令等你确认" : state.kind === "failed" ? "产品没有启动成功" : state.kind === "exited" ? `产品自己${state.how}` : "产品没有启动";
+  const link = (text: string, title: string, onClick: () => void, on = false) => <button className={`link ${on ? "on" : ""}`} title={title} onClick={onClick}>{text}</button>;
+  return <>
+    <div className="browser-service">
+      <b title={label}>{label}</b>
+      <span className="hint">{starting && <StateIcon name="spinner" label="启动中" spin />} {said}{state.kind === "running" && !starting && ` · ${state.url}`}</span>
       <span className="spacer" />
-      {starting && <span className="hint">启动中</span>}
-      {page && <button className={`link ${loginOpen ? "on" : ""}`} onClick={onLogin} title="记住登录，新的需求和对话自动带上">登录</button>}
-      {running && !view?.testing && <button className={`link ${logOpen ? "on" : ""}`} onClick={onLog} title="产品服务的日志">日志</button>}
-      {running && !view?.testing && <button className="link" disabled={busy} onClick={() => onService("restart")} title="重启产品服务">重启服务</button>}
-      {(running || view?.service.kind === "starting") && !view?.testing && <button className="link" onClick={() => onService("stop")} title="停止产品服务">停止</button>}
+      {state.kind === "not_set" && <button className="btn" onClick={onDraft} title="在项目里写一份 dev-service.json，你看过再确认"><StateIcon name="code" /> 让开发写</button>}
+      {state.kind === "unconfirmed" && !starting && <button className="btn" onClick={() => setAsking((v) => !v)}><StateIcon name="eye" /> 看启动命令</button>}
+      {["stopped", "failed", "exited"].includes(state.kind) && !starting && <button className="btn" disabled={!!busy} onClick={() => run("start")}><StateIcon name="play" /> 启动</button>}
+      {state.kind === "running" && !starting && <button className="btn" onClick={() => onOpen(state.url)} title="在我的新标签页里打开"><StateIcon name="browser" /> 打开</button>}
+      {(state.kind === "running" || starting || state.kind === "exited") && link("日志", "产品服务的日志", () => setLogOpen((v) => !v), logOpen)}
+      {state.kind === "running" && !starting && link("重启", "重启产品服务", () => void run("restart"))}
+      {(state.kind === "running" || starting) && link("停止", "停止产品服务", () => void act("stop", () => api.browserService(projectId, workspace, "stop")))}
     </div>
-  );
+    {asking && state.kind === "unconfirmed" && (
+      <div className="note browser-note">
+        <pre className="tool-pre browser-command">{state.command}</pre>
+        <div className="hint">{"确认后，这个项目的每个需求和对话都用它启动自己的服务，AI 也可以自己启动和重启。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。{port} 由 Crewforge 换成各自的端口。"}</div>
+        <div className="btns"><button className="btn primary" disabled={!!busy} onClick={() => act("start", async () => { await api.browserConfirm(projectId, workspace, state.command); setAsking(false); await run("start"); })}><StateIcon name="check" /> 确认并启动</button></div>
+      </div>
+    )}
+    {state.kind === "failed" && !starting ? <pre className="tool-pre bad browser-log">{state.why}</pre> : error && <div className="note bad browser-note">{error}</div>}
+    {logOpen && <Log text={view?.log ?? ""} />}
+  </>;
 }
 
 export function Log({ text }: { text: string }) {

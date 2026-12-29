@@ -29,10 +29,12 @@ const GUIDE: &str = "这些工具操作你这个工作区自己的产品和设�
 - 数据库等后端可能和别的需求共用，不要清空或批量改数据。测试账号自己在本地产品里注册。\n\
 - 编号来自最近一次读到的内容，变了要重新读。核对文字和数字用读的，看布局、颜色时才截图。\n\
 - 不要用命令自己另起服务、模拟器或浏览器代替。";
+/// 浏览器是大家共用的
+const SHARED_GUIDE: &str = "\n- 浏览器整个项目共用，标签页各归各的：你只看得到、只操作自己的。登录是共享的，提出人和别的需求也在用：已经登录的直接用，不要去清数据；要退出或换账号才能测的，测完登录回原来的账号。";
 const WEB_GUIDE: &str = "\n网页：service_start 启动服务 → browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。\n\
 - 改完代码：有热更新的直接重读；改了依赖或配置用 service_restart。服务起不来先看它给的日志，缺依赖就自己安装。";
 /// 集成测试：产品已经在运行，不归这里启动
-const TEST_GUIDE: &str = "\n网页：browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。登录状态会留着。\n\
+const TEST_GUIDE: &str = "\n网页：browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。\n\
 - 几个账户同时登录、前后台联动时，用 browser_tabs 开几个标签页来回切。登录状态按网址分开，同一个网址只能登录一个账户。";
 const PHONE_GUIDE: &str = "\n手机应用：app_run 编译、装进本工作区的虚拟 iPhone 并打开 → app_read 读界面 → 按编号点、输入 → 再读一遍核对。\n\
 - 改完代码要再 app_run 一次才看得到。编译要几十秒到几分钟，先把要改的改完再编译；没编译过先看它给的错误，缺依赖就自己安装。\n\
@@ -148,7 +150,7 @@ async fn answer(host: &Arc<Host>, request: Request<Incoming>) -> Result<Response
     let outcome = match message["method"].as_str().unwrap_or_default() {
         "initialize" => json!({"result": {
             "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-03-26"),
-            "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": format!("{GUIDE}{}{}", if testing { TEST_GUIDE } else if web { WEB_GUIDE } else { "" }, if phone { PHONE_GUIDE } else { "" }),
+            "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "version": env!("CARGO_PKG_VERSION")}, "instructions": format!("{GUIDE}{}{}{}", if web { SHARED_GUIDE } else { "" }, if testing { TEST_GUIDE } else if web { WEB_GUIDE } else { "" }, if phone { PHONE_GUIDE } else { "" }),
         }}),
         "ping" => json!({"result": {}}),
         "tools/list" => json!({"result": {"tools": tools().into_iter().filter(|t| match t["name"].as_str().unwrap_or_default() {

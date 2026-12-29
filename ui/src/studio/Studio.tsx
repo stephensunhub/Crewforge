@@ -17,7 +17,7 @@ import { SessionList, SessionPage } from "./Sessions";
 import { UnitTests } from "./UnitTests";
 import { BugsPage, CasesPage, migration, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
-import { BrowserPage } from "./Browser";
+import { BrowserPage, MINE } from "./Browser";
 import { SimulatorPage } from "./Simulator";
 import { TerminalPanel } from "./Terminal";
 import { ChangesPage, TOOLS, ToolsPanel } from "./Tools";
@@ -283,6 +283,7 @@ export default function Studio() {
   // 记录里多了成条的内容，对应的“正在生成”就清掉
   useEffect(() => { setLives({}); }, [entries.length, sesLog.entries.length]);
 
+  const [browserTurn, setBrowserTurn] = useState(0);
   const openTools = () => { setPage(""); setToolsOpen(true); if (window.innerWidth < NARROW) setLeftTucked(true); };
   const closeTools = () => { setToolsOpen(false); setLeftTucked(false); };
   const openTool = (next: Tool) => { openTools(); setToolTabs((old) => old.includes(next) ? old : [...old, next]); setTool(next); };
@@ -448,11 +449,11 @@ export default function Studio() {
   if (toolTabs.includes("terminal")) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
   const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
-  // 浏览器和变更跟着正在看的那个：开着对话就是对话的工作区，否则和终端一样
+  // 变更和浏览器里的产品服务跟着正在看的那个：开着对话就是对话的工作区，否则和终端一样
   const chatWorkspace = chatShown && !archChat && mode === "vibe" ? chat?.view.id ?? "" : "";
   const browserWorkspace = tab === "目录" && workspace ? workspace : chatWorkspace || terminalWorkspace;
-  // 看“测试”时是集成测试专用的浏览器：测的是部署好的产品，登录状态一直留着
-  const testing = tab === "测试";
+  /** 在我自己的浏览器标签页里打开网页，并转过去看 */
+  const openInBrowser = (url: string) => { openTool("browser"); void act(async () => { await api.browserGo(projectId, MINE, { kind: "new_tab", url }); setBrowserTurn((n) => n + 1); }); };
   const toolLabel = browserWorkspace ? (browserWorkspace.startsWith("v") ? `对话 ${browserWorkspace}` : `需求 ${browserWorkspace}`) : "项目主目录";
   const draftService = () => {
     openChat();
@@ -688,7 +689,7 @@ export default function Studio() {
                 onStop={() => stop(UNIT_PICK)}
                 onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
                 onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
-            : casPicked !== null ? cases && <CasesPage key={project.id} onBrowser={() => openTool("browser")} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} onPreview={(scope, left) => api.aiPreview(project.id, scope, left)} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first))}
+            : casPicked !== null ? cases && <CasesPage key={project.id} onBrowser={openInBrowser} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} onPreview={(scope, left) => api.aiPreview(project.id, scope, left)} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first))}
               onDraft={(comment) => act(() => api.integrationDraft(project.id, comment))} onEnable={() => act(() => api.integrationEnable(project.id))} onAccept={(id) => act(() => api.caseAccept(project.id, id))}
               onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
             : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
@@ -801,7 +802,7 @@ export default function Studio() {
           <div className="tools-slot" hidden={!toolsShown}>
             <ToolsPanel tabs={toolTabs} active={tool} onOpen={openTool} onPick={setTool} onCloseTab={closeTool} onClose={closeTools} width={toolsWidth}>
               {toolsShown && tool === "changes" && <ChangesPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} />}
-              {toolsShown && tool === "browser" && <BrowserPage key={`${project.id}/${testing ? "aitest" : browserWorkspace}`} projectId={project.id} workspace={testing ? "aitest" : browserWorkspace} label={testing ? "集成测试" : toolLabel} onDraft={draftService} />}
+              {toolsShown && tool === "browser" && <BrowserPage key={project.id} projectId={project.id} workspace={browserWorkspace} label={toolLabel} turn={browserTurn} onDraft={draftService} />}
               {toolsShown && tool === "simulator" && <SimulatorPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} onDraft={draftMobile} />}
               {terminalUsed.current && (
                 <TerminalPanel

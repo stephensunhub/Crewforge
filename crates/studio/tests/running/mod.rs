@@ -21,7 +21,7 @@ pub async fn start(root: &Path, repo: &Path, name: &str, port: u16) -> Running {
     host.confirm_shown(&worktree, command).unwrap();
     let url = host.start_service(&worktree).await.unwrap().url;
     let port = url.trim_end_matches('/').rsplit(':').next().unwrap().parse().unwrap();
-    let profile = root.join("browser").join(project).join(name);
+    let profile = root.join("browser").join(project).join("shared");
     std::fs::create_dir_all(&profile).unwrap();
     let running = Running { port, profile };
     assert!(running.listening());
@@ -33,6 +33,15 @@ impl Running {
         std::net::TcpStream::connect(("127.0.0.1", self.port)).is_ok()
     }
 
+    /// 需求或对话结束：自己的产品服务停掉，项目共用的浏览器数据（登录）留着。
+    #[allow(dead_code)]
+    pub fn assert_stopped(&self) {
+        assert!(!self.listening(), "产品服务要停掉");
+        assert!(self.profile.exists(), "登录是项目共用的，不能跟着一个需求删掉");
+    }
+
+    /// 移除项目：浏览器数据也删掉。
+    #[allow(dead_code)]
     pub fn assert_cleared(&self) {
         assert!(!self.listening(), "产品服务要停掉");
         assert!(!self.profile.exists(), "浏览器数据要删掉");

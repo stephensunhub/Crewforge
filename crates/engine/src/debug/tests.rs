@@ -15,6 +15,7 @@ struct Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.host.spaces.lock().unwrap().clear();
+        self.host.browsers.lock().unwrap().clear();
     }
 }
 
@@ -50,16 +51,31 @@ impl Fixture {
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn profile(&self, name: &str) -> PathBuf {
-        self.tmp.path().join(PROFILES).join("demo-1").join(name)
+    fn profile(&self) -> PathBuf {
+        self.tmp.path().join(PROFILES).join("demo-1").join(SHARED)
+    }
+
+    /// 提出人自己的标签页。
+    fn me(&self) -> PathBuf {
+        self.tmp.path().join("worktrees/demo-1").join(PERSON)
+    }
+
+    fn real_chrome(&self) {
+        let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
+        std::fs::create_dir_all(self.tmp.path().join("tools")).unwrap();
+        std::os::unix::fs::symlink(&from, self.tmp.path().join("tools/chrome-for-testing")).unwrap();
     }
 }
 
 /// 从 3 读、往 4 写的假浏览器。
 const FAKE_CHROME: &str = r#"#!/usr/bin/env python3
 import json, os
-buf = b""
+buf = b""; tabs = {}
 def say(m): os.write(4, json.dumps(m).encode() + b"\0")
+def tab():
+    n = str(len(tabs) + 1); tabs["t" + n] = "about:blank"
+    say({"method": "Target.attachedToTarget", "params": {"sessionId": "s" + n, "targetInfo": {"type": "page", "targetId": "t" + n}}})
+    return "t" + n
 while True:
     got = os.read(3, 65536)
     if not got: break
@@ -68,9 +84,13 @@ while True:
         one, buf = buf.split(b"\0", 1)
         m = json.loads(one)
         result = {}
-        if m["method"] == "Target.setAutoAttach":
-            say({"method": "Target.attachedToTarget", "params": {"sessionId": "s1", "targetInfo": {"type": "page", "targetId": "t1"}}})
+        p = m.get("params", {})
+        if m["method"] == "Target.setAutoAttach": tab()
+        if m["method"] == "Target.createTarget": result = {"targetId": tab()}
+        if m["method"] == "Target.closeTarget": say({"method": "Target.detachedFromTarget", "params": {"sessionId": "s" + p["targetId"][1:]}})
+        if m["method"] == "Target.getTargetInfo": result = {"targetInfo": {"url": tabs[p["targetId"]], "title": ""}}
         if m["method"] == "Page.navigate":
+            tabs["t" + m["sessionId"][1:]] = p["url"]
             result = {"frameId": "t1", "loaderId": "l1"}
             say({"method": "Page.loadEventFired", "sessionId": m["sessionId"], "params": {}})
         if m["method"] == "Test.args":
@@ -218,43 +238,78 @@ async fn pid_of(f: &Fixture, dir: &Path) -> i64 {
     f.host.with_chrome(dir, async |c| Ok(c.send("Test.args", json!({})).await?["pid"].as_i64().unwrap())).await.unwrap()
 }
 
+async fn tabs_of(f: &Fixture, dir: &Path) -> Vec<(u64, String)> {
+    f.host.browser(dir).unwrap().1.tabs().await.into_iter().map(|(n, url, _)| (n, url)).collect()
+}
+
+/// 一个项目一个浏览器：两个工作区和提出人各用各的标签页，崩了能重开，工作区结束不影响别人。
 #[tokio::test(flavor = "multi_thread")]
-async fn the_browser_is_kept_reopened_after_a_crash_and_cleaned_up() {
+async fn a_project_shares_one_browser_and_everyone_has_their_own_tabs() {
     let f = Fixture::new();
-    let dir = f.space("001", SERVE, 30);
-    assert!(f.host.with_chrome(&dir, async |_| Ok(())).await.unwrap_err().to_string().contains("还没有启动"));
-    let url = f.host.start_service(&dir).await.unwrap().url;
-    assert!(f.host.with_chrome(&dir, async |_| Ok(())).await.unwrap_err().to_string().contains("Chrome for Testing"), "没装时说明放哪");
+    let (a, b) = (f.space("001", SERVE, 30), f.space("v1", SERVE, 30));
+    assert!(f.host.with_chrome(&a, async |_| Ok(())).await.unwrap_err().to_string().contains("还没有启动"));
+    let (ua, ub) = (f.host.start_service(&a).await.unwrap().url, f.host.start_service(&b).await.unwrap().url);
+    assert!(f.host.with_chrome(&a, async |_| Ok(())).await.unwrap_err().to_string().contains("Chrome for Testing"), "没装时说明放哪");
     f.install(FAKE_CHROME);
 
-    let first = pid_of(&f, &dir).await;
-    assert_eq!(pid_of(&f, &dir).await, first, "同一个工作区接着用");
-    assert!(f.profile("001").is_dir());
-    f.host.with_chrome(&dir, async |c| c.open(&format!("{url}a")).await).await.unwrap();
-    let e = f.host.with_chrome(&dir, async |c| c.open("http://127.0.0.1:1/").await).await.unwrap_err().to_string();
-    assert!(e.contains("只能打开本工作区的地址"), "{e}");
+    let first = pid_of(&f, &a).await;
+    assert_eq!((pid_of(&f, &a).await, pid_of(&f, &b).await, pid_of(&f, &f.me()).await), (first, first, first), "都是同一个");
+    assert!(f.profile().is_dir());
+    f.host.with_chrome(&a, async |c| c.open(&format!("{ua}a")).await).await.unwrap();
+    let e = f.host.with_chrome(&a, async |c| c.open(&ub).await).await.unwrap_err().to_string();
+    assert!(e.contains("只能打开本工作区的地址"), "AI 去不了别人的产品：{e}");
+    f.host.with_chrome(&b, async |c| c.open(&ub).await).await.unwrap();
+    f.host.go(&f.me(), &Go::NewTab { url: "example.com/a".into() }).await.unwrap();
+    assert_eq!((tabs_of(&f, &a).await, tabs_of(&f, &b).await, tabs_of(&f, &f.me()).await), (vec![(2, format!("{ua}a"))], vec![(3, ub.clone())], vec![(1, "https://example.com/a".into())]), "提出人哪里都能去");
+    assert!(f.host.with_chrome(&a, async |c| c.close_tab(3).await).await.is_err() && f.host.with_chrome(&a, async |c| c.switch_tab(1)).await.is_err(), "碰不到别人的");
+    assert!(f.host.go(&a, &Go::NewTab { url: String::new() }).await.is_err());
 
-    let e = f.host.with_chrome(&dir, async |c| c.send("Test.die", json!({})).await).await.unwrap_err().to_string();
+    // 提出人看得到 AI 开着什么、是不是正在执行
+    let hold = f.host.hold(&a).unwrap();
+    let seen = f.host.overview(&f.me()).await.unwrap();
+    assert_eq!(seen.others.iter().map(|o| (o.workspace.as_str(), o.title.as_str(), o.working)).collect::<Vec<_>>(), [("001", format!("{ua}a").as_str(), true), ("v1", ub.as_str(), false)]);
+    drop(hold);
+
+    // 一个工作区结束：只关它的标签页和服务，浏览器和数据是大家的
+    release(f.tmp.path(), &b).await.unwrap();
+    assert!(alive(first) && f.profile().is_dir() && f.host.records.port("demo-1/v1").is_none());
+    assert_eq!((tabs_of(&f, &a).await.len(), f.host.overview(&f.me()).await.unwrap().others.len()), (1, 1));
+
+    let e = f.host.with_chrome(&a, async |c| c.send("Test.die", json!({})).await).await.unwrap_err().to_string();
     assert!(e.contains("已经关闭"), "崩溃时马上报出来，不等超时：{e}");
-    let second = pid_of(&f, &dir).await;
-    assert_ne!(second, first);
+    let second = pid_of(&f, &a).await;
+    assert!(second != first && pid_of(&f, &f.me()).await == second);
 
-    // 工作区结束：进程、数据、端口都清掉
-    release(f.tmp.path(), &dir).await.unwrap();
-    assert!(!alive(second) && !f.profile("001").exists() && f.host.records.port("demo-1/001").is_none());
-    release(f.tmp.path(), &dir).await.unwrap();
+    release_project(f.tmp.path(), a.parent().unwrap()).await.unwrap();
+    assert!(!alive(second) && !f.tmp.path().join(PROFILES).join("demo-1").exists());
+    assert_eq!(f.host.service_state(&a).await.unwrap(), ServiceState::Unconfirmed { command: SERVE.into() });
+    release(f.tmp.path(), &a).await.unwrap();
+}
+
+/// 提出人的标签页和普通浏览器一样：没有产品服务也能用，关掉最后一个会补一个空白的，关了再开还在。
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_can_use_the_browser_without_any_product() {
+    let f = Fixture::new();
+    f.install(FAKE_CHROME);
+    let me = f.me();
+    f.host.show_browser(&me).await.unwrap();
+    f.host.go(&me, &Go::NewTab { url: "localhost:8088/x".into() }).await.unwrap();
+    f.host.go(&me, &Go::NewTab { url: "https://example.com/".into() }).await.unwrap();
+    assert_eq!(tabs_of(&f, &me).await, [(1, "http://localhost:8088/x".into()), (2, "https://example.com/".into())]);
+    f.host.sweep_idle(Duration::ZERO).await;
+    assert!(f.host.browser(&me).is_err(), "没人用就关掉");
+    f.host.show_browser(&me).await.unwrap();
+    assert_eq!(tabs_of(&f, &me).await.into_iter().map(|t| t.1).collect::<Vec<_>>(), ["http://localhost:8088/x", "https://example.com/"], "再开时回到上次的页面");
+    f.host.go(&me, &Go::CloseTab { number: Some(1) }).await.unwrap();
+    f.host.go(&me, &Go::CloseTab { number: None }).await.unwrap();
+    assert_eq!(tabs_of(&f, &me).await, [(3, "about:blank".into())]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn at_most_three_browsers_and_idle_ones_make_room() {
+async fn at_most_three_projects_have_a_browser_and_idle_ones_make_room() {
     let f = Fixture::new();
     f.install(FAKE_CHROME);
-    let mut dirs = Vec::new();
-    for name in ["001", "002", "003", "004"] {
-        let dir = f.space(name, SERVE, 30);
-        f.host.start_service(&dir).await.unwrap();
-        dirs.push(dir);
-    }
+    let dirs: Vec<PathBuf> = ["a-1", "b-2", "c-3", "d-4"].iter().map(|p| f.tmp.path().join("worktrees").join(p).join(PERSON)).collect();
     let mut pids = Vec::new();
     for dir in &dirs[..3] {
         pids.push(pid_of(&f, dir).await);
@@ -269,47 +324,35 @@ async fn at_most_three_browsers_and_idle_ones_make_room() {
 
     // 在用的不因为闲置被关；放手后才关，数据留着
     f.host.sweep_idle(Duration::ZERO).await;
-    assert!(alive(pids[1]) && matches!(f.host.service_state(&dirs[1]).await.unwrap(), ServiceState::Running { .. }));
+    assert!(alive(pids[1]));
     drop(holds);
     f.host.sweep_idle(Duration::from_secs(600)).await;
     assert!(alive(pids[1]), "刚放手的还不算闲置");
     f.host.sweep_idle(Duration::ZERO).await;
-    assert!(!alive(pids[1]) && !alive(pids[2]) && f.profile("002").is_dir());
-    assert_eq!(f.host.service_state(&dirs[1]).await.unwrap(), ServiceState::Stopped);
+    assert!(!alive(pids[1]) && !alive(pids[2]) && f.tmp.path().join(PROFILES).join("b-2").join(SHARED).is_dir());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn removing_a_project_clears_all_its_workspaces_and_its_confirmation() {
-    let f = Fixture::new();
-    f.install(FAKE_CHROME);
-    let dir = f.space("001", SERVE, 30);
-    f.host.start_service(&dir).await.unwrap();
-    let pid = pid_of(&f, &dir).await;
-    release_project(f.tmp.path(), dir.parent().unwrap()).await.unwrap();
-    assert!(!alive(pid) && !f.profile("001").exists());
-    assert_eq!(f.host.service_state(&dir).await.unwrap(), ServiceState::Unconfirmed { command: SERVE.into() });
-}
-
+/// 以前每个工作区一份浏览器数据：测试那份（提出人登录过的）改作共用的，别的不要了；没删完的接着删。
 #[test]
-fn profiles_left_from_an_unfinished_cleanup_are_removed_at_start() {
+fn old_browser_data_becomes_the_shared_one_at_start() {
     let tmp = tempfile::tempdir().unwrap();
-    std::fs::write(tmp.path().join("debug.json"), r#"{"ports":{"demo-1/001":42500}}"#).unwrap();
-    for name in ["001", "002"] {
-        std::fs::create_dir_all(tmp.path().join(PROFILES).join("demo-1").join(name)).unwrap();
+    let at = |name: &str| tmp.path().join(PROFILES).join(name);
+    for name in ["demo-1/001", "demo-1/aitest", "new-2/shared", ".gone-old-3/shared"] {
+        std::fs::create_dir_all(at(name)).unwrap();
     }
+    std::fs::write(at("demo-1/aitest/Cookies"), "登录").unwrap();
+    std::fs::create_dir_all(tmp.path().join("logins")).unwrap();
     host(tmp.path()).unwrap();
-    let left = |name: &str| tmp.path().join(PROFILES).join("demo-1").join(name).exists();
-    assert!(left("001") && !left("002"));
+    assert_eq!(std::fs::read_to_string(at("demo-1/shared/Cookies")).unwrap(), "登录");
+    assert!(!at("demo-1/001").exists() && !at("demo-1/aitest").exists() && at("new-2/shared").exists() && !at(".gone-old-3").exists() && !tmp.path().join("logins").exists());
 }
 
 /// 真的 Chrome：`CREWFORGE_TEST_CHROME=<chrome-mac-arm64 所在的目录> cargo test -p crewforge-engine real_chrome -- --ignored`
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "要本机有 Chrome for Testing"]
 async fn real_chrome_stays_inside_its_workspace_and_remembers_the_login() {
-    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
     let f = Fixture::new();
-    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
-    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    f.real_chrome();
     let (a, b) = (f.space("001", "exec python3 -u server.py", 30), f.space("v1", "exec python3 -u server.py", 30));
     for dir in [&a, &b] {
         std::fs::write(dir.join("server.py"), r#"
@@ -356,7 +399,7 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve
     assert_eq!(f.host.start_service(&a).await.unwrap().url, ua);
     f.host.with_chrome(&a, async |c| { c.open(&ua).await?; assert_eq!(eval(c, "localStorage.login + document.cookie").await?, "yeswho=a"); Ok(()) }).await.unwrap();
     release_project(f.tmp.path(), a.parent().unwrap()).await.unwrap();
-    assert!(!f.profile("001").exists() && !f.profile("v1").exists());
+    assert!(!f.profile().exists());
 }
 
 /// 像 CLI 那样调一次：返回状态码和回应。
@@ -451,10 +494,8 @@ const SHOP: &str = r#"<!doctype html><meta charset=utf8><title>商店</title><st
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "要本机有 Chrome for Testing"]
 async fn real_chrome_can_be_read_and_operated_like_a_person_would() {
-    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
     let f = Fixture::new();
-    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
-    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    f.real_chrome();
     let dir = f.space("001", SERVE, 30);
     std::fs::write(dir.join("index.html"), SHOP).unwrap();
     std::fs::write(dir.join("two.html"), "<meta charset=utf8><title>第二页</title><p>新窗口的内容</p><button onclick='window.close()'>关掉</button>").unwrap();
@@ -533,7 +574,7 @@ async fn real_chrome_can_be_read_and_operated_like_a_person_would() {
     let old = find("按钮“删除”").await;
     assert!(click("新窗口").await.unwrap().contains("2 个标签页"));
     let tabs = t("browser_tabs", json!({"action": "list"})).await.unwrap();
-    assert!(tabs.contains("[1] 商店") && tabs.contains("[2] 第二页") && tabs.lines().last().unwrap().contains("← 现在"), "{tabs}");
+    assert!(tabs.contains("[2] 商店") && tabs.contains("[3] 第二页") && !tabs.contains("[1]") && tabs.lines().last().unwrap().contains("← 现在"), "{tabs}");
     assert!(t("browser_click", old.clone()).await.unwrap_err().contains("重新读"), "换了页面，旧编号不能用");
     shows("新窗口的内容").await;
     click("关掉").await.unwrap();
@@ -604,10 +645,8 @@ async fn a_failed_start_stays_visible_until_the_next_try() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "要本机有 Chrome for Testing"]
 async fn real_chrome_shows_pictures_and_takes_a_persons_input() {
-    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
     let f = Fixture::new();
-    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
-    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    f.real_chrome();
     let dir = f.space("001", SERVE, 30);
     std::fs::write(dir.join("index.html"), "<!doctype html><meta charset=utf8><title>首页</title><style>*{margin:0}</style><input id=i style='position:absolute;left:0;top:0;width:200px;height:40px'><button style='position:absolute;left:0;top:100px;width:200px;height:40px' onclick=\"document.body.style.background='red';document.title=i.value\">变红</button><a href=two.html style='position:absolute;left:0;top:200px;width:200px;height:40px;display:block'>第二页</a>").unwrap();
     std::fs::write(dir.join("two.html"), "<!doctype html><meta charset=utf8><title>第二页</title>二").unwrap();
@@ -662,7 +701,7 @@ async fn real_chrome_shows_pictures_and_takes_a_persons_input() {
     f.host.go(&dir, &Go::Back).await.unwrap();
     f.host.go(&dir, &Go::Open { url: "/two.html".into() }).await.unwrap();
     settled("第二页").await;
-    assert!(f.host.go(&dir, &Go::Open { url: "http://127.0.0.1:9/".into() }).await.is_err() && f.host.go(&dir, &Go::CloseTab).await.is_err());
+    assert!(f.host.go(&dir, &Go::Open { url: "http://127.0.0.1:9/".into() }).await.is_err() && f.host.go(&dir, &Go::CloseTab { number: None }).await.is_err());
     f.host.go(&dir, &Go::Reload).await.unwrap();
     settled("第二页").await;
     release(f.tmp.path(), &dir).await.unwrap();
@@ -985,15 +1024,13 @@ async fn real_mobile_project_builds_and_can_be_read() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "要本机有 Chrome for Testing"]
 async fn real_chrome_remembers_logins() {
-    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
     let f = Fixture::new();
-    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
-    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    f.real_chrome();
     let (a, b) = (f.space("001", SERVE, 30), f.space("v1", SERVE, 30));
     let who = "[localStorage.long, sessionStorage.tab, document.cookie].join('|')";
-    let look = async |dir: &Path| f.host.with_chrome(dir, async |c| { c.open(c.home()).await?; c.eval(who).await }).await.unwrap().as_str().unwrap().to_string();
+    let look = async |dir: &Path| f.host.with_chrome(dir, async |c| { c.open(&c.home()).await?; c.eval(who).await }).await.unwrap().as_str().unwrap().to_string();
     f.host.start_service(&a).await.unwrap();
-    f.host.with_chrome(&a, async |c| { c.open(c.home()).await?; c.eval("localStorage.long='甲'; sessionStorage.tab='乙'; document.cookie='sid=丙'; document.cookie='keep=丁; max-age=9999'").await }).await.unwrap();
+    f.host.with_chrome(&a, async |c| { c.open(&c.home()).await?; c.eval("localStorage.long='甲'; sessionStorage.tab='乙'; document.cookie='sid=丙'; document.cookie='keep=丁; max-age=9999'").await }).await.unwrap();
 
     // 闲置关掉再开：没写有效期的 Cookie 和 sessionStorage 也还在
     f.host.sweep_idle(Duration::ZERO).await;
@@ -1002,34 +1039,31 @@ async fn real_chrome_remembers_logins() {
     let log = f.host.service_log(&a, 100).unwrap();
     assert!(!log.contains("__crewforge"), "放回登录状态不去请求产品：{log}");
 
-    // 没记住之前，新工作区没有登录；记住以后带上，端口不同也行
-    assert!(f.host.remember_login(&b).await.is_err());
-    f.host.remember_login(&a).await.unwrap();
+    // 新工作区端口不同，也直接是登录好的
     f.host.start_service(&b).await.unwrap();
     assert_eq!(look(&b).await, "甲|乙|keep=丁; sid=丙");
-    assert!(f.host.overview(&b).await.unwrap().login.is_some());
 
-    // 各是各的：这边退出登录，那边不受影响；要用回来点一下
-    f.host.with_chrome(&b, async |c| c.eval("localStorage.clear(); sessionStorage.clear(); document.cookie='sid=; max-age=0'").await).await.unwrap();
-    assert_eq!(look(&b).await, "||keep=丁");
+    // 提出人开这个产品，看到的是同一份；另一个网站的登录不存
+    let ua = f.host.start_service(&a).await.unwrap().url;
+    f.host.go(&f.me(), &Go::NewTab { url: ua.clone() }).await.unwrap();
+    f.host.with_chrome(&f.me(), async |c| { assert_eq!(c.eval("localStorage.long + document.cookie").await?, "甲keep=丁; sid=丙"); c.new_tab().await?; c.open("data:text/html,x").await }).await.unwrap();
+
+    // 一处退出，处处退出；关掉再开也不会自己又登录上
+    for dir in [&a, &b] {
+        f.host.with_chrome(dir, async |c| c.eval("localStorage.clear(); sessionStorage.clear(); document.cookie='sid=; max-age=0'").await).await.unwrap();
+    }
     f.host.sweep_idle(Duration::ZERO).await;
     f.host.start_service(&b).await.unwrap();
-    assert_eq!(look(&b).await, "||keep=丁", "退出登录后不会自己又登录上");
-    f.host.use_login(&b).await.unwrap();
-    assert_eq!(look(&b).await, "甲|乙|keep=丁; sid=丙");
-
+    assert_eq!(look(&b).await, "||keep=丁");
     release_project(f.tmp.path(), a.parent().unwrap()).await.unwrap();
-    assert!(f.host.login_saved("demo-1/v1").is_none());
 }
 
 /// 集成测试的浏览器：能打开清单里的几个地址，几个账户各登各的，标签页来回切，登录一直留着。
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "要本机有 Chrome for Testing"]
 async fn real_chrome_tests_a_deployed_product_with_several_sites() {
-    let from = std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME");
     let f = Fixture::new();
-    std::fs::create_dir_all(f.tmp.path().join("tools")).unwrap();
-    std::os::unix::fs::symlink(&from, f.tmp.path().join("tools/chrome-for-testing")).unwrap();
+    f.real_chrome();
     // 借一个工作区的服务当“已经部署好的产品”
     let product = f.space("001", "exec python3 -u -m http.server {port} --bind 0.0.0.0", 30);
     std::fs::write(product.join("index.html"), "<!doctype html><meta charset=utf8><title>产品</title><p id=p></p><script>p.textContent = location.host + ' 登录的是 ' + (localStorage.who ?? '没有人')</script>").unwrap();
@@ -1048,23 +1082,23 @@ async fn real_chrome_tests_a_deployed_product_with_several_sites() {
     t("browser_open", json!({})).await.unwrap();
     let login = async |who: &str| { f.host.with_chrome(&dir, async |c| c.eval(&format!("localStorage.who='{who}'; location.reload()")).await).await.unwrap(); tokio::time::sleep(Duration::from_millis(500)).await };
     login("A").await;
-    assert!(t("browser_tabs", json!({"action": "new", "url": sites[1]})).await.unwrap().contains("新开了 2 号"));
+    assert!(t("browser_tabs", json!({"action": "new", "url": sites[1]})).await.unwrap().contains("新开了 3 号"));
     login("B").await;
     assert!(t("browser_read", json!({})).await.unwrap().contains(&format!("127.0.0.1:{port} 登录的是 B")));
-    t("browser_tabs", json!({"action": "switch", "tab": 1})).await.unwrap();
+    t("browser_tabs", json!({"action": "switch", "tab": 2})).await.unwrap();
     assert!(t("browser_read", json!({})).await.unwrap().contains(&format!("localhost:{port} 登录的是 A")), "两边各登各的");
     t("browser_open", json!({"url": sites[2]})).await.unwrap();
     assert!(t("browser_open", json!({"url": "http://127.0.0.1:9/"})).await.unwrap_err().contains("只能打开"));
-    assert!(t("browser_tabs", json!({"action": "close", "tab": 2})).await.unwrap().contains("关掉了 2 号"));
-    assert!(t("browser_tabs", json!({"action": "close", "tab": 1})).await.is_err() && t("browser_tabs", json!({"action": "switch", "tab": 9})).await.is_err());
+    assert!(t("browser_tabs", json!({"action": "close", "tab": 3})).await.unwrap().contains("关掉了 3 号"));
+    assert!(t("browser_tabs", json!({"action": "close", "tab": 2})).await.is_err() && t("browser_tabs", json!({"action": "switch", "tab": 9})).await.is_err());
     drop(access);
 
     // 应用重开：登录还在，不会当成没人要的数据清掉
     f.host.sweep_idle(Duration::ZERO).await;
-    f.host.drop_leftover_profiles().unwrap();
+    f.host.settle_profiles().unwrap();
     f.host.start_service(&product).await.unwrap();
     f.host.with_chrome(&dir, async |c| c.open(&sites[1]).await).await.unwrap();
     assert!(f.host.with_chrome(&dir, async |c| c.read().await).await.unwrap().contains("登录的是 B"));
     release_project(f.tmp.path(), dir.parent().unwrap()).await.unwrap();
-    assert!(!f.profile("aitest").exists());
+    assert!(!f.profile().exists());
 }

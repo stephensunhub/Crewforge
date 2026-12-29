@@ -68,7 +68,6 @@ pub fn run() {
             studio::studio_browser_input,
             studio::studio_browser_copy,
             studio::studio_browser_go,
-            studio::studio_browser_login,
             studio::studio_phone,
             studio::studio_phone_confirm,
             studio::studio_phone_run,

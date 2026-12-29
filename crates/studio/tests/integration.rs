@@ -198,7 +198,7 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     let batches: Vec<(String, Vec<String>, usize)> = preview.batches.iter().map(|b| (b.feature.clone(), b.surfaces.clone(), b.count)).collect();
     let row = |f: &str, s: &[&str], n: usize| (f.to_string(), s.iter().map(|x| x.to_string()).collect::<Vec<_>>(), n);
     assert_eq!(batches, [row("下单", &["用户端"], 20), row("下单", &["用户端"], 2), row("后台", &["用户端", "后台"], 1), row("对账", &["开放接口"], 1)]);
-    assert_eq!(preview.logins, ["后台（http://admin.localhost:8088/）的管理员"]);
+    assert_eq!(preview.logins.iter().map(|l| (l.surface.as_str(), l.url.as_str(), l.account.as_str())).collect::<Vec<_>>(), [("后台", "http://admin.localhost:8088/", "管理员")]);
 
     f.test(all()).await.unwrap();
     let asked = f.asked();

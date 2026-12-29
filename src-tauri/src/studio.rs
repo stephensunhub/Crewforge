@@ -1622,17 +1622,24 @@ pub async fn studio_stop(project_id: String, thread: String) -> Result<bool> {
     Ok(crewforge_studio::session::stop(&project_id, &thread))
 }
 
-// ---- 浏览器页：工作区自己的产品服务和浏览器 ----
+// ---- 浏览器页：项目共用的浏览器，和各工作区自己的产品服务 ----
 
-/// 工作区的目录和调试环境。项目主目录没有自己的调试环境。
+/// 目录和调试环境。`workspace` 是需求号、对话号、aitest，或 [`debug::PERSON`]（提出人自己的标签页，不要求有工作区）。
 fn debugging(project_id: &str, workspace: &str) -> Result<(Arc<debug::Host>, PathBuf)> {
     if workspace.is_empty() {
-        return Err("这里还没有页面可看：选一个已经过了“设计”的需求，或者一个对话。每个需求和对话有自己的浏览器".into());
+        return Err("项目主目录没有自己的产品服务：选一个已经过了“设计”的需求，或者一个对话".into());
     }
     let app = data()?;
     let project = project(&app, project_id)?;
-    // 集成测试的浏览器不要求工作区已经建好：要先登录才能开始测
-    let dir = if workspace == AI_TEST { integration::browser(app.root(), &project) } else { files::root_of(app.root(), &project, workspace) }.map_err(text)?;
+    let dir = match workspace {
+        debug::PERSON => {
+            // 先登记清单里的产品地址，提出人在那里的登录才会留着。没有清单也能用
+            let _ = integration::browser(app.root(), &project);
+            crewforge_engine::workspace::WorkspaceManager::new(app.root()).worktree_path(&project.path, debug::PERSON)
+        }
+        AI_TEST => integration::browser(app.root(), &project).map_err(text)?,
+        _ => files::root_of(app.root(), &project, workspace).map_err(text)?,
+    };
     Ok((debug::host(app.root()).map_err(text)?, dir))
 }
 
@@ -1685,19 +1692,6 @@ pub async fn studio_browser_input(project_id: String, workspace: String, events:
 pub async fn studio_browser_copy(project_id: String, workspace: String, cut: bool) -> Result<String> {
     let (host, dir) = debugging(&project_id, &workspace)?;
     host.copy(&dir, cut).await.map_err(text)
-}
-
-/// `action`：remember 记住现在的登录 | use 用记住的 | forget 清掉记住的
-#[tauri::command]
-pub async fn studio_browser_login(project_id: String, workspace: String, action: String) -> Result<()> {
-    let (host, dir) = debugging(&project_id, &workspace)?;
-    match action.as_str() {
-        "remember" => host.remember_login(&dir).await,
-        "use" => host.use_login(&dir).await,
-        "forget" => host.forget_login(&dir),
-        _ => return Err(format!("没有这个操作：{action}")),
-    }
-    .map_err(text)
 }
 
 #[tauri::command]

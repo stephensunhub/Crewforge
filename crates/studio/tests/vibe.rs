@@ -178,7 +178,7 @@ async fn unhandled_docs_block_the_merge() {
     // 丢弃后开新对话；它的产品服务和浏览器数据一起清掉
     let service = running::start(f.app.root(), &f.project.path, &view.id, 41932).await;
     vibe::close(&mut f.app, &f.project).await.unwrap();
-    service.assert_cleared();
+    service.assert_stopped();
     assert_eq!(f.view().id, "");
     // 第一次没过、第二次改对了，照常合并
     f.fake(&format!("if [ -e \"$T/second\" ]; then rm -rf lib; {CHANGE}; else touch \"$T/second\"; {UNMAPPED}; fi"), "完成");
@@ -206,7 +206,7 @@ async fn high_risk_paths_only_go_through_a_requirement() {
 
     let service = running::start(f.app.root(), &f.project.path, &view.id, 41933).await;
     let summary = vibe::convert(&mut f.app, &f.project, "支付调整").await.unwrap();
-    service.assert_cleared();
+    service.assert_stopped();
     assert_eq!((summary.level.as_str(), summary.status.as_str()), ("高风险", "设计"));
     let requirement = flow::view(&f.app, &f.project, &summary.id).unwrap().requirement.content;
     assert!(requirement.contains("- 改一下支付 ## 目标") && requirement.contains("vibe/1"), "{requirement}");

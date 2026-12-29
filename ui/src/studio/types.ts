@@ -41,8 +41,8 @@ export interface IntegrationManifest {
   rules?: string[];
 }
 export interface IntegrationView { /** 项目里已经有清单 */ ready: boolean; error: string; draft: IntegrationManifest | null; compared: { left: string[]; explained: string; missing: string } | null }
-/** 开测前给你确认的。blocked：测不了的和原因；logins：要先在 Chrome 里登录好的 */
-export interface AiPreview { batches: { feature: string; surfaces: string[]; count: number }[]; blocked: { count: number; reason: string; start: string[]; note: string }[]; logins: string[] }
+/** 开测前给你确认的。blocked：测不了的和原因；logins：要先在浏览器里登录好的 */
+export interface AiPreview { batches: { feature: string; surfaces: string[]; count: number }[]; blocked: { count: number; reason: string; start: string[]; note: string }[]; logins: { surface: string; url: string; account: string }[] }
 export interface Cases { /** 正在测第几批 */ ai_batch: string; integration: IntegrationView;  groups: CaseGroup[]; requirements: { id: string; name: string }[]; error: string; unit_last: LastRun | null; ai_last: LastRun | null; /** 单元门禁运行的命令；没接入是空 */ unit_command: string; /** 导入的项目里还没迁过来的用例文档；新项目总是空的 */ legacy: LegacyCases[] }
 /** first、last：第一条和最后一条的原编号；requirement：已经有没做完的迁移需求时它的编号 */
 export interface LegacyCases { path: string; name: string; count: number; first: string; last: string; requirement: string }
@@ -272,17 +272,17 @@ export interface BrowserView {
   page: { url: string; title: string; /** 编号和标题，最后一个是当前的 */ tabs: [number, string][]; /** 种类和文字 */ dialog: [string, string] | null; blocked: string | null } | null;
   /** 人正在操作，模型在等 */
   person: boolean;
-  /** 项目记住的登录是什么时候的（Unix 毫秒） */
-  login: number | null;
-  /** 集成测试的浏览器：打开的是部署好的产品，没有自己的服务 */
+  /** 集成测试：打开的是部署好的产品，没有自己的服务 */
   testing: boolean;
+  /** 同一个浏览器里 AI 开着的页面。workspace 是需求号、对话号或 aitest */
+  others: { workspace: string; title: string; /** 正在执行 */ working: boolean }[];
 }
 export type BrowserInput =
   | { kind: "mouse"; phase: "move" | "down" | "up"; x: number; y: number; button: string; buttons: number; clicks: number; modifiers: number }
   | { kind: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
   | { kind: "key"; down: boolean; key: string; code: string; virtual_key: number; modifiers: number; text: string }
   | { kind: "compose" | "insert"; text: string };
-export type BrowserGo = { kind: "back" | "forward" | "reload" | "close_tab" } | { kind: "open"; url: string } | { kind: "switch_tab"; number: number } | { kind: "dialog"; accept: boolean; text: string };
+export type BrowserGo = { kind: "back" | "forward" | "reload" } | { kind: "close_tab"; /** 不写是当前的 */ number?: number } | { kind: "new_tab"; /** 只能在自己的标签页里新开；空是空白页 */ url: string } | { kind: "open"; url: string } | { kind: "switch_tab"; number: number } | { kind: "dialog"; accept: boolean; text: string };
 
 /** 一个改过的文件（crates/studio/src/files.rs 的 Change） */
 export interface FileChange { path: string; status: string; added: number; removed: number; text: string; note: string }

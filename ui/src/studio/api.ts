@@ -156,7 +156,7 @@ export const api = {
   transcript: (projectId: string, thread: string) => invoke<Entry[]>("studio_transcript", { projectId, thread }),
   stop: (projectId: string, thread: string) => invoke<boolean>("studio_stop", { projectId, thread }),
   onDelta: (handler: (delta: Delta) => void) => listen<Delta>("studio://delta", (e) => handler(e.payload)),
-  /** 工作区自己的产品服务和浏览器 */
+  /** 项目共用的浏览器和各工作区自己的产品服务。workspace 写 MINE 是我自己的标签页，写需求号、对话号或 aitest 是那个 AI 的 */
   browser: (projectId: string, workspace: string) => invoke<BrowserView>("studio_browser", { projectId, workspace }),
   browserConfirm: (projectId: string, workspace: string, command: string) => invoke<void>("studio_browser_confirm", { projectId, workspace, command }),
   browserService: (projectId: string, workspace: string, action: "start" | "restart" | "stop") => invoke<void>("studio_browser_service", { projectId, workspace, action }),
@@ -165,7 +165,6 @@ export const api = {
   browserFrame: (projectId: string, workspace: string, after: number) => invoke<[number, string] | null>("studio_browser_frame", { projectId, workspace, after }),
   browserInput: (projectId: string, workspace: string, events: BrowserInput[]) => invoke<void>("studio_browser_input", { projectId, workspace, events }),
   browserCopy: (projectId: string, workspace: string, cut: boolean) => invoke<string>("studio_browser_copy", { projectId, workspace, cut }),
-  browserLogin: (projectId: string, workspace: string, action: "remember" | "use" | "forget") => invoke<void>("studio_browser_login", { projectId, workspace, action }),
   browserGo: (projectId: string, workspace: string, go: BrowserGo) => invoke<void>("studio_browser_go", { projectId, workspace, go }),
   /** 工作区自己的虚拟 iPhone */
   phone: (projectId: string, workspace: string) => invoke<PhoneView>("studio_phone", { projectId, workspace }),

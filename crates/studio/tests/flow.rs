@@ -1063,7 +1063,7 @@ async fn a_wrongly_created_requirement_can_be_withdrawn() {
     let service = running::start(f.app.root(), &f.project.path, "001", 41930).await;
     assert!(flow::withdraw(&mut f.app, &f.project, "001", "").await.unwrap().is_empty());
     assert!(!worktree.exists(), "工作区删掉");
-    service.assert_cleared();
+    service.assert_stopped();
     assert!(!git(&f.project.path, &["branch", "--list", "req/001"]).is_empty(), "分支保留");
     assert_eq!(flow::list(f.app.root(), &f.project).unwrap().iter().find(|s| s.id == "001").unwrap().status, "已撤掉");
     assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err());

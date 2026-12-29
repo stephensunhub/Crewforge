@@ -84,7 +84,7 @@ pub struct Surface {
 #[serde(deny_unknown_fields)]
 pub struct Account {
     pub name: String,
-    /// register：AI 自己注册；login：人先在测试浏览器里登录好；secret：密钥（还不支持）
+    /// register：AI 自己注册；login：人先在 Crewforge 的浏览器里登录好；secret：密钥（还不支持）
     pub how: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,

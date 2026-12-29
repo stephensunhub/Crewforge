@@ -1,7 +1,7 @@
-//! 人这一边：看画面、直接操作、接手。和模型用的是同一个浏览器，但不排在模型的操作后面。
+//! 人这一边：用自己的标签页，也能看 AI 的、直接操作、接手。不排在模型的操作后面。
 
 use super::chrome::{Chrome, Dialog, Refs};
-use super::{Host, ServiceState, Space, key};
+use super::{Host, ServiceState, Space, is_person, key, owner_of, project_of};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,10 +21,20 @@ pub struct Overview {
     pub page: Option<PageState>,
     /// 人正在操作，模型在等
     pub person: bool,
-    /// 项目记住的登录是什么时候的（Unix 毫秒）
-    pub login: Option<u64>,
-    /// 集成测试的浏览器：打开的是部署好的产品，没有自己的服务
+    /// 集成测试：打开的是部署好的产品，没有自己的服务
     pub testing: bool,
+    /// 同一个浏览器里 AI 开着的标签页
+    pub others: Vec<Other>,
+}
+
+/// 一个 AI 正开着的页面。
+#[derive(Debug, Clone, Serialize)]
+pub struct Other {
+    /// 工作区：需求号、对话号，或 aitest
+    pub workspace: String,
+    pub title: String,
+    /// 正在执行，不是留着给人看的
+    pub working: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,8 +78,11 @@ pub enum Go {
     Back,
     Forward,
     Reload,
-    CloseTab,
+    /// 不写编号是当前的
+    CloseTab { #[serde(default)] number: Option<u64> },
     SwitchTab { number: u64 },
+    /// 提出人新开一个；不写网址是空白页
+    NewTab { #[serde(default)] url: String },
     Dialog { accept: bool, text: String },
 }
 
@@ -170,13 +183,25 @@ impl Host {
             }
             None => None,
         };
-        Ok(Overview { service, log, page, person, login: self.login_saved(&key(worktree)?), testing: self.is_testing(worktree)? })
+        let mut others = Vec::new();
+        for (key, space) in self.members(project_of(&key(worktree)?)).into_iter().filter(|(k, _)| !is_person(k)) {
+            let chrome = space.chrome.lock().unwrap().clone().filter(|c| c.is_open());
+            // 正好在关的跳过
+            if let Some(chrome) = chrome
+                && let Ok((url, title)) = chrome.address_and_title().await
+            {
+                others.push(Other { workspace: owner_of(&key).into(), title: if title.is_empty() { url } else { title }, working: space.holds.load(std::sync::atomic::Ordering::SeqCst) > 0 });
+            }
+        }
+        others.sort_by(|a, b| a.workspace.cmp(&b.workspace));
+        Ok(Overview { service, log, page, person, testing: self.is_testing(worktree)?, others })
     }
 
-    /// 人要看画面：浏览器没开就开，还是空白页就打开首页。
+    /// 人要看画面：浏览器没开就开。AI 的标签页还是空白的就打开它的首页。
     pub async fn show_browser(&self, worktree: &Path) -> Result<()> {
         self.with_chrome(worktree, async |c| {
-            if c.address_and_title().await?.0 == "about:blank" { c.open(c.home()).await } else { Ok(()) }
+            let home = c.home();
+            if !home.is_empty() && c.address_and_title().await?.0 == "about:blank" { c.open(&home).await } else { Ok(()) }
         })
         .await
     }
@@ -217,6 +242,19 @@ impl Host {
     }
 
     pub async fn go(&self, worktree: &Path, go: &Go) -> Result<()> {
+        if let Go::NewTab { url } = go {
+            if !is_person(&key(worktree)?) {
+                bail!("AI 的标签页由它自己开，想看别的就开在你自己的标签页里");
+            }
+            return self.with_chrome(worktree, async |c| {
+                // 刚开起来只有一个空白的，直接用它
+                let fresh = c.tabs().await.iter().map(|t| t.1.as_str()).eq(["about:blank"]);
+                if !fresh || url.is_empty() {
+                    c.new_tab().await?;
+                }
+                if url.is_empty() { Ok(()) } else { c.open(&c.address(url)).await }
+            }).await;
+        }
         let (space, chrome) = self.browser(worktree)?;
         space.took_over(&chrome);
         if let Go::Dialog { accept, text } = go {
@@ -226,9 +264,9 @@ impl Host {
         match go {
             Go::Open { url } => chrome.open(&chrome.address(url)).await,
             Go::Reload => chrome.act("Page.reload", json!({})).await.map(|_| ()),
-            Go::CloseTab => {
+            Go::CloseTab { number } => {
                 let current = chrome.tabs().await.last().map_or(0, |t| t.0);
-                chrome.close_tab(current).await
+                chrome.close_tab(number.unwrap_or(current)).await
             }
             Go::SwitchTab { number } => chrome.switch_tab(*number),
             Go::Back | Go::Forward => {
@@ -241,7 +279,7 @@ impl Host {
                     None => Ok(()),
                 }
             }
-            Go::Dialog { .. } => Ok(()),
+            Go::Dialog { .. } | Go::NewTab { .. } => Ok(()),
         }
     }
 
