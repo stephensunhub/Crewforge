@@ -81,7 +81,7 @@
   "from": { "script": "scripts/unit", "version": "…" },
   "env": [{ "name": "TEST_DB_PASSWORD", "command": "docker exec mysql printenv MYSQL_ROOT_PASSWORD", "secret": true }],
   "suites": [
-    { "name": "后端", "framework": "maven", "dir": ".", "exclude": ["EventStreamTest#某一条"], "retry": { "BackupPlanTest": 2 } },
+    { "name": "后端", "framework": "maven", "dir": ".", "exclude": ["OrderEventTest#某一条"], "retry": { "BackupPlanTest": 2 } },
     { "name": "手机端", "framework": "flutter", "dir": "mobile", "only_when_changed": ["mobile/**"] }
   ],
   "checks": [{ "name": "仓库守卫自测", "command": "scripts/test-guard.sh" }]
