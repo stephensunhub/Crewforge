@@ -1,28 +1,39 @@
-//! 升级项目里的框架副本（agent-playbook）：在单独的工作区和分支 `upgrade` 上把 Crewforge 内置的新版换进去，
-//! 列出改动，人看过再合并。不经过模型：换文件、改版本号、补入口文档里的约定都由系统按固定规则做。
+//! 更新项目里的检查脚本，顺带把旧布局（agent-playbook/ 框架副本）迁过来。在单独的工作区和分支 `upgrade` 上做，
+//! 列出改动，人看过再合并。不经过模型：换文件、改路径、补入口文档里的约定都由系统按固定规则做。
 //!
-//! 换的东西：`agent-playbook/` 下内置副本里的文件（覆盖或新增，项目里多出来的不删）、接入记录的框架版本、
-//! 入口文档 `AGENTS.md` 里缺的约定（补在“## 项目记忆”前）、`scripts/check` 里没有的链接检查（补在门禁检查后）。
+//! 换的东西：`scripts/crewforge/` 下的检查脚本；旧框架副本里框架自带的文件删掉（项目自己放进去的不动），
+//! 脚本和配置里对旧路径的引用改过来；`AGENTS.md`、`CLAUDE.md` 里让人读旧协议的行去掉，缺的约定补上。
 
 use crewforge_engine::workspace::git_as_system;
 use crate::session::{UPGRADE, git};
-use crate::standards::project_version;
+use crate::standards::check_script;
 use anyhow::{Context, Result, bail};
 use crewforge_store::app::{AppData, Project};
-use crewforge_store::scaffold::{PLAYBOOK_VERSION, entry_bullets, playbook_files};
+use crewforge_store::scaffold::{entry_bullets, script_files};
 use serde::Serialize;
 use serde_json::json;
 use std::path::Path;
 
 const DIFF_LIMIT: usize = 100_000;
-const LINKS_LINE: &str = "python3 agent-playbook/scripts/check_links.py";
+const LINKS_LINE: &str = "python3 scripts/crewforge/check_links.py";
+const OLD_DIR: &str = "agent-playbook";
+const OLD_SCRIPTS: &str = "agent-playbook/scripts/";
+/// 旧框架副本里框架自带的文件。
+const OLD_FILES: &[&str] = &[
+    "core.md", "templates.md", "README.md", "CHANGELOG.md", "playbooks/onboard.md", "playbooks/standards.md", "playbooks/alignment.md",
+    "playbooks/maintain.md", "playbooks/evolve.md", "playbooks/spec.md", "scripts/check_knowledge.py", "scripts/guard.py",
+    "scripts/check_gates.py", "scripts/check_links.py", "scripts/check_unit_gate.py", "scripts/test_check_knowledge.py",
+    "scripts/test_quality_gates.py", "scripts/test_spec_checks.py",
+];
+/// 里面写着脚本路径、要跟着改的文件。
+const CALLERS: &[&str] = &["scripts/check", "scripts/verify", ".githooks/commit-msg", "quality-gates.json"];
+const COMMIT: &str = "更新检查脚本";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
-    /// 项目里的框架副本版本；没写为空
-    pub version: String,
-    pub builtin: String,
-    /// 项目的副本和内置的不是同一版（文件内容有出入但版本号一样时也可以升级，界面上看 `files`）
+    /// 还是旧的框架副本布局
+    pub old_layout: bool,
+    /// 检查脚本不是内置的这一版，或还没迁移
     pub outdated: bool,
     /// 升级分支上还没合并的改动文件；空表示没有等人看的升级
     pub files: Vec<String>,
@@ -50,8 +61,12 @@ async fn pending(app: &AppData, project: &Project) -> Result<Vec<String>> {
     Ok(git(&wt, &["diff", "--name-only", "--no-renames", &format!("{base}...HEAD")]).await?.lines().map(str::to_string).collect())
 }
 
+/// 项目的检查脚本需要更新或迁移。
+pub(crate) fn outdated(root: &Path) -> bool {
+    root.join(OLD_DIR).join("core.md").is_file() || script_files().iter().any(|(path, content)| std::fs::read_to_string(root.join(path)).ok().as_deref() != Some(*content))
+}
+
 pub async fn view(app: &AppData, project: &Project) -> Result<View> {
-    let version = project_version(project);
     let files = pending(app, project).await?;
     let (diff, problems, notes) = if files.is_empty() {
         (String::new(), Vec::new(), Vec::new())
@@ -63,13 +78,13 @@ pub async fn view(app: &AppData, project: &Project) -> Result<View> {
         let list = |key: &str| last.as_ref().map(|e| e.data[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
         (diff, list("problems"), list("notes"))
     };
-    Ok(View { outdated: version != PLAYBOOK_VERSION, version, builtin: PLAYBOOK_VERSION.into(), files, diff, problems, notes })
+    Ok(View { old_layout: project.path.join(OLD_DIR).join("core.md").is_file(), outdated: outdated(&project.path), files, diff, problems, notes })
 }
 
 /// 在升级分支上换好新版并提交。已经有没合并的升级时先放弃它再重做。
 pub async fn prepare(app: &mut AppData, project: &Project) -> Result<()> {
-    if !project.path.join("agent-playbook").is_dir() {
-        bail!("这个项目里没有 agent-playbook 目录，不是按框架接入的项目，没法升级");
+    if !project.path.join(OLD_DIR).is_dir() && !project.path.join("scripts/crewforge").is_dir() {
+        bail!("这个项目里没有 Crewforge 的检查脚本，没法更新");
     }
     let (wt, _) = crate::session::prepare_worktree(app.root(), &project.path, UPGRADE).await?;
     let base = base(project).await?;
@@ -78,22 +93,25 @@ pub async fn prepare(app: &mut AppData, project: &Project) -> Result<()> {
     git(&wt, &["clean", "-fdq"]).await?;
 
     let mut notes = Vec::new();
-    for (path, content) in playbook_files() {
+    for (path, content) in script_files() {
         write(&wt.join(path), content)?;
     }
-    set_version(&wt)?;
     add_bullets(&wt)?;
     migrate_local_scripts(&wt, &mut notes)?;
+    drop_old_copy(&wt, &mut notes)?;
     if !add_links_check(&wt)? {
-        notes.push("scripts/check 里没有找到 check_gates.py 那一行，没法自动加上链接检查，请手工加：python3 agent-playbook/scripts/check_links.py".to_string());
+        notes.push(format!("scripts/check 里没有找到 check_gates.py 那一行，没法自动加上链接检查，请手工加：{LINKS_LINE}"));
     }
-
     if git(&wt, &["status", "--porcelain"]).await?.is_empty() {
         app.append_event("upgrade_prepared", Some(&project.id), json!({"files": [], "problems": [], "notes": notes}))?;
-        bail!("框架副本已经是 {PLAYBOOK_VERSION}，没有要升级的");
+        bail!("检查脚本已经是最新的，没有要改的");
     }
     git(&wt, &["add", "-A"]).await?;
-    git_as_system(&wt, &["commit", "-q", "-m", &format!("升级框架副本到 {PLAYBOOK_VERSION}")]).await?;
+    let left = git(&wt, &["grep", "--cached", "-l", OLD_DIR, "--", ".", ":(exclude)scripts/crewforge"]).await.unwrap_or_default();
+    if !left.trim().is_empty() {
+        notes.push(format!("这些文件里还提到 {OLD_DIR}，看一下要不要改：{}", left.lines().collect::<Vec<_>>().join("、")));
+    }
+    git_as_system(&wt, &["commit", "-q", "-m", COMMIT]).await?;
     let problems = structure_problems(&wt).await;
     app.append_event("upgrade_prepared", Some(&project.id), json!({"files": pending(app, project).await?, "problems": problems, "notes": notes}))
 }
@@ -103,16 +121,46 @@ fn write(path: &Path, content: &str) -> Result<()> {
     std::fs::write(path, content).with_context(|| format!("无法写入 {}", path.display()))
 }
 
-/// 接入记录里的“框架版本：x”改成内置版本；没有这一行就不动。
-fn set_version(wt: &Path) -> Result<()> {
-    let path = wt.join("docs/接入记录.md");
-    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
-    let lines: Vec<String> = text.lines().map(|l| if l.starts_with("框架版本：") { format!("框架版本：{PLAYBOOK_VERSION}") } else { l.to_string() }).collect();
-    let mut out = lines.join("\n");
-    if text.ends_with('\n') {
-        out.push('\n');
+/// 删掉旧框架副本里框架自带的文件，把对它的引用改到新位置。
+fn drop_old_copy(wt: &Path, notes: &mut Vec<String>) -> Result<()> {
+    let old = wt.join(OLD_DIR);
+    if !old.is_dir() {
+        return Ok(());
     }
-    write(&path, &out)
+    for name in OLD_FILES {
+        match std::fs::remove_file(old.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).with_context(|| format!("无法删除 {OLD_DIR}/{name}")),
+            _ => {}
+        }
+    }
+    // 只删空目录：项目自己放进去的文件留着
+    for dir in ["playbooks", "scripts", ""] {
+        let _ = std::fs::remove_dir(old.join(dir));
+    }
+    if old.is_dir() {
+        notes.push(format!("{OLD_DIR}/ 里还有项目自己放的文件，没有删"));
+    }
+    for name in CALLERS {
+        let path = wt.join(name);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if text.contains(OLD_SCRIPTS) {
+                write(&path, &text.replace(OLD_SCRIPTS, "scripts/crewforge/"))?;
+            }
+        }
+    }
+    drop_lines(wt, "AGENTS.md", &["开始任务前阅读并遵守 agent-playbook/core.md。"])?;
+    drop_lines(wt, "CLAUDE.md", &["@agent-playbook/core.md"])
+}
+
+/// 去掉整行一样的内容；别的写法不猜，由“还提到”的提示交给人看。
+fn drop_lines(wt: &Path, name: &str, unwanted: &[&str]) -> Result<()> {
+    let path = wt.join(name);
+    let Ok(text) = std::fs::read_to_string(&path) else { return Ok(()) };
+    let kept: String = text.split_inclusive('\n').filter(|l| !unwanted.contains(&l.trim())).collect();
+    if kept != text {
+        write(&path, &kept)?;
+    }
+    Ok(())
 }
 
 /// 入口文档里缺的约定补在“## 项目记忆”前（没有这一节就补在末尾）。已经有的不重复。
@@ -136,8 +184,8 @@ fn add_bullets(wt: &Path) -> Result<()> {
     write(&path, &text)
 }
 
-/// 更早的版本把 check_links.py、check_unit_gate.py 放在项目自己的 scripts/ 下；现在由框架副本提供。
-/// 有本地副本就删掉，scripts/check 里的调用改指框架副本，知识地图里对它们的登记去掉（登记空了的条目整条去掉）。
+/// 更早的版本把 check_links.py、check_unit_gate.py 放在项目自己的 scripts/ 下；现在放在 scripts/crewforge/。
+/// 有本地副本就删掉，scripts/check 里的调用改过来，知识地图里对它们的登记去掉（登记空了的条目整条去掉）。
 fn migrate_local_scripts(wt: &Path, notes: &mut Vec<String>) -> Result<()> {
     let mut moved = Vec::new();
     for name in ["check_links.py", "check_unit_gate.py"] {
@@ -148,7 +196,7 @@ fn migrate_local_scripts(wt: &Path, notes: &mut Vec<String>) -> Result<()> {
         std::fs::remove_file(&local)?;
         let check = wt.join("scripts/check");
         if let Ok(text) = std::fs::read_to_string(&check) {
-            write(&check, &text.replace(&format!("python3 scripts/{name}"), &format!("python3 agent-playbook/scripts/{name}")))?;
+            write(&check, &text.replace(&format!("python3 scripts/{name}"), &format!("python3 scripts/crewforge/{name}")))?;
         }
         moved.push(format!("scripts/{name}"));
     }
@@ -195,7 +243,7 @@ fn add_links_check(wt: &Path) -> Result<bool> {
 
 /// 升级后在升级分支上跑项目的链接检查，把问题挑出来。跑不了返回一条说明。
 async fn structure_problems(wt: &Path) -> Vec<String> {
-    let script = wt.join("agent-playbook/scripts/check_links.py");
+    let script = check_script(wt, "check_links.py");
     let out = tokio::time::timeout(std::time::Duration::from_secs(30), tokio::process::Command::new("python3").arg("-B").arg(&script).current_dir(wt).kill_on_drop(true).output()).await;
     match out {
         Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_prefix("✗ ").map(str::to_string)).collect(),
@@ -206,16 +254,16 @@ async fn structure_problems(wt: &Path) -> Vec<String> {
 /// 看过之后同意合并。
 pub async fn accept(app: &mut AppData, project: &Project) -> Result<()> {
     if pending(app, project).await?.is_empty() {
-        bail!("现在没有等你看的升级");
+        bail!("现在没有等你看的更新");
     }
-    crate::flow::merge(project, UPGRADE, &format!("升级框架副本到 {PLAYBOOK_VERSION}")).await?;
-    app.append_event("upgrade_merged", Some(&project.id), json!({"version": PLAYBOOK_VERSION}))
+    crate::flow::merge(project, UPGRADE, COMMIT).await?;
+    app.append_event("upgrade_merged", Some(&project.id), json!({}))
 }
 
 /// 放弃还没合并的升级。
 pub async fn discard(app: &mut AppData, project: &Project) -> Result<()> {
     if pending(app, project).await?.is_empty() {
-        bail!("没有要放弃的升级");
+        bail!("没有要放弃的更新");
     }
     let wt = worktree(app, project);
     git(&wt, &["reset", "-q", "--hard", &base(project).await?]).await?;

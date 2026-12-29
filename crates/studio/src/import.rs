@@ -35,10 +35,9 @@ const FIXED_DOCS: &[&str] = &["docs/需求/", "docs/任务/", "docs/设计/", "d
 /// 冲突的文件列出几个
 const SHOWN: usize = 10;
 /// 新建项目时一定会有的文件；缺一个就不能直接登记。
-const REQUIRED: &[&str] = &[
-    "AGENTS.md", "docs/接入记录.md", "knowledge-map.json", "quality-gates.json", "agent-playbook/core.md",
-    "agent-playbook/scripts/check_gates.py", "scripts/check", "scripts/verify",
-];
+const REQUIRED: &[&str] = &["AGENTS.md", "docs/接入记录.md", "knowledge-map.json", "quality-gates.json", "scripts/check", "scripts/verify"];
+/// 门禁检查脚本现在的位置，和迁移前在旧框架副本里的位置。
+const GATE_SCRIPTS: &[&str] = &["scripts/crewforge/check_gates.py", "agent-playbook/scripts/check_gates.py"];
 const AUTHOR: &str = "crewforge@crewforge.local";
 /// 新建项目时先提交、紧接着记事件，两者相差不会超过这么久（毫秒）。
 const CREATED_WITHIN: i64 = 60_000;
@@ -193,18 +192,18 @@ fn same_place(a: &Path, real: &Path) -> bool {
 }
 
 /// 接入文件齐全，并且历史里有 Crewforge 的提交。
-/// 只看文件不够：手工接入过 agent-playbook 的仓库文件也可能齐全，它的 review 等分支却是用户自己的，登记后会被重置。
+/// 只看文件不够：手工放过这些文件的仓库文件也可能齐全，它的 review 等分支却是用户自己的，登记后会被重置。
 async fn is_crewforge(root: &Path, tracked: &[&str]) -> Result<bool> {
-    if !REQUIRED.iter().all(|f| tracked.contains(f)) {
+    if !REQUIRED.iter().all(|f| tracked.contains(f)) || !GATE_SCRIPTS.iter().any(|f| tracked.contains(f)) {
         return Ok(false);
     }
     let record = git(root, &["show", "HEAD:docs/接入记录.md"]).await?;
     let gates = git(root, &["show", "HEAD:quality-gates.json"]).await?;
     let check = git(root, &["show", "HEAD:scripts/check"]).await?;
     let gates_ok = serde_json::from_str::<Value>(&gates).is_ok_and(|v| v["gates"].is_object());
-    Ok(record.lines().any(|l| l.starts_with("框架版本："))
+    Ok(record.starts_with("# 协作接入记录")
         && gates_ok
-        && check.contains("agent-playbook/scripts/check_gates.py")
+        && GATE_SCRIPTS.iter().any(|f| check.contains(f))
         && !git(root, &["log", "-1", "--format=%H", "--fixed-strings", &format!("--author={AUTHOR}")]).await?.is_empty())
 }
 

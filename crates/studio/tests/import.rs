@@ -528,15 +528,15 @@ cat > scripts/check <<'X'
 set -eu
 cd "$(dirname "$0")/.."
 echo 原有的检查
-python3 agent-playbook/scripts/guard.py
-python3 agent-playbook/scripts/check_knowledge.py
-python3 agent-playbook/scripts/check_gates.py
-python3 agent-playbook/scripts/check_links.py
-python3 agent-playbook/scripts/check_unit_gate.py
+python3 scripts/crewforge/guard.py
+python3 scripts/crewforge/check_knowledge.py
+python3 scripts/crewforge/check_gates.py
+python3 scripts/crewforge/check_links.py
+python3 scripts/crewforge/check_unit_gate.py
 scripts/unit
 X
 mkdir -p src/dist; touch src/dist/a.js
-grep -q core.md AGENTS.md || printf '\n先读 agent-playbook/core.md、docs/技术设计/总体设计.md 和 docs/接入记录.md。\n' >> AGENTS.md
+grep -q 总体设计 AGENTS.md || printf '\n先读 docs/技术设计/总体设计.md 和 docs/接入记录.md。\n' >> AGENTS.md
 "##;
 
 impl Fixture {
@@ -599,12 +599,12 @@ async fn import_drafts_checks_waits_for_review_and_becomes_an_ordinary_project()
     let view = import::view(&f.app, &project).await.unwrap();
     assert_eq!(view.state.step, Step::Review);
     assert!(view.state.summary.matches("推断").count() == 2, "两轮的说明都留着");
-    assert!(view.changes.framework > 10);
+    assert_eq!(view.changes.framework, 5, "检查脚本不逐个列");
     let changed: Vec<(&str, &str)> = view.changes.files.iter().map(|c| (c.status.as_str(), c.path.as_str())).collect();
     assert!(changed.contains(&("M", "AGENTS.md")) && changed.contains(&("A", "links-baseline.json")), "{changed:?}");
     assert!(changed.contains(&("A", "knowledge-baseline.json")), "起草时有构建产物，也要记下指向它的失效路径：{changed:?}");
     assert!(!changed.iter().any(|(_, p)| ["CLAUDE.md", "README.md", "src/main.py", "test_shop.py", "docs/老文档.md"].contains(p)), "{changed:?}");
-    assert!(view.changes.diff.contains("+scripts/unit") && !view.changes.diff.contains("agent-playbook/core.md b/"));
+    assert!(view.changes.diff.contains("+scripts/unit") && !view.changes.diff.contains("scripts/crewforge/guard.py b/"));
     assert_eq!((git(&project.path, &["rev-parse", "main"]), git(&project.path, &["status", "--porcelain"])), (main, String::new()), "合并前主分支不动");
 
     // 等人看的时候主分支有新提交：并进来重新检查后再合并
@@ -634,7 +634,7 @@ async fn draft_that_breaks_the_rules_is_sent_back_and_can_be_abandoned() {
     let mut f = Fixture::new();
     let project = f.measured().await;
     // 一直删掉原有的约定、漏登记代码、自己写了坏链接
-    let bad = format!("{DRAFT}\nprintf '# 换掉了\\nagent-playbook/core.md docs/技术设计/总体设计.md docs/接入记录.md\\n@AGENTS.md\\n@agent-playbook/core.md\\n' > AGENTS.md\nsed -i.bak 's/, \"test_shop.py\"//' knowledge-map.json; rm knowledge-map.json.bak\necho '[x](编的.md)' >> docs/范围.md");
+    let bad = format!("{DRAFT}\nprintf '# 换掉了\\ndocs/技术设计/总体设计.md docs/接入记录.md\\n@AGENTS.md\\\n' > AGENTS.md\nsed -i.bak 's/, \"test_shop.py\"//' knowledge-map.json; rm knowledge-map.json.bak\necho '[x](编的.md)' >> docs/范围.md");
     f.drafter(&bad, &bad);
     let error = import::adopt(&mut f.app, &project, "", &Deny, &Quiet).await.unwrap_err().to_string();
     for wanted in ["AGENTS.md 原来的", "不要改 src/pay", "没有登记这些代码：test_shop.py", "编的.md"] {
@@ -644,7 +644,7 @@ async fn draft_that_breaks_the_rules_is_sent_back_and_can_be_abandoned() {
     assert_eq!((state.step, state.error.is_empty()), (Step::Draft, false));
 
     // 带意见接着做；这次测试命令真跑不过，也要退回
-    let failing = format!("{DRAFT}\ngit checkout -q main -- AGENTS.md; printf '\\n先读 agent-playbook/core.md、docs/技术设计/总体设计.md 和 docs/接入记录.md。\\n' >> AGENTS.md\nsed -i.bak 's/test_ok/test_old_bug/' scripts/unit; rm scripts/unit.bak");
+    let failing = format!("{DRAFT}\ngit checkout -q main -- AGENTS.md; printf '\\n先读 docs/技术设计/总体设计.md 和 docs/接入记录.md。\\n' >> AGENTS.md\nsed -i.bak 's/test_ok/test_old_bug/' scripts/unit; rm scripts/unit.bak");
     let good = "sed -i.bak 's/test_old_bug/test_ok/' scripts/unit; rm scripts/unit.bak; chmod +x scripts/unit";
     f.drafter(&failing, good);
     import::adopt(&mut f.app, &project, "把原来的约定加回来", &Deny, &Quiet).await.unwrap();

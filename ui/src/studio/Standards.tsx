@@ -1,4 +1,4 @@
-// 规范页：本项目的约定、通用协议、门禁状态。只读。
+// 规范页：本项目的约定、结构检查、门禁状态。只读。
 import { StateIcon, Md, Th } from "../common";
 import { Diff } from "./Work";
 import { GatesAdvice } from "./Gates";
@@ -11,18 +11,18 @@ const GATE_ICON: Record<string, string> = { 已接入: "check-circle", 待定: "
 /** 结构自检页的路径 */
 export const CHECK = "~check";
 
-/** 结构自检：项目自己的 check_links.py 的结果，和框架副本的版本。 */
+/** 结构自检：项目自己的 check_links.py 的结果，和检查脚本的更新。 */
 function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: { standards: Standards; upgrade: UpgradeView | null; onPrepare: () => void; onAccept: () => void; onDiscard: () => void }) {
   const s = standards.structure;
   return (
     <>
       <div className="center-head">
-        <div className="center-title"><b>结构自检</b><span className="hint">agent-playbook/scripts/check_links.py</span></div>
+        <div className="center-title"><b>结构自检</b><span className="hint">check_links.py</span></div>
       </div>
       <div className="center-body">
         <table className="md-table">
           <tbody>
-            <tr><td>框架副本版本</td><td>{s.version || "未知"}{s.outdated && <span className="nav-state attention"> · 内置的是 {s.builtin}，已过期</span>}</td></tr>
+            <tr><td>检查脚本</td><td>{s.outdated ? <span className="nav-state attention">可以更新</span> : "最新"}</td></tr>
             <tr><td>检查结果</td><td>{!s.ran ? <span className="nav-state attention"><StateIcon name="circle" label="没有运行" /></span> : s.ok ? <span className="nav-state done"><StateIcon name="check-circle" label="通过" /></span> : <span className="nav-state attention">有 {s.problems.length} 项问题</span>}</td></tr>
           </tbody>
         </table>
@@ -30,11 +30,11 @@ function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: {
         {s.note && <div className={`note ${s.ran && s.ok ? "ok" : "warn"}`}>{s.note}</div>}
         {upgrade && upgrade.files.length > 0 ? (
           <section className="chat-card">
-            <b title="升级框架副本，还没写进项目"><StateIcon name="upload" label="升级框架副本" /> {upgrade.builtin} <StateIcon name="pencil" label={`改了 ${upgrade.files.length} 个文件，还没写进项目`} />{upgrade.files.length}</b>
+            <b title="更新检查脚本，还没写进项目"><StateIcon name="upload" label="更新检查脚本" /> <StateIcon name="pencil" label={`改了 ${upgrade.files.length} 个文件，还没写进项目`} />{upgrade.files.length}</b>
             <div className="hint">{upgrade.files.join("、")}</div>
             {upgrade.notes.map((n) => <div key={n} className="note warn">{n}</div>)}
             {upgrade.problems.length > 0 && (
-              <div className="note warn">升级后的结构检查发现这些问题（项目里原来就有，不影响合并，合并后自己改）：
+              <div className="note warn">更新后的结构检查发现这些问题（项目里原来就有，不影响合并，合并后自己改）：
                 <ul className="check-problems">{upgrade.problems.map((p) => <li key={p}>{p}</li>)}</ul>
               </div>
             )}
@@ -42,24 +42,24 @@ function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: {
           </section>
         ) : upgrade?.outdated ? (
           <section className="chat-card">
-            <b>框架副本有新版 {upgrade.builtin}（项目里是 {upgrade.version || "未知"}）</b>
-            <div className="hint">升级会在单独的分支上换好新版：换掉 agent-playbook/ 下的文件、改接入记录里的版本、在入口文档里补新约定、让 scripts/check 带上链接检查（旧的项目本地检查脚本会换成框架里的）。改动列给你看，同意后才合并；不经过模型。</div>
+            <b>{upgrade.old_layout ? "这个项目还在用旧的框架副本" : "检查脚本有新版"}</b>
+            <div className="hint">{upgrade.old_layout ? "迁移会在单独的分支上做：检查脚本换到 scripts/crewforge/，删掉 agent-playbook/ 里框架自带的文件，改掉对旧路径的引用。" : "更新会在单独的分支上换掉 scripts/crewforge/ 下的脚本。"}改动列给你看，同意后才合并；不经过模型。</div>
           </section>
         ) : null}
         <div className="hint">检查用例、任务、设计、地图和总体设计之间的引用和格式，只读，不会改任何文件。Crewforge 依赖这些格式才能正确显示；有问题时先改对，再继续做需求。结果是读取这一刻主目录里的文件。</div>
       </div>
       {upgrade && upgrade.files.length > 0 ? (
         <div className="next-bar">
-          <div>升级到 {upgrade.builtin} 的改动在上面，看过没问题就写进项目。</div>
+          <div>改动在上面，看过没问题就写进项目。</div>
           <div className="studio-actions">
             <button className="btn primary" onClick={onAccept} title="看过了，写进项目" aria-label="看过了，写进项目"><StateIcon name="check-circle" /> 写进项目</button>
-            <button className="btn" onClick={onDiscard} title="放弃升级" aria-label="放弃升级"><StateIcon name="undo" /> 放弃升级</button>
+            <button className="btn" onClick={onDiscard} title="放弃更新" aria-label="放弃更新"><StateIcon name="undo" /> 放弃更新</button>
           </div>
         </div>
       ) : upgrade?.outdated ? (
         <div className="next-bar">
-          <div>框架副本有新版 {upgrade.builtin}，可以升级。</div>
-          <div className="studio-actions"><button className="btn primary" onClick={onPrepare} title={`准备升级到 ${upgrade.builtin}`} aria-label={`准备升级到 ${upgrade.builtin}`}><StateIcon name="upload" /> 准备升级到 {upgrade.builtin}</button></div>
+          <div>{upgrade.old_layout ? "可以迁移到新布局。" : "检查脚本可以更新。"}</div>
+          <div className="studio-actions"><button className="btn primary" onClick={onPrepare} title={upgrade.old_layout ? "准备迁移" : "准备更新"} aria-label={upgrade.old_layout ? "准备迁移" : "准备更新"}><StateIcon name="upload" /> {upgrade.old_layout ? "准备迁移" : "准备更新"}</button></div>
         </div>
       ) : null}
     </>
@@ -79,7 +79,6 @@ export function StandardsPage({ standards, path, upgrade, projectId, onPrepare, 
         </div>
         <div className="center-body">
           <Md text={doc.content} />
-          {doc.group === "通用协议" && <div className="hint">框架副本{standards.version && `（版本 ${standards.version}）`}。项目与它不同的地方写在 AGENTS.md。</div>}
         </div>
       </>
     );

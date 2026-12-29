@@ -1,7 +1,6 @@
-//! 升级项目里的框架副本：单独分支上换新版，看过再合并；不经过模型。
+//! 更新项目里的检查脚本、迁移旧的框架副本布局：单独分支上改，看过再合并；不经过模型。
 
 use crewforge_store::app::{AppData, Project};
-use crewforge_store::scaffold::PLAYBOOK_VERSION;
 use crewforge_studio::{standards, upgrade};
 use std::path::Path;
 use std::process::Command;
@@ -21,19 +20,36 @@ fn project() -> (tempfile::TempDir, AppData, Project) {
     (tmp, app, project)
 }
 
-/// 把新建的项目改成旧版的样子：版本 0.9、缺检查脚本和 spec 规范、入口文档没有新约定、scripts/check 没有链接检查。
+/// 把新建的项目改成旧布局：脚本在 agent-playbook/ 框架副本里、入口文档让人读旧协议、缺链接检查和新约定。
 fn make_old(project: &Project) {
     let dir = &project.path;
-    let record = std::fs::read_to_string(dir.join("docs/接入记录.md")).unwrap();
-    std::fs::write(dir.join("docs/接入记录.md"), record.replace(&format!("框架版本：{PLAYBOOK_VERSION}"), "框架版本：0.9")).unwrap();
-    std::fs::remove_file(dir.join("agent-playbook/scripts/check_links.py")).unwrap();
+    std::fs::create_dir_all(dir.join("agent-playbook/scripts")).unwrap();
+    std::fs::create_dir_all(dir.join("agent-playbook/playbooks")).unwrap();
+    for name in ["check_knowledge.py", "guard.py", "check_gates.py", "check_unit_gate.py"] {
+        std::fs::rename(dir.join("scripts/crewforge").join(name), dir.join("agent-playbook/scripts").join(name)).unwrap();
+    }
+    std::fs::remove_dir_all(dir.join("scripts/crewforge")).unwrap();
+    std::fs::write(dir.join("agent-playbook/core.md"), "# 旧协议\n").unwrap();
     std::fs::write(dir.join("agent-playbook/playbooks/spec.md"), "旧版\n").unwrap();
-    let entry: String = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap().lines().filter(|l| !l.contains("总体设计") && !l.contains("docs/设计/")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(dir.join("AGENTS.md"), entry).unwrap();
-    let check: String = std::fs::read_to_string(dir.join("scripts/check")).unwrap().lines().filter(|l| !l.contains("check_links.py")).map(|l| format!("{l}\n")).collect();
-    std::fs::write(dir.join("scripts/check"), check).unwrap();
+    let edit = |name: &str, f: &dyn Fn(String) -> String| {
+        let path = dir.join(name);
+        std::fs::write(&path, f(std::fs::read_to_string(&path).unwrap())).unwrap();
+    };
+    for name in ["scripts/check", "scripts/verify", ".githooks/commit-msg"] {
+        edit(name, &|t| t.lines().filter(|l| !l.contains("check_links.py")).map(|l| format!("{}\n", l.replace("scripts/crewforge/", "agent-playbook/scripts/"))).collect());
+    }
+    edit("AGENTS.md", &|t| {
+        let kept: String = t.lines().filter(|l| !l.contains("总体设计") && !l.contains("docs/设计/")).map(|l| format!("{l}\n")).collect();
+        format!("开始任务前阅读并遵守 agent-playbook/core.md。\n{kept}")
+    });
+    edit("CLAUDE.md", &|t| format!("{t}@agent-playbook/core.md\n"));
     git(dir, &["add", "-A"]);
     git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "模拟旧版"]);
+}
+
+fn run_check(dir: &Path) {
+    let ran = Command::new("sh").current_dir(dir).arg("scripts/check").output().unwrap();
+    assert!(ran.status.success(), "{}{}", String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
 }
 
 /// 有的项目用自己的提交检查要求署名行（导入真实项目时遇到过）。每个夹具都带上它：
@@ -51,42 +67,53 @@ fn require_trailer(dir: &Path) {
 }
 
 #[tokio::test]
-async fn an_old_copy_is_upgraded_on_a_branch_and_merged_after_review() {
+async fn an_old_copy_is_migrated_on_a_branch_and_merged_after_review() {
     let (_tmp, mut app, project) = project();
     make_old(&project);
+    let dir = &project.path;
     let old = upgrade::view(&app, &project).await.unwrap();
-    assert!(old.outdated && old.version == "0.9" && old.files.is_empty(), "{old:?}");
-    // 升级前结构自检跑不了
-    assert!(!standards::view(app.root(), &project).await.unwrap().structure.ran);
+    assert!(old.old_layout && old.outdated && old.files.is_empty(), "{old:?}");
 
     upgrade::prepare(&mut app, &project).await.unwrap();
     let view = upgrade::view(&app, &project).await.unwrap();
-    for path in ["agent-playbook/scripts/check_links.py", "agent-playbook/playbooks/spec.md", "docs/接入记录.md", "AGENTS.md", "scripts/check"] {
+    for path in ["agent-playbook/core.md", "scripts/crewforge/check_links.py", "AGENTS.md", "CLAUDE.md", "scripts/check", "scripts/verify"] {
         assert!(view.files.contains(&path.to_string()), "{path} 不在改动里：{:?}", view.files);
     }
-    assert!(view.diff.contains("框架版本：0.9") && view.diff.contains(&format!("框架版本：{PLAYBOOK_VERSION}")), "{}", view.diff);
     assert!(view.problems.is_empty(), "新项目没有结构问题：{:?}", view.problems);
     // 批准之前主分支原样
-    assert!(!project.path.join("agent-playbook/scripts/check_links.py").exists());
-    assert_eq!(git(&project.path, &["status", "--porcelain"]), "");
+    assert!(dir.join("agent-playbook/core.md").is_file() && !dir.join("scripts/crewforge").exists());
+    assert_eq!(git(dir, &["status", "--porcelain"]), "");
 
     upgrade::accept(&mut app, &project).await.unwrap();
-    let dir = &project.path;
-    assert!(dir.join("agent-playbook/scripts/check_links.py").is_file());
-    assert!(std::fs::read_to_string(dir.join("docs/接入记录.md")).unwrap().contains(&format!("框架版本：{PLAYBOOK_VERSION}")));
+    assert!(!dir.join("agent-playbook").exists() && dir.join("scripts/crewforge/check_links.py").is_file());
     let entry = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
     assert!(entry.contains("- 总体设计 docs/技术设计/总体设计.md") && entry.contains("每个需求只有一份设计"), "{entry}");
     assert!(entry.find("每个需求只有一份设计").unwrap() < entry.find("## 项目记忆").unwrap(), "补在项目记忆之前");
-    assert!(std::fs::read_to_string(dir.join("scripts/check")).unwrap().contains("check_links.py"));
-    assert!(upgrade::view(&app, &project).await.unwrap().files.is_empty());
-    // 升级后结构自检能跑了，通过
+    for name in ["AGENTS.md", "CLAUDE.md", "scripts/check", "scripts/verify", ".githooks/commit-msg"] {
+        assert!(!std::fs::read_to_string(dir.join(name)).unwrap().contains("agent-playbook"), "{name}");
+    }
     let structure = standards::view(app.root(), &project).await.unwrap().structure;
     assert!(structure.ran && structure.ok && !structure.outdated, "{structure:?}");
-    // 项目自己的检查入口也通过
-    let check = Command::new("sh").current_dir(dir).arg("scripts/check").output().unwrap();
-    assert!(check.status.success(), "{}{}", String::from_utf8_lossy(&check.stdout), String::from_utf8_lossy(&check.stderr));
-    // 已经是新版：不再升级，也不会重复补约定
-    assert!(upgrade::prepare(&mut app, &project).await.unwrap_err().to_string().contains("没有要升级的"));
+    run_check(dir);
+    let after = upgrade::view(&app, &project).await.unwrap();
+    assert!(!after.old_layout && !after.outdated && after.files.is_empty(), "{after:?}");
+    assert!(upgrade::prepare(&mut app, &project).await.unwrap_err().to_string().contains("没有要改的"));
+}
+
+#[tokio::test]
+async fn files_the_project_added_to_the_old_copy_are_kept_and_mentioned() {
+    let (_tmp, mut app, project) = project();
+    make_old(&project);
+    let dir = &project.path;
+    std::fs::write(dir.join("agent-playbook/自己的笔记.md"), "留着\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "笔记"]);
+    upgrade::prepare(&mut app, &project).await.unwrap();
+    let notes = upgrade::view(&app, &project).await.unwrap().notes;
+    assert!(notes.iter().any(|n| n.contains("自己放的文件")), "{notes:?}");
+    upgrade::accept(&mut app, &project).await.unwrap();
+    assert!(dir.join("agent-playbook/自己的笔记.md").is_file() && !dir.join("agent-playbook/core.md").exists());
+    assert!(!upgrade::view(&app, &project).await.unwrap().old_layout);
 }
 
 #[tokio::test]
@@ -113,22 +140,22 @@ async fn discarding_drops_the_upgrade_and_preparing_again_starts_over() {
     assert!(!upgrade::view(&app, &project).await.unwrap().files.is_empty());
     upgrade::discard(&mut app, &project).await.unwrap();
     assert!(upgrade::view(&app, &project).await.unwrap().files.is_empty());
-    assert!(!project.path.join("agent-playbook/scripts/check_links.py").exists());
+    assert!(!project.path.join("scripts/crewforge").exists() && project.path.join("agent-playbook/core.md").is_file());
     // 再准备一次，得到同样的结果，不会叠加
     upgrade::prepare(&mut app, &project).await.unwrap();
     upgrade::prepare(&mut app, &project).await.unwrap();
-    assert!(upgrade::view(&app, &project).await.unwrap().files.contains(&"agent-playbook/scripts/check_links.py".to_string()));
+    assert!(upgrade::view(&app, &project).await.unwrap().files.contains(&"scripts/crewforge/check_links.py".to_string()));
 }
 
 #[tokio::test]
-async fn a_project_without_a_playbook_directory_is_refused() {
+async fn a_project_without_the_check_scripts_is_refused() {
     let (_tmp, mut app, project) = project();
-    std::fs::remove_dir_all(project.path.join("agent-playbook")).unwrap();
-    assert!(upgrade::prepare(&mut app, &project).await.unwrap_err().to_string().contains("不是按框架接入"));
+    std::fs::remove_dir_all(project.path.join("scripts/crewforge")).unwrap();
+    assert!(upgrade::prepare(&mut app, &project).await.unwrap_err().to_string().contains("没有 Crewforge 的检查脚本"));
 }
 
 #[tokio::test]
-async fn local_copies_of_the_check_scripts_are_replaced_by_the_framework_ones() {
+async fn local_copies_of_the_check_scripts_are_replaced_by_the_built_in_ones() {
     let (_tmp, mut app, project) = project();
     make_old(&project);
     // 更早的写法：检查脚本放在项目自己的 scripts/ 下，scripts/check 调它们，知识地图登记了它们
@@ -152,7 +179,7 @@ async fn local_copies_of_the_check_scripts_are_replaced_by_the_framework_ones() 
     upgrade::accept(&mut app, &project).await.unwrap();
     assert!(!dir.join("scripts/check_links.py").exists() && !dir.join("scripts/check_unit_gate.py").exists());
     let check = std::fs::read_to_string(dir.join("scripts/check")).unwrap();
-    assert!(!check.contains("python3 scripts/check_") && check.contains("python3 agent-playbook/scripts/check_links.py") && check.contains("python3 agent-playbook/scripts/check_unit_gate.py"), "{check}");
+    assert!(!check.contains("python3 scripts/check_") && check.contains("python3 scripts/crewforge/check_links.py") && check.contains("python3 scripts/crewforge/check_unit_gate.py"), "{check}");
     let map = std::fs::read_to_string(dir.join("knowledge-map.json")).unwrap();
     assert!(!map.contains("check_links") && !map.contains("检查脚本"), "登记要去掉：{map}");
     let ran = Command::new("sh").current_dir(dir).arg("scripts/check").output().unwrap();

@@ -31,5 +31,5 @@
 ## 约定
 
 - 合并一律走 `flow::merge`：冲突时撤销，合并后按地图文字重新生成 SVG。
-- 内置的 `agent-playbook` 副本在 `crates/store/templates/agent-playbook/`，源在框架仓库，先改框架再同步。
+- 放进项目的检查脚本在 `crates/store/templates/scripts/`（自测在它的 `tests/`），项目里是 `scripts/crewforge/`。给角色的默认规范在 `crates/store/templates/规范/`。
 - 测试用 shell 脚本当假 CLI（输出 stream-json），git、python 和项目检查用真的。

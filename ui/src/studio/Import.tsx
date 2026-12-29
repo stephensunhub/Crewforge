@@ -109,7 +109,7 @@ export function ImportPage({ detail, live, onConfirm, onSurvey, onBaseline, onAd
           {missing.length > 0 && <div className="note warn">有的失败是因为这台电脑缺 {missing.join("、")}，不是项目的问题。建议先准备好，再点“改命令或结论再跑”；直接接入的话，这些测试会被排除。</div>}
           {view.same_model.length > 0 && <SameModel view={view} />}
           {!editing && !running && <div className="btns">
-            <button className="btn primary" onClick={() => onAdopt("")} title="系统放入框架文件，架构师起草文档并接好检查，开发和测试独立核对（消耗模型额度）；都在 import 分支上，你同意后才合并"><StateIcon name="forward" /> 起草接入文档</button>
+            <button className="btn primary" onClick={() => onAdopt("")} title="系统放入检查脚本，架构师起草文档并接好检查，开发和测试独立核对（消耗模型额度）；都在 import 分支上，你同意后才合并"><StateIcon name="forward" /> 起草接入文档</button>
             <button className="btn" onClick={() => setEditing(true)}><StateIcon name="pencil" /> 改命令或结论再跑</button>
           </div>}
         </>}
@@ -298,7 +298,7 @@ function Changes({ changes }: { changes: ImportView["changes"] }) {
   if (changes.files.length === 0 && changes.framework === 0) return null;
   return (
     <details className="chat-fold" open>
-      <summary>接入分支上的改动（{changes.files.length} 个文件，另有框架副本 {changes.framework} 个文件）</summary>
+      <summary>接入分支上的改动（{changes.files.length} 个文件，另有检查脚本 {changes.framework} 个文件）</summary>
       <div className="import-report">
         <ul>{changes.files.map((f) => <li key={f.path}><span className="hint">{CHANGE[f.status] ?? f.status}</span> {f.path}</li>)}</ul>
         <Diff text={changes.diff} />

@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 脚本在上一级
 CASE = "## C-退款-001 七天内可退款\n类型：集成　验证：自动　需求：001\n\n当支付不超过 7 天时，系统应当允许退款。\n"
 
 
@@ -18,7 +18,7 @@ class SpecChecksTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         subprocess.run(["git", "init", "-q"], cwd=self.tmp.name, check=True, capture_output=True)
         # 按装进项目后的位置放脚本
-        target = os.path.join(self.tmp.name, "agent-playbook", "scripts")
+        target = os.path.join(self.tmp.name, "scripts", "crewforge")
         os.makedirs(target)
         for name in ("check_knowledge.py", "check_links.py", "check_unit_gate.py"):
             shutil.copy(os.path.join(HERE, name), target)
@@ -38,7 +38,7 @@ class SpecChecksTest(unittest.TestCase):
         self.write("quality-gates.json", json.dumps({"gates": {"unit": {"status": status}}}, ensure_ascii=False))
 
     def run_script(self, name, *args):
-        script = os.path.join(self.tmp.name, "agent-playbook", "scripts", name)
+        script = os.path.join(self.tmp.name, "scripts", "crewforge", name)
         # 从子目录运行，确认按仓库根目录检查
         return subprocess.run([sys.executable, "-B", script, *args], cwd=os.path.join(self.tmp.name, "docs"),
                               capture_output=True, text=True)

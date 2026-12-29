@@ -1,4 +1,4 @@
-//! 规范页：本项目要遵守的约定、通用协议和门禁状态。只读，全部取主目录里已有的文件。
+//! 规范页：本项目要遵守的约定、结构检查和门禁状态。只读，全部取主目录里已有的文件。
 
 use crate::files;
 use anyhow::Result;
@@ -8,13 +8,12 @@ use serde_json::Value;
 use std::path::Path;
 
 const GATES_FILE: &str = "quality-gates.json";
-const PROTOCOL: &[&str] = &["agent-playbook/core.md", "agent-playbook/playbooks/standards.md"];
 pub(crate) const GATES: &[(&str, &str)] = &[("unit", "单元测试"), ("arch", "架构检查"), ("guard", "规则守卫"), ("e2e", "端到端测试"), ("ci", "持续集成")];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Doc {
     pub path: String,
-    /// "项目约定" 或 "通用协议"
+    /// "项目约定"
     pub group: String,
     pub content: String,
 }
@@ -37,14 +36,17 @@ pub struct Skip {
     pub until: String,
 }
 
-/// 项目里的结构检查：运行项目自己带的 `agent-playbook/scripts/check_links.py`。
+/// 项目里的检查脚本。还没迁移的项目仍在旧框架副本里，找得到就照常查，不能因为挪了位置就跳过。
+pub(crate) fn check_script(root: &Path, name: &str) -> std::path::PathBuf {
+    let current = root.join("scripts/crewforge").join(name);
+    let old = root.join("agent-playbook/scripts").join(name);
+    if !current.is_file() && old.is_file() { old } else { current }
+}
+
+/// 项目里的结构检查：运行项目自己带的 check_links.py。
 #[derive(Debug, Clone, Serialize)]
 pub struct Structure {
-    /// 项目里框架副本的版本；没写为空
-    pub version: String,
-    /// Crewforge 内置的版本
-    pub builtin: String,
-    /// 项目的副本和内置的不是同一版
+    /// 检查脚本该更新或迁移了
     pub outdated: bool,
     /// 脚本实际运行了
     pub ran: bool,
@@ -58,8 +60,6 @@ pub struct Structure {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
-    /// 接入记录里写的框架版本；没写为空
-    pub version: String,
     pub docs: Vec<Doc>,
     pub gates: Vec<Gate>,
     pub skips: Vec<Skip>,
@@ -68,12 +68,11 @@ pub struct View {
     pub structure: Structure,
 }
 
-async fn structure(project: &Project, version: &str) -> Structure {
-    let builtin = crewforge_store::scaffold::PLAYBOOK_VERSION.to_string();
-    let mut found = Structure { version: version.into(), outdated: !version.is_empty() && version != builtin, builtin, ran: false, ok: false, problems: Vec::new(), note: String::new() };
-    let script = project.path.join("agent-playbook/scripts/check_links.py");
+async fn structure(project: &Project) -> Structure {
+    let mut found = Structure { outdated: crate::upgrade::outdated(&project.path), ran: false, ok: false, problems: Vec::new(), note: String::new() };
+    let script = check_script(&project.path, "check_links.py");
     if !script.is_file() {
-        found.note = format!("项目里的框架副本（版本 {}）没有 check_links.py，结构检查跑不了；升级到 {} 之后才有", if version.is_empty() { "未知" } else { version }, found.builtin);
+        found.note = "项目里没有 check_links.py，结构检查跑不了；更新检查脚本之后才有".into();
         return found;
     }
     // 只读：脚本只读文件和 git；限时，避免卡住界面
@@ -104,14 +103,6 @@ async fn structure(project: &Project, version: &str) -> Structure {
     found
 }
 
-/// 项目接入记录里写的框架版本；没写为空。
-pub(crate) fn project_version(project: &Project) -> String {
-    std::fs::read_to_string(project.path.join("docs/接入记录.md"))
-        .ok()
-        .and_then(|text| text.lines().find_map(|l| l.strip_prefix("框架版本：").map(|v| v.trim().to_string())))
-        .unwrap_or_default()
-}
-
 pub async fn view(data_root: &Path, project: &Project) -> Result<View> {
     // 经目录页同一套读取：不跟符号链接走出仓库，过大或非文本不读
     let read = |path: &str| files::read(data_root, project, "", path).ok().filter(|c| c.note.is_empty()).map(|c| c.text);
@@ -125,16 +116,10 @@ pub async fn view(data_root: &Path, project: &Project) -> Result<View> {
         .map(|name| format!("rules/{name}"))
         .collect();
     rules.sort();
-    let conventions = std::iter::once("AGENTS.md".to_string()).chain(rules).map(|p| ("项目约定", p));
-    let protocol = PROTOCOL.iter().map(|p| ("通用协议", p.to_string()));
-    let docs = conventions
-        .chain(protocol)
-        .filter_map(|(group, path)| read(&path).map(|content| Doc { group: group.into(), content, path }))
+    let docs = std::iter::once("AGENTS.md".to_string())
+        .chain(rules)
+        .filter_map(|path| read(&path).map(|content| Doc { group: "项目约定".into(), content, path }))
         .collect();
-
-    let version = read("docs/接入记录.md")
-        .and_then(|text| text.lines().find_map(|l| l.strip_prefix("框架版本：").map(|v| v.trim().to_string())))
-        .unwrap_or_default();
 
     let (config, problem) = match read(GATES_FILE).map(|text| serde_json::from_str::<Value>(&text)) {
         Some(Ok(config)) => (config, String::new()),
@@ -166,6 +151,6 @@ pub async fn view(data_root: &Path, project: &Project) -> Result<View> {
         .map(|s| Skip { path: field(s, "path"), reason: field(s, "reason"), owner: field(s, "owner"), until: field(s, "until") })
         .collect();
 
-    let structure = structure(project, &version).await;
-    Ok(View { version, docs, gates, skips, problem, structure })
+    let structure = structure(project).await;
+    Ok(View { docs, gates, skips, problem, structure })
 }

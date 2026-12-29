@@ -79,8 +79,8 @@ fn company_and_project_live_in_plain_files() {
     assert_eq!(app.companies().unwrap()[0].name, "改名公司");
 
     for path in [
-        "AGENTS.md", "CLAUDE.md", "docs/范围.md", "docs/接入记录.md", "agent-playbook/core.md",
-        "agent-playbook/scripts/check_knowledge.py", "scripts/check", "agent-playbook/scripts/check_links.py", "agent-playbook/playbooks/spec.md", "rules/公司规范.md",
+        "AGENTS.md", "CLAUDE.md", "docs/范围.md", "docs/接入记录.md", "scripts/check",
+        "scripts/crewforge/check_knowledge.py", "scripts/crewforge/check_links.py", "rules/公司规范.md",
     ] {
         assert!(f.project.join(path).is_file(), "缺少 {path}");
     }
@@ -135,12 +135,6 @@ fn new_project_check_runs() {
 }
 
 #[test]
-fn framework_copy_passes_its_own_tests() {
-    let f = new_project("");
-    ok(&f.project, "python3", &["-B", "-m", "unittest", "discover", "-s", "agent-playbook/scripts"]);
-}
-
-#[test]
 fn code_without_unit_gate_fails_check() {
     let f = new_project("");
     write(&f.project, "src/pay.py", "def pay():\n    return 1\n");
@@ -165,7 +159,7 @@ fn changing_mapped_code_without_docs_fails_alignment() {
     ok(root, "git", &["switch", "-q", "-c", "work"]);
 
     write(root, "src/pay.py", "LIMIT_DAYS = 30\n");
-    let align = ["agent-playbook/scripts/check_knowledge.py", "--changed", "main"];
+    let align = ["scripts/crewforge/check_knowledge.py", "--changed", "main"];
     fails(root, "python3", &align, "对应文档未改");
     // 提交不拦对齐，合并前的 verify 拦
     ok(root, "git", &["add", "-A"]);
@@ -229,7 +223,7 @@ fn written_documents_pass_link_check_and_broken_links_fail() {
     write(root, "docs/业务地图.md", "# 业务地图\n\n## 功能\n\n- 订单\n  - 退款 → [用例](用例/退款.md)\n\n`[示例](不存在.md)`\n");
     ok(root, "scripts/check", &[]);
 
-    let links = ["agent-playbook/scripts/check_links.py"];
+    let links = ["scripts/crewforge/check_links.py"];
     write(root, "docs/业务地图.md", "# 业务地图\n\n- 退款 → [用例](用例/没有.md)\n");
     fails(root, "python3", &links, "链接指向不存在的文件");
     write(root, "docs/业务地图.md", "# 业务地图\n\n- 退款 C-退款-009 的规则\n");

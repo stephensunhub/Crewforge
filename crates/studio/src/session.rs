@@ -193,7 +193,7 @@ pub fn ai_test_scratch(data_root: &Path, project_id: &str) -> PathBuf {
     data_root.join("ai-test").join(project_id)
 }
 
-/// 升级框架副本用的工作区和分支：不经过模型，由系统把内置的新版换进去，人看过再合并。
+/// 更新检查脚本用的工作区和分支：不经过模型，由系统把内置的新版换进去，人看过再合并。
 pub const UPGRADE: &str = "upgrade";
 
 /// 导入已有项目用的工作区和分支：调查、基线都在里面做，合并前不动主目录（见 import.rs）。
@@ -310,7 +310,7 @@ pub async fn run_as<A: Approver>(
     let session_id = previous.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     // 每次执行时读，改了下一次就生效
     let read_rules = |key: &str| crewforge_store::settings::rules(app.root(), key);
-    let rules = prompt::rules(&read_rules("common")?, &read_rules(role.key())?);
+    let rules = prompt::rules(&read_rules("common")?, &read_rules(role.key())?, worktree.join("agent-playbook/core.md").is_file());
     let message = if resumed {
         // 只有 Claude 每次启动都带系统提示；其他引擎续接时沿用建会话时的，规范要跟着消息给
         match &rules {

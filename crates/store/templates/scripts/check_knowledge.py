@@ -35,6 +35,9 @@ WAIVER = re.compile(r"^\s*文档无需更新\s*[（(]([^（()）]+)[）)]\s*[:�
 MIN_REASON = 6
 
 
+# 这些目录里的不算项目自己的内容：Crewforge 的检查脚本，和还没迁移的项目里的旧框架副本
+OWN = ("scripts/crewforge/", "agent-playbook/")
+
 def git(*args):
     out = subprocess.run(["git", "-c", "core.quotepath=false", *args], capture_output=True, text=True)
     if out.returncode != 0:
@@ -61,7 +64,7 @@ def budget_for(path):
 
 def knowledge_files(files, ignore):
     for f in files:
-        if not f.endswith(".md") or match(f, ignore) or f.startswith("agent-playbook/"):
+        if not f.endswith(".md") or match(f, ignore) or f.startswith(OWN):
             continue
         if budget_for(f) or f.startswith(("docs/", "skills/")):
             if os.path.isfile(f) and not os.path.islink(f):
@@ -154,7 +157,7 @@ def collect_changes(base, staged):
 def is_code(path, config):
     extensions = CODE_EXTENSIONS | set(config.get("extra_code_extensions", []))
     return (os.path.splitext(path)[1] in extensions
-            and not path.startswith("agent-playbook/")
+            and not path.startswith(OWN)
             and not match(path, config.get("ignore_code", [])))
 
 
@@ -179,7 +182,7 @@ def align(changed, deleted, messages, config):
 
     for rule in rules:
         name = rule["name"]
-        hit = sorted(c for c in changed if match(c, rule["code"]) and not c.startswith("agent-playbook/"))
+        hit = sorted(c for c in changed if match(c, rule["code"]) and not c.startswith(OWN))
         if not hit or not rule.get("docs"):
             continue
         # 删掉文档不算更新

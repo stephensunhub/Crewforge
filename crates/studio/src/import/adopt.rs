@@ -7,7 +7,7 @@ use crate::session::git;
 use anyhow::{Context, Result, bail};
 use crewforge_engine::command;
 use crewforge_store::app::Project;
-use crewforge_store::{maps, scaffold};
+use crewforge_store::maps;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -59,8 +59,7 @@ fn describe(o: &Outcome) -> &'static str {
 /// 接入记录由系统按报告、人的回答和基线写成，不让模型转述。
 pub fn record(state: &State) -> String {
     let mut out = format!(
-        "# 协作接入记录\n\n框架版本：{}\n新会话验收：未做\n接入方式：由 Crewforge 导入已有项目，调查时的提交是 {}\n\n下表是接入前调查的结论；门禁现在的状态以 quality-gates.json 为准。\n\n| # | 项目 | 状态 | 结论与位置 |\n|---|---|---|---|\n",
-        scaffold::PLAYBOOK_VERSION,
+        "# 协作接入记录\n\n新会话验收：未做\n接入方式：由 Crewforge 导入已有项目，调查时的提交是 {}\n\n下表是接入前调查的结论；门禁现在的状态以 quality-gates.json 为准。\n\n| # | 项目 | 状态 | 结论与位置 |\n|---|---|---|---|\n",
         state.base.chars().take(12).collect::<String>()
     );
     for (no, name, _) in super::report::checklist() {
@@ -120,7 +119,7 @@ pub fn instruction(state: &State, project: &Project, today: &str) -> String {
     };
     let templates: String = state.kept.iter().map(|(path, text)| format!("\n### {path}\n\n````\n{text}\n````\n")).collect();
     format!(
-        "提出人确认了调查结论，现在起草接入文档。系统已经放好框架文件（agent-playbook/）和缺的模板，{RECORD} 也由系统写好了。\n\
+        "提出人确认了调查结论，现在起草接入文档。系统已经放好检查脚本（scripts/crewforge/）和缺的模板，{RECORD} 也由系统写好了。\n\
          项目名称：{name}。简介：{description}。边界：{scope}。\n\n\
          提出人的回答：\n{answers}\n更正：{corrections}\n\n\
          基线：\n{results}\n\n\
@@ -128,7 +127,7 @@ pub fn instruction(state: &State, project: &Project, today: &str) -> String {
          通用要求：\n\
          - 写现状，不写理想。对照代码确认过的直接写；从代码推断的在句末标“（推断）”；查不到的写“未知”。不编选型理由和业务规则，不写用例。\n\
          - 旧文档有用的用 Markdown 链接指过去，不抄一遍；链接用相对当前文件的路径，只链真实存在的文件。反引号里带 / 的写法会被当成仓库路径检查，只写存在的。\n\
-         - 仓库已有的规则和框架约定冲突时，以已有规则和提出人的回答为准，在 AGENTS.md 的“本项目对通用协议的覆盖”里写明。\n\n\
+         - 仓库已有的规则和框架约定冲突时，以已有规则和提出人的回答为准，在 AGENTS.md 的“文档约定”里写明。\n\n\
          要写的：\n\
          1. {SCOPE}：目标用户与问题、长期做什么、不做什么。以提出人的回答为准。\n\
          2. {overall}：按固定格式。版本取自锁文件或清单，原因查不到写“未知（导入前已选定）”，“集成测试”一行写怎么操作真实的产品。\n\
@@ -138,9 +137,9 @@ pub fn instruction(state: &State, project: &Project, today: &str) -> String {
          6. quality-gates.json：{gate}\n\
             unit 已接入时：command 写 {UNIT}，entry 写 scripts/check，count_pattern 是能从输出里取出执行的测试数的正则（唯一一个捕获组，各次匹配会相加），injection 写你真的故意弄失败一次、确认 scripts/check 非零退出的结果（验证后还原）。其他门禁按现状写，没接入的写“待定”和 due，guard 已由 scripts/check 运行。\n\
          7. {UNIT}（unit 已接入时新建，可执行，#!/bin/sh 加 set -eu，先切到仓库根目录）：运行确认过的全部测试命令，不用 || true 之类的写法。以后每个需求都在全新的检出里跑它，所以依赖没装时要先装好。输出里没有测试数的运行器，加参数让它输出。\n\
-         8. scripts/check：原有内容保留；要依次调用 agent-playbook/scripts/ 下的 guard.py、check_knowledge.py、check_gates.py、check_links.py、check_unit_gate.py，unit 已接入时再调用 {UNIT}。\n\
+         8. scripts/check：原有内容保留；要依次调用 scripts/crewforge/ 下的 guard.py、check_knowledge.py、check_gates.py、check_links.py、check_unit_gate.py，unit 已接入时再调用 {UNIT}。\n\
          9. scripts/verify：接收基准分支参数，运行 scripts/check、check_knowledge.py --changed、guard.py --changed。\n\
-         10. AGENTS.md 和 CLAUDE.md：原有内容一行不删，补上框架模板里缺的部分。补的要短，也要满足仓库自己的提交检查（比如对入口文件大小的限制，先看它的 hook）：AGENTS.md 要让人读到 agent-playbook/core.md、{overall}、{RECORD} 和命令；CLAUDE.md 不是指向 AGENTS.md 的软链接时，开头要有 @AGENTS.md 和 @agent-playbook/core.md，一般只补这两行，别的写进 AGENTS.md。\n\
+         10. AGENTS.md 和 CLAUDE.md：原有内容一行不删，补上模板里缺的部分。补的要短，也要满足仓库自己的提交检查（比如对入口文件大小的限制，先看它的 hook）：AGENTS.md 要让人读到 {overall}、{RECORD} 和命令；CLAUDE.md 不是指向 AGENTS.md 的软链接时，开头要有 @AGENTS.md，一般只补这一行，别的写进 AGENTS.md。\n\
          {kept_note}{templates}\n\
          做完运行 scripts/check，能修的修好。失效路径和失效链接里，旧文档的由系统记成基线，不用管；你写的要改对。knowledge-baseline.json 和 links-baseline.json 由系统生成，不要建。\n\
          最后回复：每个文件写了什么、哪些是推断、哪些要提出人重点看。",
@@ -154,7 +153,7 @@ pub fn instruction(state: &State, project: &Project, today: &str) -> String {
         overall = maps::OVERALL,
         tech = maps::TECH,
         business = maps::BUSINESS,
-        kept_note = if state.kept.is_empty() { "" } else { "\n这些文件仓库原来就有，没有覆盖；下面是框架模板里对应的内容，供你补缺：\n" },
+        kept_note = if state.kept.is_empty() { "" } else { "\n这些文件仓库原来就有，没有覆盖；下面是模板里对应的内容，供你补缺：\n" },
     )
 }
 
@@ -164,7 +163,7 @@ pub async fn write_baselines(wt: &Path, state: &State) -> Result<Vec<String>> {
     git(wt, &["clean", "-q", "-ffdx"]).await?;
     let mut found = Vec::new();
     for script in ["check_knowledge.py", "check_links.py"] {
-        let out = command::run(wt, &format!("python3 -B agent-playbook/scripts/{script} --write-baseline"), Duration::from_secs(300)).await?;
+        let out = command::run(wt, &format!("python3 -B scripts/crewforge/{script} --write-baseline"), Duration::from_secs(300)).await?;
         if out.code != Some(0) {
             found.push(format!("{script} 没法运行：{}", tail(&out.text)));
         }
@@ -227,7 +226,7 @@ pub async fn structure(wt: &Path, project: &Project, state: &State) -> Result<Ve
     let changed = git(wt, &["diff", "--name-status", "--no-renames", &state.base, "HEAD"]).await?;
     for line in changed.lines() {
         let Some((status, path)) = line.split_once('\t') else { continue };
-        if status != "A" && !DRAFTED.contains(&path) && path != ".gitignore" && !path.starts_with("agent-playbook/") {
+        if status != "A" && !DRAFTED.contains(&path) && path != ".gitignore" && !path.starts_with("scripts/crewforge/") {
             found.push(format!("改动了接入范围以外的已有文件：{path}"));
         }
     }
@@ -266,15 +265,15 @@ pub async fn structure(wt: &Path, project: &Project, state: &State) -> Result<Ve
     found.extend(unmapped(wt).await?);
 
     let agents = read("AGENTS.md");
-    for wanted in ["agent-playbook/core.md", maps::OVERALL, RECORD] {
+    for wanted in [maps::OVERALL, RECORD] {
         if !agents.contains(wanted) {
             found.push(format!("AGENTS.md 里没有提到 {wanted}"));
         }
     }
     let linked = std::fs::read_link(wt.join("CLAUDE.md")).is_ok_and(|to| to.ends_with("AGENTS.md"));
     let claude = read("CLAUDE.md");
-    if !linked && !["@AGENTS.md", "@agent-playbook/core.md"].iter().all(|l| claude.lines().any(|x| x.trim() == *l)) {
-        found.push("CLAUDE.md 里要有单独成行的 @AGENTS.md 和 @agent-playbook/core.md".into());
+    if !linked && !claude.lines().any(|x| x.trim() == "@AGENTS.md") {
+        found.push("CLAUDE.md 里要有单独成行的 @AGENTS.md".into());
     }
     for (script, wanted) in [
         ("scripts/check", &["guard.py", "check_knowledge.py", "check_gates.py", "check_links.py", "check_unit_gate.py"][..]),
@@ -314,10 +313,10 @@ fn gate_problems(text: &str, verdict: Verdict) -> Vec<String> {
     found
 }
 
-/// 知识地图没有覆盖的代码文件：以后改到它们会被对齐检查拦住。判断方式直接用框架脚本里的。
+/// 知识地图没有覆盖的代码文件：以后改到它们会被对齐检查拦住。判断方式直接用检查脚本里的。
 async fn unmapped(wt: &Path) -> Result<Vec<String>> {
     // 先把脚本目录换到最前面再导入别的，免得仓库根目录下同名的文件被当成标准库
-    const CODE: &str = "import sys; sys.path[0] = 'agent-playbook/scripts'; import check_knowledge as k; c = k.load(k.CONFIG, {}); r = k.load_rules(c); print('\\n'.join(f for f in k.git('ls-files') if k.is_code(f, c) and not any(k.match(f, x['code']) for x in r)))";
+    const CODE: &str = "import sys; sys.path[0] = 'scripts/crewforge'; import check_knowledge as k; c = k.load(k.CONFIG, {}); r = k.load_rules(c); print('\\n'.join(f for f in k.git('ls-files') if k.is_code(f, c) and not any(k.match(f, x['code']) for x in r)))";
     let out = command::run(wt, &format!("python3 -B -c \"{CODE}\""), Duration::from_secs(120)).await?;
     if out.code != Some(0) {
         return Ok(vec![format!("knowledge-map.json 读不出来：{}", tail(&out.text))]);
@@ -335,13 +334,13 @@ pub async fn verify(wt: &Path, state: &State) -> Result<Vec<String>> {
     let gates: Value = serde_json::from_str(&std::fs::read_to_string(wt.join("quality-gates.json"))?)?;
     let base = &state.base;
     let commands = if gates["gates"]["unit"]["status"] == "已接入" {
-        vec!["python3 -B agent-playbook/scripts/check_gates.py --run unit".to_string(), format!("scripts/verify {base}")]
+        vec!["python3 -B scripts/crewforge/check_gates.py --run unit".to_string(), format!("scripts/verify {base}")]
     } else {
         // 单元门禁待定时 scripts/check 会如实失败，这里跑其余的检查
         ["guard.py", "check_knowledge.py", "check_gates.py", "check_links.py"]
             .iter()
-            .map(|s| format!("python3 -B agent-playbook/scripts/{s}"))
-            .chain(["check_knowledge.py", "guard.py"].iter().map(|s| format!("python3 -B agent-playbook/scripts/{s} --changed {base}")))
+            .map(|s| format!("python3 -B scripts/crewforge/{s}"))
+            .chain(["check_knowledge.py", "guard.py"].iter().map(|s| format!("python3 -B scripts/crewforge/{s} --changed {base}")))
             .collect()
     };
     let mut found = Vec::new();
@@ -381,7 +380,7 @@ fn worse(before: &[Outcome], after: &[Outcome]) -> Vec<String> {
         let known: BTreeSet<&String> = old.failing.iter().chain(&old.flaky).collect();
         let new: Vec<&str> = now.failing.iter().filter(|n| !known.contains(n)).map(String::as_str).collect();
         if !new.is_empty() {
-            found.push(format!("接入后 {} 多了失败的测试（可能扫到了框架文件）：{}", now.command, some(new.into_iter())));
+            found.push(format!("接入后 {} 多了失败的测试（可能扫到了检查脚本）：{}", now.command, some(new.into_iter())));
         } else if old.status == Status::Passed && !matches!(now.status, Status::Passed | Status::Flaky) {
             found.push(format!("接入前 {} 能通过，现在不行：\n{}", now.command, tail(&now.output)));
         }
@@ -400,9 +399,9 @@ pub struct Change {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Changes {
     pub files: Vec<Change>,
-    /// 框架副本里的文件数，不逐个列
+    /// 检查脚本的文件数，不逐个列
     pub framework: usize,
-    /// 不含框架副本
+    /// 不含检查脚本
     pub diff: String,
 }
 
@@ -412,9 +411,9 @@ pub async fn changes(wt: &Path, base: &str) -> Result<Changes> {
     let mut out = Changes::default();
     for line in git(wt, &["diff", "--name-status", "--no-renames", base, "HEAD"]).await?.lines() {
         let Some((status, path)) = line.split_once('\t') else { continue };
-        if path.starts_with("agent-playbook/") { out.framework += 1 } else { out.files.push(Change { status: status.into(), path: path.into() }) }
+        if path.starts_with("scripts/crewforge/") { out.framework += 1 } else { out.files.push(Change { status: status.into(), path: path.into() }) }
     }
-    out.diff = git(wt, &["diff", base, "HEAD", "--", ".", ":(exclude)agent-playbook"]).await?.chars().take(DIFF_LIMIT).collect();
+    out.diff = git(wt, &["diff", base, "HEAD", "--", ".", ":(exclude)scripts/crewforge"]).await?.chars().take(DIFF_LIMIT).collect();
     Ok(out)
 }
 

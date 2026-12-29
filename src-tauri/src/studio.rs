@@ -540,7 +540,7 @@ pub async fn studio_import_confirm(handle: AppHandle, studio: State<'_, Studio>,
     start(handle, studio.inner().clone(), project_id, IMPORT.to_string(), Action::ImportBaseline)
 }
 
-/// 接入仓库：放框架文件、起草文档、检查，通过后停下等人看差异。`comment` 是看过差异或停下后的意见。
+/// 接入仓库：放检查脚本、起草文档、检查，通过后停下等人看差异。`comment` 是看过差异或停下后的意见。
 #[tauri::command]
 pub async fn studio_import_adopt(handle: AppHandle, studio: State<'_, Studio>, project_id: String, comment: String) -> Result<()> {
     start(handle, studio.inner().clone(), project_id, IMPORT.to_string(), Action::ImportAdopt(comment))
@@ -1615,7 +1615,7 @@ pub async fn studio_session_transcript(project_id: String, session: String) -> R
     sessions::transcript(&app, &project(&app, &project_id)?, &session).map_err(text)
 }
 
-/// 项目里框架副本的升级：看状态、准备（换新版到升级分支）、合并、放弃。不经过模型，很快。
+/// 项目里检查脚本的更新和旧布局迁移：看状态、准备（改到单独分支）、合并、放弃。不经过模型，很快。
 #[tauri::command]
 pub async fn studio_upgrade(project_id: String) -> Result<upgrade::View> {
     let app = data()?;

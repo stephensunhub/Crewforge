@@ -83,9 +83,9 @@ pub struct Report {
     pub questions: Vec<Question>,
 }
 
-/// 框架接入清单的（编号、项目、要回答什么），取自内置的 onboard.md，不另抄一份。
+/// 接入清单的（编号、项目、要回答什么），取自内置的 接入清单.md。
 pub fn checklist() -> Vec<(u32, &'static str, &'static str)> {
-    let text = crewforge_store::scaffold::playbook_files().iter().find(|(p, _)| p.ends_with("playbooks/onboard.md")).map_or("", |(_, t)| t);
+    let text = crewforge_store::scaffold::CHECKLIST;
     text.lines()
         .filter_map(|l| {
             let mut cells = l.strip_prefix('|')?.split('|').map(str::trim);

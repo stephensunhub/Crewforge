@@ -143,12 +143,11 @@ export interface MapNode { label: string; detail: string; note: string; children
 export interface DocFile { path: string; group: string; content: string; map: MapNode }
 export interface Docs { project: MapNode; files: DocFile[] }
 export interface Standards {
-  version: string;
   docs: { path: string; group: string; content: string }[];
   gates: { name: string; label: string; status: string; note: string }[];
   skips: { path: string; reason: string; owner: string; until: string }[];
   problem: string;
-  structure: { version: string; builtin: string; outdated: boolean; ran: boolean; ok: boolean; problems: string[]; note: string };
+  structure: { outdated: boolean; ran: boolean; ok: boolean; problems: string[]; note: string };
 }
 export interface Listing { root: string; files: string[]; changed: string[] }
 export interface FileContent { text: string; note: string }
@@ -195,7 +194,7 @@ export interface CallRec {
 export interface UsagePageData { total: number; rows: CallRec[] }
 export interface ArchView { messages: { from: string; text: string }[]; files: string[]; diff: string; error: string; has_session: boolean; draft: DocFile | null; /** 要不要搭项目骨架：工程本来就有的（导入的、单元门禁已接入的）不用 */ needs_scaffold: boolean }
 export interface ArchDetail { view: ArchView; running: boolean; activity: string[] }
-export interface UpgradeView { version: string; builtin: string; outdated: boolean; files: string[]; diff: string; problems: string[]; notes: string[] }
+export interface UpgradeView { old_layout: boolean; outdated: boolean; files: string[]; diff: string; problems: string[]; notes: string[] }
 export interface SessionRun { at: number; purpose: string; instruction: string; resumed: boolean; finished: boolean; failed: boolean; error: string; changed: string[]; cost_usd: number; duration_ms: number }
 export interface AgentSession {
   id: string; role: string; role_name: string; engine: string; model: string;

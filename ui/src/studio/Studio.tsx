@@ -650,9 +650,9 @@ export default function Studio() {
                 })}
               </> : tab === "规范" ? (standards ? <>
                 <button className={`nav-item ${!page && flowPicked ? "on" : ""}`} onClick={() => show(FLOW)} title="开发流程：每一步、会遇到的问题和分支，标出当前需求走到哪"><span className="scope-name">开发流程</span></button>
-                {["项目约定", "通用协议"].map((group) => (
+                {["项目约定"].map((group) => (
                   <details key={group} className="nav-group" open>
-                    <summary>{group}{group === "通用协议" && standards.version && <span className="nav-state">{standards.version}</span>}</summary>
+                    <summary>{group}</summary>
                     {standards.docs.filter((d) => d.group === group).map((d) => (
                       <button key={d.path} className={`nav-item ${!page && stdPicked === d.path ? "on" : ""}`} onClick={() => show(STD + d.path)} title={d.path}><span className="scope-name">{d.path.split("/").pop()!.replace(/\.md$/, "")}</span></button>
                     ))}
@@ -662,7 +662,7 @@ export default function Studio() {
                 {importHistory && <button className={`nav-item ${!page && stdPicked === IMPORT_RECORD ? "on" : ""}`} onClick={() => show(STD + IMPORT_RECORD)} title="导入时的调查报告、基线、开发和测试的核对意见"><span className="scope-name">导入记录</span></button>}
                 <button className={`nav-item ${!page && stdPicked === CHECK ? "on" : ""}`} onClick={() => show(STD + CHECK)}>
                   <span className="scope-name">结构自检</span>
-                  <span className={`nav-state ${standards.structure.ran && standards.structure.ok && !standards.structure.outdated ? "done" : "attention"}`}>{!standards.structure.ran ? <StateIcon name="circle" label="未运行" /> : standards.structure.ok ? (standards.structure.outdated ? <StateIcon name="alert" label="内置框架版本更新，副本旧了" /> : <StateIcon name="check-circle" label="通过" />) : <><StateIcon name="alert" label={`${standards.structure.problems.length} 项问题`} />{standards.structure.problems.length}</>}</span>
+                  <span className={`nav-state ${standards.structure.ran && standards.structure.ok && !standards.structure.outdated ? "done" : "attention"}`}>{!standards.structure.ran ? <StateIcon name="circle" label="未运行" /> : standards.structure.ok ? (standards.structure.outdated ? <StateIcon name="alert" label="检查脚本可以更新" /> : <StateIcon name="check-circle" label="通过" />) : <><StateIcon name="alert" label={`${standards.structure.problems.length} 项问题`} />{standards.structure.problems.length}</>}</span>
                 </button>
               </> : <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>)
               : tab === "会话" ? <SessionList sessions={agentSessions} picked={sesPicked ?? agentSessions[0]?.id ?? ""} onPick={(id) => show(SES + id)} />

@@ -16,6 +16,15 @@ use serde_json::{Value, json};
 pub const WIRE: &str = "接入";
 pub const NOT_APPLICABLE: &str = "不适用";
 pub const KEEP: &str = "保持待定";
+/// 五类门禁和 quality-gates.json 的写法，和项目里的 check_gates.py 一致。
+const GATE_RULES: &str = "- unit 单元测试：测试通过且实际执行数大于 0；第一段业务逻辑完成时接入。\n\
+- arch 架构检查：依赖方向、分层、禁用调用；第一条可机检的约束确定时接入。\n\
+- guard 规则守卫：新增跳过、删除测试、跳过登记到期；由 scripts/check 运行。\n\
+- e2e 端到端测试：第一个完整用户流程交付前。\n\
+- ci 持续集成：调用项目脚本，不吞掉失败；有远程仓库后、首次合并前。\n\
+- 每项在 gates 里写 status：已接入 / 待定（due 写何时必须接入）/ 不适用（reason 写原因）。已接入要有 command、entry，测试类还要 count_pattern（唯一一个捕获组，取执行的测试数）和 injection（故意弄失败一次、确认会拦住的结果）。\n\
+- 不能空跑通过，不能静默跳过：临时跳过登记在 skips，写原因、负责人、到期日，经人审批。";
+
 const VERDICTS: [&str; 3] = [WIRE, NOT_APPLICABLE, KEEP];
 
 const DONE: &str = "gates_suggested";
@@ -71,7 +80,7 @@ pub async fn run<A: Approver>(app: &mut AppData, project: &Project, approver: &A
     let list: Vec<String> = pending.iter().map(|(name, label, status)| format!("- {name}（{label}）：现在是“{}”", if status.is_empty() { "没写" } else { status })).collect();
     let instruction = format!(
         "你是架构师。提出人想知道项目里还没接入的质量门禁要不要做。请逐个判断，只看不改任何文件（不要改 quality-gates.json），由提出人确认后交给开发去改。\n\n\
-         先看 quality-gates.json、scripts/check、scripts/verify、总体设计（docs/技术设计/总体设计.md）和 agent-playbook/playbooks/standards.md 里对各门禁的要求。这个项目{remote}。\n\
+         先看 quality-gates.json、scripts/check、scripts/verify、总体设计（docs/技术设计/总体设计.md）。这个项目的门禁要求：\n{GATE_RULES}\n这个项目{remote}。\n\
          {INTEGRATION_RULE}\n\n\
          还没接入的门禁：\n{}\n\n\
          判断标准：\n\
@@ -131,7 +140,7 @@ pub fn instruction_for(review: &Review, gates: &[String]) -> String {
         })
         .collect();
     format!(
-        "按架构师的建议改质量门禁（quality-gates.json，按 agent-playbook/playbooks/standards.md 的格式）：\n{}\n\n接入的要把命令接进对应的项目脚本，并确认脚本能跑通；标不适用的写清原因。只改门禁相关的配置和脚本。",
+        "按架构师的建议改质量门禁（quality-gates.json）。要求：\n{GATE_RULES}\n\n要改的：\n{}\n\n接入的要把命令接进对应的项目脚本，并确认脚本能跑通；标不适用的写清原因。只改门禁相关的配置和脚本。",
         lines.join("\n")
     )
 }

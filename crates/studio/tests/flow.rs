@@ -1208,7 +1208,7 @@ async fn the_architect_suggests_what_to_do_with_gates_that_are_not_wired() {
     // 交给开发的话：只带勾选的、要动手的（保持待定的不带）
     let text = crewforge_studio::gates::instruction_for(&review, &["guard".to_string(), "e2e".to_string(), "ci".to_string()]);
     assert!(text.contains("规则守卫（guard）：接入") && text.contains("端到端测试（e2e）：标为不适用，原因写：集成测试由 AI 测试员按用例实测"), "{text}");
-    assert!(!text.contains("持续集成"), "保持待定的不交出去");
+    assert!(!text.contains("持续集成（ci）"), "保持待定的不交出去");
 
     // 门禁配置改过：建议标为过期；接入了的不再列
     let path = f.project.path.join("quality-gates.json");

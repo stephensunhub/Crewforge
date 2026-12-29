@@ -1,12 +1,11 @@
-//! 规范页读的是项目里已有的文件：约定、通用协议、门禁状态。
+//! 规范页读的是项目里已有的文件：约定、门禁状态。
 
 use crewforge_store::app::AppData;
-use crewforge_store::scaffold::PLAYBOOK_VERSION;
 use crewforge_studio::standards;
 use std::fs;
 
 #[tokio::test]
-async fn shows_project_rules_protocol_and_gates() {
+async fn shows_project_rules_and_gates() {
     let tmp = tempfile::tempdir().unwrap();
     let mut app = AppData::open(tmp.path().join("data")).unwrap();
     let company = app.create_company("示例公司", "").unwrap();
@@ -20,11 +19,8 @@ async fn shows_project_rules_protocol_and_gates() {
         [
             ("项目约定", "AGENTS.md"),
             ("项目约定", "rules/公司规范.md"),
-            ("通用协议", "agent-playbook/core.md"),
-            ("通用协议", "agent-playbook/playbooks/standards.md"),
         ]
     );
-    assert_eq!(view.version, PLAYBOOK_VERSION);
     assert_eq!(view.problem, "");
     assert_eq!(view.gates.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["unit", "arch", "guard", "e2e", "ci"]);
     assert!(view.gates.iter().all(|g| g.status == "待定" && !g.note.is_empty()), "{:?}", view.gates);
@@ -59,7 +55,6 @@ async fn structure_check_runs_the_projects_own_script_and_reports_problems() {
 
     let found = standards::view(app.root(), &project).await.unwrap().structure;
     assert!(found.ran && found.ok && found.problems.is_empty() && !found.outdated, "{found:?}");
-    assert_eq!(found.version, found.builtin);
 
     // 设计没有同名需求、总体设计缺小节：脚本报出来
     fs::create_dir_all(project.path.join("docs/设计")).unwrap();
@@ -71,11 +66,16 @@ async fn structure_check_runs_the_projects_own_script_and_reports_problems() {
     assert!(found.problems.iter().any(|p| p.contains("009-孤儿.md") && p.contains("同名的需求")), "{:?}", found.problems);
     assert!(found.problems.iter().any(|p| p.contains("缺少“## 技术栈”一节")), "{:?}", found.problems);
 
-    // 旧版框架副本没有这个脚本：不假装通过，说明原因
-    fs::remove_file(project.path.join("agent-playbook/scripts/check_links.py")).unwrap();
-    let record = fs::read_to_string(project.path.join("docs/接入记录.md")).unwrap();
-    fs::write(project.path.join("docs/接入记录.md"), record.replace(&format!("框架版本：{}", found.builtin), "框架版本：0.9")).unwrap();
+    // 还没迁移的项目：照常用旧位置的脚本查，并提示可以更新
+    fs::create_dir_all(project.path.join("agent-playbook/scripts")).unwrap();
+    for name in ["check_links.py", "check_knowledge.py"] {
+        fs::rename(project.path.join("scripts/crewforge").join(name), project.path.join("agent-playbook/scripts").join(name)).unwrap();
+    }
     let found = standards::view(app.root(), &project).await.unwrap().structure;
-    assert!(!found.ran && !found.ok && found.outdated && found.version == "0.9", "{found:?}");
-    assert!(found.note.contains("没有 check_links.py") && found.note.contains("0.9"), "{}", found.note);
+    assert!(found.ran && !found.ok && found.outdated, "{found:?}");
+
+    // 没有这个脚本：不假装通过，说明原因
+    fs::remove_file(project.path.join("agent-playbook/scripts/check_links.py")).unwrap();
+    let found = standards::view(app.root(), &project).await.unwrap().structure;
+    assert!(!found.ran && !found.ok && found.outdated && found.note.contains("没有 check_links.py"), "{found:?}");
 }

@@ -9,7 +9,7 @@ import unittest
 sys.dont_write_bytecode = True
 from test_check_knowledge import CheckKnowledgeTest as _Base  # noqa: E402
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # 脚本在上一级
 PASSING = "echo ran 3 tests"
 
 
@@ -112,7 +112,7 @@ class GatesTest(Repo):
 
     def test_similar_name_does_not_count_as_calling_entry(self):
         self.configure()
-        for line in ["python3 agent-playbook/scripts/check_knowledge.py", "scripts/check_gates.py",
+        for line in ["python3 scripts/crewforge/check_knowledge.py", "scripts/check_gates.py",
                      "other/scripts/check", "scripts/check.sh"]:
             self.write(".github/workflows/ci.yml", f"steps:\n  - run: {line}\n")
             self.expect(self.script("check_gates.py"), 1, "没有调用 scripts/check")

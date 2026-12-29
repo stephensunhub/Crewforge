@@ -1081,7 +1081,7 @@ async fn blocked_by_others(work: &Work<'_>) -> Result<()> {
 /// `scripts/verify` 通常已经包含单元测试（经过门禁登记的入口），这时只跑它，不再单独跑一遍；
 /// 看不出包含、或输出里数不到测试时，照旧单独跑，由 check_gates.py 拒绝零测试通过。
 pub(crate) async fn check_green(work: &Work<'_>, observer: &dyn Observer) -> Result<Option<String>> {
-    let gates = format!("python3 '{}'", work.worktree.join("agent-playbook/scripts/check_gates.py").display());
+    let gates = format!("python3 '{}'", crate::standards::check_script(&work.worktree, "check_gates.py").display());
     let covered = verify_covers_unit(&work.worktree)?;
     let _turn = work.turn(Queue::Tests, observer).await?;
     let (what, first) = if covered { ("质量门禁配置", format!("{gates} --require unit")) } else { ("单元测试", format!("{gates} --run unit")) };

@@ -50,12 +50,14 @@ pub fn system(role: Role, duty: &str, can_ask: bool) -> String {
 }
 
 /// 设置页里的规范：通用的加上本角色的，接在角色说明后面；两份都空就不带。
-pub fn rules(common: &str, role: &str) -> Option<String> {
+pub fn rules(common: &str, role: &str, old_protocol: bool) -> Option<String> {
     let body: Vec<&str> = [common.trim(), role.trim()].into_iter().filter(|t| !t.is_empty()).collect();
+    // 还没迁移的项目，入口文档仍叫人去读旧协议
+    let skip = if old_protocol { "项目里的 agent-playbook/core.md 不用读，由这一份代替。" } else { "" };
     (!body.is_empty()).then(|| {
         format!(
             "# 工作规范（以这一份为准，之前给过的旧版作废）\n\n\
-             项目里的 agent-playbook/core.md 不用读，由这一份代替。和上面的职责、AGENTS.md 或 rules/ 里项目自己的约定冲突时，以职责和项目约定为准。\n\n{}",
+             {skip}和上面的职责、AGENTS.md 或 rules/ 里项目自己的约定冲突时，以职责和项目约定为准。\n\n{}",
             body.join("\n")
         )
     })

@@ -1,4 +1,4 @@
-//! 新项目的目录模板：入口文件、agent-playbook 副本、检查脚本，然后 `git init` 并提交。
+//! 新项目的目录模板：入口文件、检查脚本，然后 `git init` 并提交。
 //! 只处理新项目；目录非空时拒绝（已有的目录走 studio 的 `import.rs`）。
 
 use crate::files;
@@ -6,13 +6,13 @@ use anyhow::{Context, Result, bail};
 use std::path::Path;
 use std::process::Command;
 
-/// 内置副本的版本，要和 templates/agent-playbook/CHANGELOG.md 最新一节一致。
-pub const PLAYBOOK_VERSION: &str = "0.18";
-
-/// 内置的框架副本：(项目里的路径, 内容)。升级老项目时用。
-pub fn playbook_files() -> &'static [(&'static str, &'static str)] {
-    PLAYBOOK
+/// 项目里的检查脚本：(项目里的路径, 内容)。新建、导入时放进项目，迁移和更新时覆盖。
+pub fn script_files() -> &'static [(&'static str, &'static str)] {
+    SCRIPTS
 }
+
+/// 导入已有项目时要逐项回答的接入清单（Markdown 表格）。
+pub const CHECKLIST: &str = include_str!("../templates/接入清单.md");
 
 /// 老项目升级时补进入口文档“硬约定”的约定：(判断是否已有的标记, 要补的一行)。和新项目模板里的写法一致。
 pub fn entry_bullets() -> Vec<(&'static str, String)> {
@@ -24,32 +24,13 @@ pub fn entry_bullets() -> Vec<(&'static str, String)> {
     ]
 }
 
-macro_rules! playbook {
-    ($($path:literal),* $(,)?) => {
-        &[$((concat!("agent-playbook/", $path), include_str!(concat!("../templates/agent-playbook/", $path)))),*]
+macro_rules! scripts {
+    ($($name:literal),* $(,)?) => {
+        &[$((concat!("scripts/crewforge/", $name), include_str!(concat!("../templates/scripts/", $name)))),*]
     };
 }
 
-const PLAYBOOK: &[(&str, &str)] = playbook![
-    "core.md",
-    "templates.md",
-    "README.md",
-    "CHANGELOG.md",
-    "playbooks/onboard.md",
-    "playbooks/standards.md",
-    "playbooks/alignment.md",
-    "playbooks/maintain.md",
-    "playbooks/evolve.md",
-    "playbooks/spec.md",
-    "scripts/check_knowledge.py",
-    "scripts/guard.py",
-    "scripts/check_gates.py",
-    "scripts/check_links.py",
-    "scripts/check_unit_gate.py",
-    "scripts/test_check_knowledge.py",
-    "scripts/test_quality_gates.py",
-    "scripts/test_spec_checks.py",
-];
+const SCRIPTS: &[(&str, &str)] = scripts!["check_knowledge.py", "guard.py", "check_gates.py", "check_links.py", "check_unit_gate.py"];
 
 macro_rules! template {
     ($path:literal, $source:literal) => {
@@ -91,7 +72,6 @@ impl Spec<'_> {
         let standards = if self.standards.trim().is_empty() { "" } else { "公司工程规范见 [rules/公司规范.md](rules/公司规范.md)，同样要遵守。\n" };
         template
             .replace("{{公司规范}}", standards)
-            .replace("{{框架版本}}", PLAYBOOK_VERSION)
             .replace("{{项目名}}", self.name)
             .replace("{{目标}}", if self.description.is_empty() { "待补充" } else { self.description })
             .replace("{{边界}}", if self.scope.is_empty() { "做：待补充\n\n不做：待补充" } else { self.scope })
@@ -116,9 +96,9 @@ pub(crate) fn create(root: &Path, spec: &Spec) -> Result<()> {
     // 缺少 git 时在写文件之前就失败
     Command::new("git").arg("--version").output().context("没有找到 git")?;
 
-    for (path, content) in PROJECT.iter().chain(EXECUTABLES).chain(PLAYBOOK) {
-        // 框架副本原样复制，不做替换
-        let content = if path.starts_with("agent-playbook/") {
+    for (path, content) in PROJECT.iter().chain(EXECUTABLES).chain(SCRIPTS) {
+        // 检查脚本原样复制，不做替换
+        let content = if path.starts_with("scripts/crewforge/") {
             (*content).to_string()
         } else {
             spec.render(content)
@@ -154,7 +134,7 @@ pub struct Adopted {
     pub kept: Vec<(String, String)>,
 }
 
-/// 给已有的仓库补上框架文件：框架副本换成内置版本，其他的只补缺，不覆盖。不提交。
+/// 给已有的仓库补上框架文件：检查脚本换成内置版本，其他的只补缺，不覆盖。不提交。
 /// `hook`：放不放框架的提交检查（仓库有自己的 hook 时不放）。
 pub fn adopt(root: &Path, name: &str, description: &str, scope: &str, standards: &str, hook: bool) -> Result<Adopted> {
     let spec = Spec { name, description, scope, standards };
@@ -163,7 +143,7 @@ pub fn adopt(root: &Path, name: &str, description: &str, scope: &str, standards:
         bail!("仓库里已经有 rules/公司规范.md，内容和公司工程规范不一样。先决定用哪一份，改成一致后再接入");
     }
     let mut out = Adopted { added: Vec::new(), kept: Vec::new() };
-    for (path, content) in PLAYBOOK {
+    for (path, content) in SCRIPTS {
         files::write_atomic(&root.join(path), content)?;
         out.added.push(path.to_string());
     }
@@ -255,9 +235,9 @@ mod tests {
     }
 
     #[test]
-    fn playbook_version_matches_changelog() {
-        let changelog = PLAYBOOK.iter().find(|(p, _)| p.ends_with("CHANGELOG.md")).unwrap().1;
-        let latest = changelog.lines().find(|l| l.starts_with("## ")).unwrap();
-        assert!(latest.starts_with(&format!("## {PLAYBOOK_VERSION} ")), "{latest}");
+    fn the_shipped_check_scripts_pass_their_own_tests() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/scripts/tests");
+        let out = Command::new("python3").args(["-B", "-m", "unittest", "discover", "-p", "test_*.py"]).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     }
 }

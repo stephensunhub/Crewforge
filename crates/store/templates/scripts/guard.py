@@ -35,7 +35,7 @@ TEST_PATHS = [
     "*/test_*.py", "*_test.dart", "*.test.*", "*.spec.*",
 ]
 PROTECTED = [
-    "quality-gates.json", "knowledge-map.json", "knowledge-baseline.json", "links-baseline.json", "agent-playbook/*",
+    "quality-gates.json", "knowledge-map.json", "knowledge-baseline.json", "links-baseline.json", 
     "scripts/*", "Makefile", ".githooks/*", ".github/*", ".gitlab-ci.yml", "*ArchitectureTest*",
     "rules/*", "CODEOWNERS",
 ]
@@ -138,7 +138,7 @@ def main():
             for path in {old, new}:
                 if match(path, PROTECTED + config.get("protected", [])):
                     protected_hits.append(path)
-            if new.startswith("agent-playbook/") or match(new, ignored):
+            if new.startswith(("scripts/crewforge/", "agent-playbook/")) or match(new, ignored):
                 continue
             # 删除，或改名后不再被识别为测试
             removed = old if (status == "D" or (status == "R" and not is_test(new, config))) else None

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""检查 spec 结构项目里文档之间的链接（见 playbooks/spec.md）。只用标准库，需要 git。
+"""检查 spec 结构项目里文档之间的链接。只用标准库，需要 git。
 
   check_links.py                    检查（基线内的失效链接放行）
   check_links.py --write-baseline   把现有的失效链接记为基线（接管老项目时用，之后只拦新增）

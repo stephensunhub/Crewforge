@@ -1562,9 +1562,9 @@ mod structure_tests {
     }
 }
 
-/// 项目自己带的链接检查：用例、任务、设计、地图之间的引用和格式。没有这个脚本（旧版框架副本）就不查。
+/// 项目自己带的链接检查：用例、任务、设计、地图之间的引用和格式。没有这个脚本（很早的项目）就不查。
 pub(crate) async fn check_structure(worktree: &Path) -> Result<()> {
-    let script = worktree.join("agent-playbook/scripts/check_links.py");
+    let script = crate::standards::check_script(worktree, "check_links.py");
     if !script.is_file() {
         return Ok(());
     }

@@ -4089,3 +4089,12 @@ QA 的测试经验可以被全栈工程师检索。
 - 系统提示不再摘 `core.md`，并写明项目里的 `core.md` 不用读（现有项目的 `AGENTS.md` 仍让人去读它）。
 - 内置框架副本、项目里的 `agent-playbook/` 和检查脚本都没动；“规范”页仍显示项目里的协议文件。
 - 验证：`cargo test --workspace`、`tsc`、`cargo check -p crewforge-app` 通过。没验证：设置页实际效果、真的 CLI。
+
+### 20.282 删掉内置框架副本
+
+给角色的规则已经改为设置页的四份规范（20.281），框架的文字部分不再有用。
+
+- `crates/store/templates/agent-playbook/` 删掉。5 个检查脚本移到 `templates/scripts/`，放进项目的 `scripts/crewforge/`；3 个自测留在 Crewforge，随 `cargo test` 跑。接入清单单独成 `templates/接入清单.md`，门禁要求直接写在提示里。
+- 项目模板不再让人读 `core.md`；接入记录不再写框架版本。规范页去掉“通用协议”。
+- 旧布局项目：检查脚本先找 `scripts/crewforge/`，没有就用旧副本里的，检查不会因为挪位置而跳过。规范页的结构自检可以迁移：在单独分支上换脚本、删框架自带的文件（项目自己放进去的保留并提示）、改旧路径引用，看过再合并。
+- 验证：`cargo test --workspace`、`tsc`、`cargo check -p crewforge-app` 通过。没验证：界面；真实项目（`ss-exchange`、`quant-v1`）的迁移。
