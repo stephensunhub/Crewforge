@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
 import type { GatesView } from "./types";
+import { whileBusy } from "../pending";
 
 const VERDICT_NOTE: Record<string, string> = { 接入: "现在就接入", 不适用: "标为不适用", 保持待定: "现在不用做" };
 
@@ -50,7 +51,7 @@ export function GatesAdvice({ projectId, pending, unitReady, onGoScaffold, onApp
         <b>架构师建议</b>
         <span className="hint">还没接入的门禁要不要做</span>
         <span className="spacer" />
-        <button className="link" disabled={running} onClick={() => void api.gatesReview(projectId).then(load).catch(onError)} title="让架构师重新判断（只看不改，会消耗模型额度）" aria-label="重新判断">
+        <button className="link" disabled={running} onClick={() => void whileBusy(() => api.gatesReview(projectId).then(load).catch(onError))} title="让架构师重新判断（只看不改，会消耗模型额度）" aria-label="重新判断">
           <StateIcon name={running ? "spinner" : "refresh"} spin={running} />
         </button>
       </div>
@@ -80,7 +81,7 @@ export function GatesAdvice({ projectId, pending, unitReady, onGoScaffold, onApp
           )}
           {act.length > 0 && unitReady && (
             <div className="btns">
-              <button className="btn primary" disabled={chosen.length === 0} onClick={() => void api.gatesApply(projectId, chosen).then(onApplied).catch(onError)} title="交给开发在对话里改 quality-gates.json；改了检查配置会停下给你看" aria-label="交给开发改">
+              <button className="btn primary" disabled={chosen.length === 0} onClick={() => void whileBusy(() => api.gatesApply(projectId, chosen).then(onApplied).catch(onError))} title="交给开发在对话里改 quality-gates.json；改了检查配置会停下给你看" aria-label="交给开发改">
                 <StateIcon name="check" /> 交给开发改（{chosen.length}）
               </button>
               <span className="hint">开发在右边的对话里改，改了检查配置会停下给你看，确认后合并。</span>

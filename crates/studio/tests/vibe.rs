@@ -474,15 +474,17 @@ async fn bulk_caches_left_by_a_chat_can_be_cleared_on_their_own() {
     assert!(f.send("f 返回 1").await.is_err());
     let view = f.view();
     assert!(view.error.contains("`node_modules` 多出 300 个文件"), "{}", view.error);
-    assert_eq!(view.caches.len(), 1);
+    assert_eq!((view.caches.len(), view.cleared), (1, false));
     assert!(!f.main_has("src/a.py"));
 
     let dirs = [view.caches[0].dir.clone()];
     flow::clear_caches(&mut f.app, &f.project, &view.id, &dirs).await.unwrap();
     let after = f.view();
     assert!(after.caches.is_empty() && after.error.is_empty(), "{}", after.error);
+    assert!(after.cleared && !f.main_has("src/a.py"), "清完要说明还没提交、没合并");
     f.fake("true", "接着做完了");
     f.send("继续").await.unwrap();
+    assert!(!f.view().cleared);
     assert!(f.main_has("src/a.py") && !f.project.path.join("node_modules").exists());
 }
 

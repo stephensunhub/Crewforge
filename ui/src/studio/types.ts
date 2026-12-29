@@ -127,6 +127,8 @@ export interface ChatView {
   last_engine: string;
   /** 工作区里成批的缓存文件 */
   caches: Bulk[];
+  /** 刚清掉缓存，还没接着做：写好的改动没提交 */
+  cleared: boolean;
 }
 export interface ChatDetail { view: ChatView; running: boolean; activity: string[] }
 export interface MapNode { label: string; detail: string; note: string; children: MapNode[] }

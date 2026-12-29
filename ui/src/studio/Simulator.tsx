@@ -6,6 +6,7 @@ import { StateIcon } from "../common";
 import { api } from "./api";
 import { Log } from "./Browser";
 import type { PhoneTouch, PhoneView } from "./types";
+import { whileBusy } from "../pending";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
@@ -35,7 +36,7 @@ export function SimulatorPage({ projectId, workspace, label, onDraft }: {
   }, [refresh]);
 
   // 编译几十秒到几分钟，不挡别的按钮；失败的原因在状态里
-  const act = async (work: () => Promise<unknown>) => { setError(""); try { await work(); } catch (e) { setError(String(e)); } finally { await refresh(); } };
+  const act = (work: () => Promise<unknown>) => whileBusy(async () => { setError(""); try { await work(); } catch (e) { setError(String(e)); } finally { await refresh(); } });
   const run = () => act(async () => { const done = api.phoneRun(projectId, workspace); await wait(100); await refresh(); await done; });
   const showLog = () => { if (log !== null) { setLog(null); return; } setLog("正在读日志…"); void api.phoneLog(projectId, workspace).then(setLog).catch((e) => setLog(String(e))); };
   const running = state?.kind === "running", working = state?.kind === "working";

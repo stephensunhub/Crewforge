@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Field, Modal, StateIcon } from "../common";
 import { api } from "./api";
 import type { Company, Project } from "./types";
+import { whileBusy } from "../pending";
 
 export function CompanyManager({ companies, projects, current, currentProject, onSwitch, onOpenProject, onNewProject, onExisting, onStandards, onChanged, onClose }: {
   companies: Company[];
@@ -31,7 +32,7 @@ export function CompanyManager({ companies, projects, current, currentProject, o
   const [error, setError] = useState("");
   const run = async (work: () => Promise<unknown>) => {
     setError("");
-    try { await work(); await onChanged(); } catch (e) { setError(String(e)); }
+    await whileBusy(async () => { try { await work(); await onChanged(); } catch (e) { setError(String(e)); } });
   };
 
   return (

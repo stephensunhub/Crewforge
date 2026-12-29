@@ -29,6 +29,7 @@ import { IMPORT_RECORD, ImportPage, ImportRecord } from "./Import";
 import { FlowGuide } from "./Flow";
 import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
 import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, ImportDetail, ImportView, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView, UnitDetail } from "./types";
+import { whileBusy } from "../pending";
 
 /** 对话在后端的键。 */
 const CHAT = "vibe";
@@ -364,7 +365,7 @@ export default function Studio() {
 
   const act = async (run: () => Promise<unknown>) => {
     setError("");
-    try { await run(); await reload(); } catch (e) { fail(e); }
+    await whileBusy(async () => { try { await run(); await reload(); } catch (e) { fail(e); } });
   };
 
   // 角色和系统检查都能停；两步之间（提交、合并）停不了，说一声，不让按钮看起来没反应

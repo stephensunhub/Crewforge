@@ -1108,6 +1108,13 @@ pub(crate) fn stopped_because(app: &AppData, project: &Project, id: &str) -> Res
         .and_then(|e| e.data["error"].as_str().map(str::to_string)))
 }
 
+/// 清掉缓存之后还没再执行过：当时没提交的改动还留在工作区里。
+pub(crate) fn just_cleared(app: &AppData, project: &Project, id: &str) -> Result<bool> {
+    let events = app.events()?.events;
+    let last = events.iter().rev().filter(|e| e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id).find(|e| matches!(e.kind.as_str(), CACHES_CLEARED | "run_started"));
+    Ok(last.is_some_and(|e| e.kind == CACHES_CLEARED))
+}
+
 /// 要告诉下一次执行角色的原因：上一次交的东西哪里不合格。之后又有执行跑完就不再提。
 fn rework_reason(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
     Ok(app

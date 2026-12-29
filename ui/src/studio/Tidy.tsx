@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
 import type { TidyItem, TidyView } from "./types";
+import { whileBusy } from "../pending";
 
 const GROUPS: { verdict: TidyItem["verdict"]; title: string; hint: string }[] = [
   { verdict: "撤掉", title: "建议撤掉", hint: "目标不是要交付的东西（多半是别人回复里的理由），或和别的需求重复。默认勾上。" },
@@ -32,7 +33,7 @@ export function TidyPage({ projectId, onOpen, onError }: { projectId: string; on
   const items = review.items;
   const chosen = items.filter((i) => picked.has(i.id)).map((i) => i.id);
   const toggle = (id: string) => setPicked((old) => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next; });
-  const start = () => api.tidy(projectId).then(load).catch(onError);
+  const start = () => whileBusy(() => api.tidy(projectId).then(load).catch(onError));
   const apply = () => ifConfirmed(`撤掉这 ${chosen.length} 个需求？\n\n${chosen.map((id) => { const i = items.find((x) => x.id === id)!; return `· ${id} ${i.name}`; }).join("\n")}\n\n主分支上只留占位，编号不再分配；它们的工作区删掉，分支留着。`, async () => {
     setBusy(true);
     try { await api.tidyApply(projectId, chosen); } catch (e) { onError(e); }

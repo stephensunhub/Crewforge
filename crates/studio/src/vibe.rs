@@ -57,6 +57,8 @@ pub struct View {
     pub last_engine: String,
     /// 工作区里成批的缓存文件，按目录汇总
     pub caches: Vec<Bulk>,
+    /// 刚清掉缓存，还没接着做：写好的改动没提交，要人再说一句
+    pub cleared: bool,
 }
 
 /// 对话用的引擎和模型。按项目记住，只影响对话，不改“模型”页给角色的配置。
@@ -149,6 +151,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
         pick,
         last_engine,
         caches: if id.is_empty() { Vec::new() } else { flow::caches_of(app, project, &id) },
+        cleared: !id.is_empty() && flow::just_cleared(app, project, &id)?,
         status: if id.is_empty() { String::new() } else { status_of(&events, &id) },
         reason: state.and_then(|s| s["reason"].as_str()).unwrap_or_default().into(),
         error: if id.is_empty() { String::new() } else { flow::stopped_because(app, project, &id)?.unwrap_or_default() },

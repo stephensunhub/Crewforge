@@ -46,6 +46,11 @@ textarea { resize: none; min-height: 60px; max-height: 180px; line-height: 1.6; 
 .btn.primary:hover:not(:disabled) { background: var(--accent-2); border-color: var(--accent-2); }
 .btn:disabled { opacity: .4; cursor: default; }
 .btn.danger { color: var(--bad); }
+/* 点过、还没做完：转圈代替图标（pending.ts） */
+button[aria-busy="true"] { cursor: progress; opacity: .7; }
+button[aria-busy="true"] > .icon { display: none; }
+button[aria-busy="true"]::before { content: ""; display: inline-block; width: 12px; height: 12px; margin: 0 4px 0 0; vertical-align: -2px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin 0.9s linear infinite; }
+.icon-btn[aria-busy="true"]::before, .link[aria-busy="true"]::before { margin-right: 0; }
 .link { background: none; border: none; color: var(--accent); padding: 0; }
 .link:hover { text-decoration: underline; }
 .hint { font-size: 12px; color: var(--muted); }

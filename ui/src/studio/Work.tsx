@@ -757,6 +757,12 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
         {!running && view.waivers.map((w) => <div key={w} className="note warn">{w}</div>)}
         {!running && view.error && <div className="note bad" style={{ whiteSpace: "pre-wrap" }}>停下了：{view.error}</div>}
         {!running && <Caches found={view.caches} after="再说一句“继续”就接着做" onClear={onClearCaches} />}
+        {!running && view.cleared && view.caches.length === 0 && (
+          <div className="note warn">
+            缓存已经清掉。<b>写好的改动还没有提交，也没有合并。</b>点“继续”，开发确认后系统会提交、检查，通过了再合并；还想交代别的，就在下面直接说。
+            <div><button className="btn primary" onClick={() => void onSend("继续")} title="让开发接着做"><StateIcon name="play" /> 继续</button></div>
+          </div>
+        )}
         {!running && view.diff && <Diff text={view.diff} />}
       </Stream>
       {!running && view.status === "待审" && (
