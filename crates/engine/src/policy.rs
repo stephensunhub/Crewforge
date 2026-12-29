@@ -188,7 +188,42 @@ impl Policy {
 /// 即使在沙箱里也要人确认的命令：提权、向远端推送、远程登录、把下载内容交给 shell、删除家目录或根目录。
 fn is_risky(cmd: &str) -> bool {
     const PATTERNS: &[&str] = &["sudo", "git push", "ssh ", "scp ", "| sh", "| bash", "|sh", "|bash", "rm -rf /", "rm -rf ~", "rm -rf $HOME", "dangerouslyDisableSandbox", "launchctl", "osascript"];
-    PATTERNS.iter().any(|p| cmd.contains(p))
+    PATTERNS.iter().any(|p| cmd.contains(p)) || pushes(cmd)
+}
+
+/// 命令里有没有 `git … push`：中间隔着 `-C 目录`、`-c 设置` 或几个空格也算。用 `-c alias.` 临时起别名的看不出做什么，也算。
+fn pushes(cmd: &str) -> bool {
+    let plain: String = cmd.chars().filter(|c| !matches!(c, '"' | '\'' | '\\')).collect();
+    plain.split(|c: char| matches!(c, ';' | '&' | '|' | '\n' | '(' | ')' | '`')).any(|part| {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        words.iter().enumerate().filter(|(_, w)| w.rsplit('/').next() == Some("git")).any(|(i, _)| {
+            let mut rest = words[i + 1..].iter();
+            while let Some(word) = rest.next() {
+                match *word {
+                    "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--config-env" => {
+                        if rest.next().is_some_and(|v| v.starts_with("alias.")) {
+                            return true;
+                        }
+                    }
+                    option if option.starts_with('-') => {}
+                    command => return command == "push",
+                }
+            }
+            false
+        })
+    })
+}
+
+/// 看起来是查看，但参数能让它写文件或运行别的程序：`git diff --output=文件`、`rg --pre 程序`。
+fn has_unsafe_option(cmd: &str) -> bool {
+    let plain: String = cmd.chars().filter(|c| !matches!(c, '"' | '\'')).collect();
+    let mut words = plain.split_whitespace();
+    let options: &[&str] = match words.next() {
+        Some("git") => &["--output", "--ext-diff"],
+        Some("rg") => &["--pre", "--hostname-bin"],
+        _ => return false,
+    };
+    words.any(|w| options.contains(&w.split('=').next().unwrap_or(w)))
 }
 
 fn is_safe_command(cmd: &str) -> bool {
@@ -204,7 +239,7 @@ fn is_git_dir_note(p: &str) -> bool {
 }
 
 fn is_listed_command(cmd: &str, list: &[&str]) -> bool {
-    if cmd.is_empty() || cmd.contains(SHELL_META) {
+    if cmd.is_empty() || cmd.contains(SHELL_META) || has_unsafe_option(cmd) {
         return false;
     }
     // git -C <目录> 只是换个目录看，等价于去掉这一段再判断（目录可带引号）
@@ -379,6 +414,29 @@ mod tests {
         // 没有沙箱时不放宽；只读模式不受影响
         assert!(matches!(pol().decide("Bash", &json!({"command": "for f in a; do echo $f; done"})), PolicyDecision::Ask(_)));
         assert!(matches!(Policy::read_only("/w").sandboxed().decide("Bash", &json!({"command": "echo $(ls)"})), PolicyDecision::Deny(_)));
+    }
+
+    #[test]
+    fn a_push_is_recognised_however_it_is_written() {
+        let p = Policy::new("/work/proj").sandboxed();
+        for c in ["cd x && git -C /repo push origin main", "git -c a.b=c push", "git  push", "/usr/bin/git --no-pager push", "git -C \"/a\" 'push'", "git -c alias.p=push p"] {
+            assert!(matches!(p.decide("Bash", &json!({"command": c})), PolicyDecision::Ask(_)), "{c}");
+        }
+        for c in ["git -C /repo log && echo push", "git commit -m push; ls", "git stash list | grep push"] {
+            assert!(matches!(p.decide("Bash", &json!({"command": c})), PolicyDecision::Allow(_)), "{c}");
+        }
+    }
+
+    #[test]
+    fn viewing_commands_that_can_write_or_run_programs_are_not_read_only() {
+        let p = Policy::read_only("/w");
+        for c in ["git diff --output=/tmp/x", "git log --output /tmp/x", "git -C /w show \"--output=/tmp/x\"", "git diff --ext-diff", "rg --pre=./run x", "rg --pre ./run x"] {
+            assert!(matches!(p.decide("Bash", &json!({"command": c})), PolicyDecision::Deny(_)), "{c}");
+        }
+        for c in ["git diff --stat", "rg --pretty x", "grep -o x a.txt", "git log --oneline"] {
+            assert!(matches!(p.decide("Bash", &json!({"command": c})), PolicyDecision::Allow(_)), "{c}");
+        }
+        assert!(matches!(pol().decide("Bash", &json!({"command": "git diff --output=/tmp/x"})), PolicyDecision::Ask(_)));
     }
 
     #[test]
