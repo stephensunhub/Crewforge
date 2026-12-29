@@ -240,6 +240,7 @@ button[aria-busy="true"]::before { content: ""; display: inline-block; width: 12
 .splitter { flex: none; width: 6px; margin: 0 -3px; position: relative; z-index: 5; cursor: col-resize; }
 .splitter:hover, body.resizing .splitter { background: color-mix(in srgb, var(--accent) 35%, transparent); }
 body.resizing { cursor: col-resize; user-select: none; }
+body.resizing:has(.across:active) { cursor: row-resize; }
 body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-screen, body.resizing .phone-screen { pointer-events: none; }
 .chat { width: clamp(420px, 40vw, 640px); flex: none; display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-left: 1px solid var(--line); }
 .chat-head { flex: none; padding: 10px 14px 8px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
@@ -346,8 +347,12 @@ body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-scree
 .tools-slot[hidden] { display: none; }
 .tools { width: clamp(420px, 38vw, 820px); min-width: 0; display: flex; flex-direction: column; min-height: 0; background: var(--bg); border-left: 1px solid var(--line); }
 .body-tools .tools-slot { min-width: 360px; }
-.body-tools .center { min-width: 260px; }
-.body-tools .chat { flex: 0 1 auto; width: clamp(340px, 30vw, 560px); min-width: 320px; }
+.middle { display: contents; }
+/* 工具栏开着时三列太挤：需求内容和对话合成一列，上下排 */
+.body-tools .middle { display: flex; flex-direction: column; flex: 1; min-width: 340px; min-height: 0; }
+.body-tools .center { min-height: 120px; }
+.body-tools .chat { width: auto; height: 50%; min-height: 240px; max-height: calc(100% - 160px); border-left: 0; border-top: 1px solid var(--line); }
+.splitter.across { width: auto; height: 6px; margin: -3px 0; cursor: row-resize; }
 .tools-head { display: flex; align-items: center; gap: 4px; flex: none; height: 38px; padding: 0 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .tools-tabs { display: flex; gap: 4px; min-width: 0; overflow-x: auto; }
 .tools-tab { display: flex; align-items: center; border-radius: var(--radius); color: var(--muted); }

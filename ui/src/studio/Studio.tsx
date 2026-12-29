@@ -175,6 +175,27 @@ export default function Studio() {
     bar.addEventListener("pointermove", move);
     bar.addEventListener("pointerup", up);
   };
+  /** 工具栏开着时，对话在需求内容下面；0 是各占一半 */
+  const [chatHeight, setChatHeight] = useState(() => Number(remembered("studio.chatHeight", "0")) || 0);
+  const dragHeight = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const bar = e.currentTarget, column = bar.parentElement!.getBoundingClientRect();
+    bar.setPointerCapture(e.pointerId);
+    document.body.classList.add("resizing");
+    let height = 0;
+    const move = (ev: PointerEvent) => {
+      height = Math.round(Math.min(Math.max(column.bottom - ev.clientY, 240), column.height - 160));
+      setChatHeight(height);
+    };
+    const up = () => {
+      bar.removeEventListener("pointermove", move);
+      bar.removeEventListener("pointerup", up);
+      document.body.classList.remove("resizing");
+      if (height) remember("studio.chatHeight", String(height));
+    };
+    bar.addEventListener("pointermove", move);
+    bar.addEventListener("pointerup", up);
+  };
   /** 代码块里点“在终端运行”的命令；key 每次加一，同一条命令再点也会再跑 */
   const [termRun, setTermRun] = useState<{ key: number; command: string }>({ key: 0, command: "" });
   /** 按“项目/需求或对话”存正在生成的文字 */
@@ -669,6 +690,8 @@ export default function Studio() {
             </div>
           </aside>
         )}
+        {/* 工具栏开着时需求内容和对话上下排，收起时照旧左右排（这层不占位置） */}
+        <div className="middle">
         <main className="center">
           {!chatShown && approvals}
           {!chatShown && questions}
@@ -726,9 +749,11 @@ export default function Studio() {
                 </div>
               )}
         </main>
-        {chatShown && <div className="splitter" onPointerDown={dragger("studio.chatWidth", setChatWidth)} onDoubleClick={() => { setChatWidth(0); remember("studio.chatWidth", "0"); }} title="拖动调整右侧窗口的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整右侧窗口宽度" />}
+        {chatShown && (toolsShown
+          ? <div className="splitter across" onPointerDown={dragHeight} onDoubleClick={() => { setChatHeight(0); remember("studio.chatHeight", "0"); }} title="拖动调整对话窗口的高度，双击恢复默认" role="separator" aria-orientation="horizontal" aria-label="调整对话窗口高度" />
+          : <div className="splitter" onPointerDown={dragger("studio.chatWidth", setChatWidth)} onDoubleClick={() => { setChatWidth(0); remember("studio.chatWidth", "0"); }} title="拖动调整右侧窗口的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整右侧窗口宽度" />)}
         {chatShown && (
-          <aside className="chat" style={chatWidth ? { width: chatWidth } : undefined}>
+          <aside className="chat" style={toolsShown ? (chatHeight ? { height: chatHeight } : undefined) : (chatWidth ? { width: chatWidth } : undefined)}>
             <div className="chat-head">
               {archChat ? (
                 <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? <StateIcon name="spinner" label="执行中" spin /> : "基础设施和总体架构"}</span></div>
@@ -816,6 +841,7 @@ export default function Studio() {
           {questions}
           </aside>
         )}
+        </div>
         {/* 收起时只是隐藏：终端里的进程、打开的标签都留着 */}
         {project && !project.importing && (toolsShown || terminalUsed.current) && <>
           {toolsShown && <div className="splitter" onPointerDown={dragger("studio.toolsWidth", setToolsWidth)} onDoubleClick={() => { setToolsWidth(0); remember("studio.toolsWidth", "0"); }} title="拖动调整工具栏的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整工具栏宽度" />}
