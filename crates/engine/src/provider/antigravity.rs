@@ -102,13 +102,11 @@ pub struct AntigravitySpec {
     /// 命令能访问的域名
     pub domains: Vec<String>,
     pub debugging: Option<Debugging>,
-    /// 要求按这个 JSON Schema 交报告
-    pub schema: Option<String>,
 }
 
 impl AntigravitySpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: default_program(), model: None, read_only: false, writable: Vec::new(), domains: Vec::new(), debugging: None, schema: None }
+        Self { session_id, resume, persona, cwd, program: default_program(), model: None, read_only: false, writable: Vec::new(), domains: Vec::new(), debugging: None }
     }
 
     /// 只对本次会话生效的设置。用户自己 settings.json 里的放行规则仍然叠加，CLI 没有屏蔽的办法。
@@ -139,10 +137,6 @@ impl AntigravitySpec {
             a.push("--model".into());
             a.push(m.into());
         }
-        if let Some(schema) = &self.schema {
-            a.push("--json-schema".into());
-            a.push(schema.clone());
-        }
         if self.resume {
             a.push("--conversation".into());
             a.push(self.session_id.clone());
@@ -168,8 +162,6 @@ pub struct AntigravityParser {
     /// 已经报过开始的工具步骤
     tools: HashSet<u64>,
     last_text: String,
-    /// 要求按格式交报告
-    reporting: bool,
     usage: Option<(u64, u64, u64)>,
     /// 步骤编号在一个会话里递增，但不同会话会重复，加前缀免得记录撞在一起
     prefix: String,
@@ -184,16 +176,9 @@ impl AntigravityParser {
             texts: HashMap::new(),
             tools: HashSet::new(),
             last_text: String::new(),
-            reporting: false,
             usage: None,
             prefix: uuid::Uuid::new_v4().to_string(),
         }
-    }
-
-    /// 要求了格式的，回复是 JSON 报告，不当成说的话。
-    pub fn reporting(mut self, on: bool) -> Self {
-        self.reporting = on;
-        self
     }
 
     pub fn feed(&mut self, line: &str) -> Vec<AgentEvent> {
@@ -202,11 +187,7 @@ impl AntigravityParser {
         match v["event"].as_str() {
             Some("init") => self.session_id = v["conversation_id"].as_str().unwrap_or_default().into(),
             Some("step_update") => self.step(&v["step_update"], &mut out),
-            Some("result") => {
-                let result = self.result(&v["result"]);
-                out.extend(result.structured.iter().flat_map(super::report_events));
-                out.push(AgentEvent::Result(result));
-            }
+            Some("result") => out.push(AgentEvent::Result(self.result(&v["result"]))),
             _ => {}
         }
         out
@@ -231,21 +212,15 @@ impl AntigravityParser {
         let finished = s["state"] != "ACTIVE";
         if kind == "agent_response" {
             if let Some(delta) = s["text_delta"].as_str().filter(|t| !t.is_empty()) {
-                let text = self.texts.entry(index).or_default();
-                text.push_str(delta);
-                if !(self.reporting && text.trim_start().starts_with('{')) {
-                    out.push(AgentEvent::TextDelta(delta.into()));
-                }
+                self.texts.entry(index).or_default().push_str(delta);
+                out.push(AgentEvent::TextDelta(delta.into()));
             }
             if finished
                 && let Some(text) = self.texts.remove(&index)
                 && !text.trim().is_empty()
             {
                 self.last_text = text.clone();
-                // 报告在 result 里还有一份，从那里记
-                if !(self.reporting && serde_json::from_str::<Value>(&text).is_ok_and(|v| v.is_object())) {
-                    out.push(AgentEvent::Text(text));
-                }
+                out.push(AgentEvent::Text(text));
             }
             return;
         }
@@ -296,7 +271,6 @@ impl AntigravityParser {
             is_error,
             subtype: status.to_lowercase(),
             text,
-            structured: r.get("structured_output").filter(|s| self.reporting && s.is_object()).cloned(),
             input_tokens: self.usage.map(|u| u.0),
             output_tokens: self.usage.map(|u| u.1),
             cache_read_tokens: self.usage.map(|u| u.2),
@@ -338,7 +312,7 @@ impl AntigravityProcess {
         let stdout = BufReader::new(child.stdout.take().context("无法获取 stdout")?);
         let stderr = super::StderrTail::collect(child.stderr.take().context("无法获取 stderr")?);
         let registered = child.id().and_then(crate::proc_registry::register);
-        Ok(Self { child, _registered: registered, stdout, pending: VecDeque::new(), parser: AntigravityParser::new(spec.model.clone()).reporting(spec.schema.is_some()), stderr, log, _plugin: plugin })
+        Ok(Self { child, _registered: registered, stdout, pending: VecDeque::new(), parser: AntigravityParser::new(spec.model.clone()), stderr, log, _plugin: plugin })
     }
 
     pub async fn next_event(&mut self) -> Result<Option<AgentEvent>> {
@@ -470,27 +444,6 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join(".agents/plugins/own")).unwrap();
         drop(Plugin::write(tmp.path(), &debugging).unwrap());
         assert!(tmp.path().join(".agents/plugins/own").exists() && !tmp.path().join(PLUGIN).exists());
-    }
-
-    #[test]
-    fn a_report_in_the_asked_format_is_not_shown_as_words() {
-        let mut s = spec(Path::new("/w"), false);
-        s.schema = Some("{格式}".into());
-        assert!(s.args("测", Path::new("/l")).windows(2).any(|w| w == ["--json-schema", "{格式}"]));
-        let mut p = AntigravityParser::new(None).reporting(true);
-        let mut events = Vec::new();
-        for line in [
-            r#"{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"先打开页面"}}"#,
-            r#"{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"{\"cases\":"}}"#,
-            r#"{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"[]}"}}"#,
-            r#"{"event":"result","result":{"status":"SUCCESS","response":"{\"cases\":[]}","structured_output":{"cases":[]}}}"#,
-        ] {
-            events.extend(p.feed(line));
-        }
-        assert_eq!(events[..2], [AgentEvent::TextDelta("先打开页面".into()), AgentEvent::Text("先打开页面".into())]);
-        assert!(matches!(&events[2..4], [AgentEvent::ToolUse { name, input, .. }, AgentEvent::ToolResult { is_error: false, .. }] if name == "StructuredOutput" && *input == json!({"cases": []})), "{events:?}");
-        let AgentEvent::Result(r) = &events[4] else { panic!("{events:?}") };
-        assert_eq!((r.is_error, &r.structured), (false, &Some(json!({"cases": []}))));
     }
 
     #[test]

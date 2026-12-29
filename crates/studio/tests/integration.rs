@@ -478,16 +478,15 @@ async fn an_address_is_ready_when_something_answers() {
 }
 
 impl Fixture {
-    /// 测试角色换成别的引擎；假 CLI 按它自己的事件格式交报告，提示里的用例全部报符合。
+    /// 测试角色换成别的引擎；假 CLI 按 Codex 的事件格式交报告，提示里的用例全部报符合。
     fn tester(&self, engine: &str) {
         let script = r##"#!/usr/bin/env python3
 import json, os, re, sys
 args = sys.argv[1:]
 open('TMP/args', 'a').write(' '.join(args) + '\n=====\n')
 say = lambda v: print(json.dumps(v))
-codex = 'ENGINE' == 'codex'
-asked = sys.stdin.read() if codex else next(a for a in args if a.startswith('--print='))
-schema = json.load(open(args[args.index('--output-schema') + 1])) if codex else json.loads(args[args.index('--json-schema') + 1])
+asked = sys.stdin.read()
+schema = json.load(open(args[args.index('--output-schema') + 1]))
 def strict(s):
     assert s.get('type'), s
     if s['type'] == 'object':
@@ -497,17 +496,12 @@ def strict(s):
 strict(schema)
 report = {'cases': [{'id': i, 'checks': [{'expect': '预期', 'saw': '看到', 'result': '符合'}]} for i in re.findall(r'^## (C-\S+)', asked, re.M)], 'unavailable': ''}
 text = json.dumps(report, ensure_ascii=False)
-if codex:
-    say({'type': 'thread.started', 'thread_id': 't-1'})
-    say({'type': 'item.completed', 'item': {'id': 'item_0', 'type': 'agent_message', 'text': text}})
-    say({'type': 'turn.completed', 'usage': {'input_tokens': 10, 'output_tokens': 2}})
-else:
-    say({'event': 'init', 'conversation_id': 'c-1'})
-    say({'event': 'step_update', 'step_update': {'step_index': 1, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': text}})
-    say({'event': 'result', 'result': {'status': 'SUCCESS', 'response': text, 'structured_output': report}})
+say({'type': 'thread.started', 'thread_id': 't-1'})
+say({'type': 'item.completed', 'item': {'id': 'item_0', 'type': 'agent_message', 'text': text}})
+say({'type': 'turn.completed', 'usage': {'input_tokens': 10, 'output_tokens': 2}})
 "##;
         let path = self.tmp.path().join(format!("fake-{engine}"));
-        std::fs::write(&path, script.replace("TMP", &self.tmp.path().display().to_string()).replace("ENGINE", engine)).unwrap();
+        std::fs::write(&path, script.replace("TMP", &self.tmp.path().display().to_string())).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(self.app.root().join("roles.toml"), format!("[tester]\nengine = \"{engine}\"\nprogram = \"{}\"\n", path.display())).unwrap();
     }
@@ -538,23 +532,16 @@ async fn codex_can_be_the_tester() {
     assert!(f.said("text").is_empty());
 }
 
-/// Antigravity 当测试：网页照测；它的沙箱访问不了本机端口，接口用例开测前就说明，不花钱。
+/// 别的引擎不会测：开测前就说明换谁，不花钱。
 #[tokio::test]
-async fn antigravity_tests_web_pages_and_says_why_not_interfaces() {
+async fn other_engines_are_refused_before_anything_is_spent() {
     let mut f = fixture();
     f.up("up");
-    f.tester("antigravity");
-    let preview = integration::preview(&f.app, &f.project, &all()).await.unwrap();
-    assert!(preview.batches.iter().all(|b| b.feature != "对账"), "{:?}", preview.batches);
-    assert!(preview.blocked.iter().any(|b| b.count == 1 && b.reason.contains("开放接口") && b.reason.contains("Claude 或 Codex")), "{:?}", preview.blocked);
-    f.test(all()).await.unwrap();
-    assert_eq!(f.last().summary, "通过 23，失败 0，判断不了 0");
-    assert_eq!(f.result("C-对账-001"), "");
-    let args = std::fs::read_to_string(f.tmp.path().join("args")).unwrap();
-    assert!(args.contains("--sandbox") && args.contains("mcp(crewforge_test/*)"));
-    assert_eq!((f.said("tool").len(), f.said("text").len()), (3, 0));
-    // Copilot 不会测：说明换谁，不开始
-    f.tester("copilot");
-    let error = f.test(all()).await.unwrap_err().to_string();
-    assert!(error.contains("Copilot") && error.contains("Codex"), "{error}");
+    for engine in ["antigravity", "copilot"] {
+        f.tester(engine);
+        let error = integration::preview(&f.app, &f.project, &all()).await.unwrap_err().to_string();
+        assert!(error.contains(engine) && error.contains("Claude 和 Codex"), "{error}");
+        f.test(all()).await.unwrap_err();
+    }
+    assert!(f.asked().is_empty(), "没有调用模型");
 }

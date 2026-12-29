@@ -3876,7 +3876,7 @@ QA 的测试经验可以被全栈工程师检索。
 
 ### 20.262 集成测试也支持 Codex 和 Antigravity
 
-用户：集成测试也支持 Codex 和 Antigravity。核对的结果、限制和放弃的做法见[决策记录](决策记录/集成测试支持Codex和Antigravity.md)。
+用户：集成测试也支持 Codex 和 Antigravity。核对的结果、限制和放弃的做法见[决策记录](决策记录/集成测试支持Codex.md)。
 
 - `CodexSpec::schema`（`--output-schema`）、`AntigravitySpec::schema`（`--json-schema`）；报告记成和 Claude 一样的 `StructuredOutput`，执行记录里照样显示成逐项核对。格式里每个对象都写了 `additionalProperties: false`，这是 Codex 的要求。
 - 两家的沙箱都开着，只多给测试的临时目录。Antigravity 的沙箱访问不了本机端口：用到后端接口的用例在 `integration::plan` 里就列为测不了，写明换谁，不花钱。Copilot 直接说明不支持。
@@ -3887,3 +3887,10 @@ QA 的测试经验可以被全栈工程师检索。
   - Claude：改了提示后重测 C-账户资产-001、C-撮合规则-001，都通过。
 - 没验证：Codex 的 C-撮合规则-001 在改了提示之后（额度用完）；Antigravity 的 C-图表与行情-002、003（个人额度用完，约 7 天后恢复）；一次测完整的一批；要停启服务的用例。
 - 限制：这两家只有 token 数，没有美元费用。
+
+### 20.263 集成测试只留 Claude 和 Codex
+
+用户：Antigravity 先不接，保证 Claude 和 Codex。理由见[决策记录](决策记录/集成测试支持Codex.md)。
+
+- 撤掉上一节里 Antigravity 的部分。测试角色用别的引擎时，`integration::plan` 直接说明只支持 Claude 和 Codex，不花钱。
+- Antigravity 做开发时调试网页和手机应用（20.259）不变。

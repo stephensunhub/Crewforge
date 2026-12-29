@@ -481,10 +481,6 @@ async fn execute<A: Approver>(
         spec.read_only = read_only;
         spec.writable = sandbox_writable_dirs(worktree);
         spec.domains = unattended_domains(settings);
-        if let Some(dir) = scratch {
-            spec.schema = Some(crate::ai_test::schema());
-            spec.writable.push(dir);
-        }
         spec.debugging = debugging.as_ref().map(|access| Debugging { kind: access.kind(), url: access.url(), token: access.token().to_string() });
         (AgentProcess::Antigravity(AntigravityProcess::spawn(&spec, message).await?), Policy::new(worktree))
     } else {
