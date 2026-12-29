@@ -456,22 +456,27 @@ impl Link {
     async fn attached(&self, session: String, target: &Value) {
         let session = session.as_str();
         let setup = async {
+            // 拦截装好了才能放行
             self.send(Some(session), "Fetch.enable", json!({"patterns": [{"resourceType": "Document"}]})).await?;
-            for domain in ["Page", "DOM", "Runtime", "Network", "Accessibility"] {
-                self.send(Some(session), &format!("{domain}.enable"), json!({})).await?;
-            }
-            // 几个标签页都当作在前台，动画和定时器不会变慢
-            self.send(Some(session), "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
-            let size = *self.size.lock().unwrap();
-            self.measure(session, size).await
+            let rest = async {
+                for domain in ["Page", "DOM", "Runtime", "Network", "Accessibility"] {
+                    self.send(Some(session), &format!("{domain}.enable"), json!({})).await?;
+                }
+                // 几个标签页都当作在前台，动画和定时器不会变慢
+                self.send(Some(session), "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
+                let size = *self.size.lock().unwrap();
+                self.measure(session, size).await
+            };
+            // 页面自己点开的新标签页（target=_blank）放行之前不回应 Page.enable，等它回完再放行就互相等住了。
+            // 放行失败说明标签页已经关了，不用管
+            let (done, _) = tokio::join!(rest, self.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({})));
+            done
         };
         if setup.await.is_err() {
             // 拦截没装上就不能让它加载。关掉失败说明它已经不在了
             let _ = self.send(None, "Target.closeTarget", json!({"targetId": target["targetId"]})).await;
             return;
         }
-        // 标签页可能已经关了，不用管
-        let _ = self.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({})).await;
         // 无痕页里弹出来的也在同一份无痕数据里
         let private = target["browserContextId"].as_str().and_then(|id| self.privates.lock().unwrap().iter().find(|(_, v)| *v == id).map(|(name, _)| name.clone()));
         let tab = Tab { private, number: self.wire.numbers.fetch_add(1, Ordering::Relaxed), session: session.into(), target: target["targetId"].as_str().unwrap_or_default().into() };

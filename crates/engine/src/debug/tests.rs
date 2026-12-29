@@ -426,6 +426,26 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve
             assert_eq!(blocked.as_deref(), Some(ub.as_str()), "{how}");
             c.open(&ua).await?;
         }
+        // 页面里 target=_blank 的链接要真的开出新标签页；指到别处的照样拦
+        for attr in ["target=_blank", "target=_blank rel='noopener noreferrer'"] {
+            c.open(&ua).await?;
+            let before = c.tabs().await.len();
+            eval(c, &format!("document.body.insertAdjacentHTML('beforeend', \"<a id=n {attr} href='{ua}'>n</a>\"), document.getElementById('n').click()").replace("{attr}", attr)).await?;
+            for _ in 0..100 {
+                if c.tabs().await.len() > before { break; }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(c.tabs().await.len(), before + 1, "{attr}");
+        }
+        c.open(&ua).await?;
+        eval(c, &format!("document.body.insertAdjacentHTML('beforeend', \"<a id=away target=_blank href='{ub}'>n</a>\"), document.getElementById('away').click()")).await?;
+        let mut blocked = None;
+        for _ in 0..100 {
+            blocked = c.take_blocked();
+            if blocked.is_some() { break; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(blocked.as_deref(), Some(ub.as_str()), "新标签页指到别处");
         let e = c.open(&format!("{ua}away")).await.unwrap_err().to_string();
         assert!(e.contains("已经拦下：http://127.0.0.1:9/"), "服务端跳转：{e}");
         Ok(())
