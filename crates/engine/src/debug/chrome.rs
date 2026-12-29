@@ -1121,6 +1121,16 @@ impl Chrome {
         self.link.blocked.lock().unwrap().clone()
     }
 
+    /// 沿浏览历史走 `by` 步（-1 后退、1 前进）；那一头没有页面是 false。
+    pub(super) async fn history(&self, by: i64) -> Result<bool> {
+        let history = self.send("Page.getNavigationHistory", json!({})).await?;
+        let at = history["currentIndex"].as_i64().unwrap_or(0) + by;
+        let entry = usize::try_from(at).ok().and_then(|i| history["entries"].get(i)).filter(|e| e["url"] != "about:blank");
+        let Some(entry) = entry else { return Ok(false) };
+        self.act("Page.navigateToHistoryEntry", json!({"entryId": entry["id"]})).await?;
+        Ok(true)
+    }
+
     /// 打开页面，等到加载完；加载时弹了框就先返回。
     pub async fn open(&self, url: &str) -> Result<()> {
         if !self.link.allows(url) {

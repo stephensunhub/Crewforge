@@ -446,6 +446,12 @@ http.server.ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), H).serve
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(blocked.as_deref(), Some(ub.as_str()), "新标签页指到别处");
+        // 单页应用里换了地址，后退回得去
+        c.open(&ua).await?;
+        eval(c, "history.pushState(null, '', '/second')").await?;
+        assert!(c.history(-1).await?);
+        c.settle().await?;
+        assert_eq!(eval(c, "location.pathname").await?, "/");
         let e = c.open(&format!("{ua}away")).await.unwrap_err().to_string();
         assert!(e.contains("已经拦下：http://127.0.0.1:9/"), "服务端跳转：{e}");
         Ok(())

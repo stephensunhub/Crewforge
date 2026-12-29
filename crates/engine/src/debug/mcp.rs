@@ -204,6 +204,7 @@ fn tools() -> Vec<Value> {
         tool("service_stop", "停止产品服务", json!({}), &[]),
         tool("service_logs", "看产品服务的状态和最近的日志", json!({}), &[]),
         tool("browser_open", "在浏览器里打开产品的一个页面", json!({"url": {"type": "string", "description": "产品里的路径，如 /orders?id=1，也可以写完整地址；不写就是首页"}}), &[]),
+        tool("browser_back", "后退一页，和浏览器的后退按钮一样", json!({}), &[]),
         tool("browser_read", "读当前页面：一行一项，每项都有编号，可以按编号操作", json!({}), &[]),
         tool("browser_click", "点击一项；画布、图表里没有编号的，写截图上的位置 x、y", json!({"ref": number, "x": {"type": "number"}, "y": {"type": "number"}}), &[]),
         tool("browser_hover", "把鼠标停在一项或一个位置上，不点", json!({"ref": number, "x": {"type": "number"}, "y": {"type": "number"}}), &[]),
@@ -324,6 +325,17 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
                 c.open(&c.address(path)).await?;
                 c.settle().await?;
                 done(c, "已打开".into()).await
+            })
+            .await
+        }
+        "browser_back" => {
+            host.with_chrome(worktree, async |c| {
+                c.ensure_no_dialog()?;
+                if !c.history(-1).await? {
+                    bail!("前面没有页面了");
+                }
+                c.settle().await?;
+                done(c, "已后退".into()).await
             })
             .await
         }

@@ -35,7 +35,7 @@ const OWN = /^mcp__crewforge__/;
 const DEBUG: Record<string, string> = {
   service_start: "启动产品服务", service_restart: "重启产品服务", service_stop: "停止产品服务", service_logs: "看服务日志",
   browser_open: "打开页面", browser_read: "读页面", browser_click: "点击", browser_hover: "悬停", browser_drag: "拖动", browser_tabs: "标签页", browser_requests: "看接口请求", browser_type: "输入", browser_key: "按键", browser_scroll: "滚动",
-  browser_dialog: "处理弹窗", browser_screenshot: "截图", browser_problems: "看页面报错",
+  browser_back: "后退", browser_dialog: "处理弹窗", browser_screenshot: "截图", browser_problems: "看页面报错",
   app_run: "编译并打开应用", app_read: "读手机界面", app_tap: "点手机", app_type: "手机输入", app_scroll: "手机滚动", app_home: "回手机桌面", app_screenshot: "手机截图", app_logs: "看应用日志",
 };
 /** 工具的中文名字 */

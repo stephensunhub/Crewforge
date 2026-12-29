@@ -335,16 +335,9 @@ impl Host {
                 chrome.close_tab(number.unwrap_or(current)).await
             }
             Go::SwitchTab { number } => chrome.switch_tab(*number),
-            Go::Back | Go::Forward => {
-                let history = chrome.send("Page.getNavigationHistory", json!({})).await?;
-                let at = history["currentIndex"].as_i64().unwrap_or(0) + if matches!(go, Go::Back) { -1 } else { 1 };
-                let entry = usize::try_from(at).ok().and_then(|i| history["entries"].get(i)).filter(|e| e["url"] != "about:blank");
-                match entry {
-                    Some(entry) => chrome.act("Page.navigateToHistoryEntry", json!({"entryId": entry["id"]})).await.map(|_| ()),
-                    // 到头了，和普通浏览器一样没反应
-                    None => Ok(()),
-                }
-            }
+            // 到头了和普通浏览器一样没反应
+            Go::Back => chrome.history(-1).await.map(|_| ()),
+            Go::Forward => chrome.history(1).await.map(|_| ()),
             Go::Dialog { .. } | Go::NewTab { .. } => Ok(()),
         }
     }
