@@ -1,5 +1,6 @@
 //! 人这一边：看手机画面、直接操作、接手。和模型用的是同一台，不排在模型的操作后面。
 
+use super::super::Spot;
 use super::driver::Driver;
 use super::{Phone, PhoneState};
 use crate::debug::{Host, Other, Space, is_person, key, owner_of, project_of};
@@ -108,6 +109,11 @@ impl Host {
         data.hash(&mut hasher);
         let mark = format!("{:016x}", hasher.finish());
         Ok((mark != seen).then(|| Picture { mark, data: data.into(), width: shot["width"].as_f64().unwrap_or(0.0), height: shot["height"].as_f64().unwrap_or(0.0) }))
+    }
+
+    /// 这台手机上手指最近在哪。
+    pub fn phone_pointer(&self, worktree: &Path) -> Result<Option<Spot>> {
+        Ok(self.hands_on(worktree)?.1.spot())
     }
 
     pub async fn touch_phone(&self, worktree: &Path, touch: &Touch) -> Result<()> {

@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { PhonePicture, PhoneTouch, PhoneView, FileChange, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
+import type { Spot, PhonePicture, PhoneTouch, PhoneView, FileChange, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -164,6 +164,8 @@ export const api = {
   /** 比 after 新的一帧：编号和 JPEG 的 base64；几秒没变化是 null */
   browserResize: (projectId: string, workspace: string, width: number, height: number) => invoke<void>("studio_browser_resize", { projectId, workspace, width, height }),
   browserFrame: (projectId: string, workspace: string, after: number) => invoke<[number, string] | null>("studio_browser_frame", { projectId, workspace, after }),
+  browserPointer: (projectId: string, workspace: string) => invoke<Spot | null>("studio_browser_pointer", { projectId, workspace }),
+  phonePointer: (projectId: string, workspace: string) => invoke<Spot | null>("studio_phone_pointer", { projectId, workspace }),
   browserInput: (projectId: string, workspace: string, events: BrowserInput[]) => invoke<void>("studio_browser_input", { projectId, workspace, events }),
   browserCopy: (projectId: string, workspace: string, cut: boolean) => invoke<string>("studio_browser_copy", { projectId, workspace, cut }),
   browserGo: (projectId: string, workspace: string, go: BrowserGo) => invoke<void>("studio_browser_go", { projectId, workspace, go }),

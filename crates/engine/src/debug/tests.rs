@@ -699,6 +699,8 @@ async fn real_chrome_shows_pictures_and_takes_a_persons_input() {
     let mut last = first;
     while let Some((n, _)) = f.host.frame(&dir, last).await.unwrap() { last = n; }
     f.host.input(&dir, &click_at(100.0, 20.0)).await.unwrap();
+    let spot = f.host.pointer(&dir).unwrap().expect("点过就知道点在哪");
+    assert!(spot.n >= 1 && (spot.x, spot.y) == (100.0, 20.0), "{spot:?}");
     let typed = json!([{"kind": "compose", "text": "ni"}, {"kind": "compose", "text": "ni hao"}, {"kind": "insert", "text": "你好"},
         {"kind": "key", "down": true, "key": "a", "code": "KeyA", "virtual_key": 65, "modifiers": 0, "text": "a"}, {"kind": "key", "down": false, "key": "a", "code": "KeyA", "virtual_key": 65, "modifiers": 0, "text": ""}]);
     f.host.input(&dir, &serde_json::from_value::<Vec<Input>>(typed).unwrap()).await.unwrap();
@@ -869,6 +871,9 @@ async fn each_workspace_builds_and_runs_on_its_own_phone() {
     assert!(f.host.phone_picture(&a, &first.mark).await.unwrap().is_none());
     let touch = |json: serde_json::Value| serde_json::from_value::<Touch>(json).unwrap();
     f.host.touch_phone(&a, &touch(json!({"kind": "type", "clear": 2, "text": "李四"}))).await.unwrap();
+    f.host.touch_phone(&a, &touch(json!({"kind": "swipe", "x": 10, "y": 500, "x2": 10, "y2": 100}))).await.unwrap();
+    let spot = f.host.phone_pointer(&a).unwrap().expect("滑过就知道滑在哪");
+    assert!(spot.n >= 1 && (spot.x, spot.y, spot.to) == (10.0, 500.0, Some((10.0, 100.0))), "{spot:?}");
     assert!(f.host.phone_overview(&a).unwrap().person && !f.host.phone_overview(&b).unwrap().person);
     assert!(f.host.wait_for_hands(&a, Duration::ZERO).await.unwrap_err().to_string().contains("提出人正在操作"));
     let began = Instant::now();

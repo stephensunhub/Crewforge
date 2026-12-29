@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, KeyboardEvent, MouseEvent, ReactNode, RefObject, SetStateAction } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
+import { Pointer } from "./Pointer";
 import { Log, MINE, nameOf } from "./Browser";
 import type { PhoneTouch, PhoneView } from "./types";
 import { whileBusy } from "../pending";
@@ -279,6 +280,7 @@ function PhoneScreen({ projectId, workspace, canvas, size, setSize, onError }: {
           if (text) type(text);
         }}
         onPaste={(e) => { e.preventDefault(); const text = e.clipboardData.getData("text/plain"); if (text) type(text); }} />
+      {size && <Pointer kind="touch" width={size.width} height={size.height} read={() => api.phonePointer(projectId, workspace)} />}
       {!size && <div className="browser-loading"><StateIcon name="spinner" label="等画面" spin /></div>}
       {sending && <div className="phone-sending"><StateIcon name="spinner" label="正在送到手机" spin /></div>}
     </div>

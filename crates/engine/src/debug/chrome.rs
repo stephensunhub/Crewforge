@@ -10,6 +10,7 @@
 //!
 //! AI 的标签页只能打开它要测的地址：每个网页请求都先拦下来看，点链接、跳转、新标签页都一样。提出人的不限。
 
+use super::Spot;
 use super::login::BLANK;
 use crate::proc_registry;
 use anyhow::{Context, Result, anyhow, bail};
@@ -156,6 +157,8 @@ struct Link {
     reach: RwLock<Reach>,
     /// 页面多大
     size: Mutex<(u32, u32)>,
+    /// 鼠标最近在哪
+    spot: Mutex<Option<Spot>>,
     /// 最近一次被拦下的地址
     blocked: Mutex<Option<String>>,
     /// 弹着的框，每个标签页最多一个
@@ -325,6 +328,7 @@ impl Link {
             privates: Mutex::default(),
             reach: RwLock::new(Reach::new(sites)),
             size: Mutex::new(SIZE),
+            spot: Mutex::default(),
             blocked: Mutex::new(None),
             dialogs: watch::channel(Vec::new()).0,
             problems: Mutex::default(),
@@ -854,6 +858,9 @@ impl Chrome {
 
     /// 同 [`Chrome::send`]，但期间页面弹了框就不等了：有框时页面不会回应，要先处理它。
     pub(super) async fn act(&self, method: &str, params: Value) -> Result<Option<Value>> {
+        if method == "Input.dispatchMouseEvent" {
+            self.point(params["x"].as_f64().unwrap_or(0.0), params["y"].as_f64().unwrap_or(0.0), params["type"] == "mousePressed");
+        }
         let (session, _) = self.tab()?;
         let mut dialogs = self.link.dialogs.subscribe();
         tokio::select! {
@@ -876,6 +883,14 @@ impl Chrome {
         }
         self.link.send(Some(&dialog.session), "Page.handleJavaScriptDialog", params).await?;
         Ok(dialog)
+    }
+
+    pub(super) fn point(&self, x: f64, y: f64, pressed: bool) {
+        Spot::record(&self.link.spot, x, y, pressed, None);
+    }
+
+    pub fn spot(&self) -> Option<Spot> {
+        *self.link.spot.lock().unwrap()
     }
 
     /// 上次取走之后的报错。

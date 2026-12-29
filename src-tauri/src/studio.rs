@@ -182,7 +182,7 @@ enum Action {
     ArchCompact,
     RunAllCases(cases::Scope),
     AiTest(integration::Ask),
-    IntegrationDraft(String),
+    IntegrationDraft { env: String, comment: String },
     IntegrationEnable,
     FixBug(String),
     Reassess,
@@ -264,7 +264,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
             Action::RunAllCases(scope) => cases::run(&mut app, &target, &scope, &host).await,
             Action::AiTest(ask) => ai_test::run(&mut app, &target, &ask, &host, &host).await,
-            Action::IntegrationDraft(comment) => integration::draft(&mut app, &target, &comment, &host, &host).await,
+            Action::IntegrationDraft { env, comment } => integration::draft(&mut app, &target, &env, &comment, &host, &host).await,
             Action::IntegrationEnable => integration::enable(&mut app, &target, &host).await,
             Action::FixBug(bug) => vibe::fix_bug(&mut app, &target, &bug, &host, &host).await,
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
@@ -851,32 +851,32 @@ pub async fn studio_tidy_apply(handle: AppHandle, studio: State<'_, Studio>, pro
 /// 集成测试：把选中的用例交给测试角色，由 AI 驱动逐条测，和用例不一致的提 bug。给了 case 测这一条，给了 requirement 测这个需求的，都不给测全部。
 /// 和单元测试共用一个“正在执行”（同一项目同时只跑一个）。
 #[tauri::command]
-pub async fn studio_ai_test(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>, left: bool, first: bool) -> Result<()> {
-    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::AiTest(integration::Ask { scope: scope_of(requirement, case), left, first }))
+pub async fn studio_ai_test(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: Option<String>, case: Option<String>, left: bool, first: bool, env: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, ALL_CASES.to_string(), Action::AiTest(integration::Ask { scope: scope_of(requirement, case), left, first, env }))
 }
 
 /// 开测前给人确认的：会测哪几批、哪些测不了和原因、要先登录什么。只运行清单里的检查，不调用模型。
 #[tauri::command]
-pub async fn studio_ai_preview(project_id: String, requirement: Option<String>, case: Option<String>, left: bool) -> Result<integration::Preview> {
+pub async fn studio_ai_preview(project_id: String, requirement: Option<String>, case: Option<String>, left: bool, env: String) -> Result<integration::Preview> {
     let app = data()?;
-    let ask = integration::Ask { scope: scope_of(requirement, case), left, first: false };
+    let ask = integration::Ask { scope: scope_of(requirement, case), left, first: false, env };
     integration::preview(&app, &project(&app, &project_id)?, &ask).await.map_err(text)
 }
 
 /// 人看过了，这条集成用例算通过。
 #[tauri::command]
-pub async fn studio_case_accept(handle: AppHandle, project_id: String, case: String) -> Result<()> {
+pub async fn studio_case_accept(handle: AppHandle, project_id: String, case: String, env: String) -> Result<()> {
     let mut app = data()?;
     let target = project(&app, &project_id)?;
-    ai_test::accept(&mut app, &target, &case).map_err(text)?;
+    ai_test::accept(&mut app, &target, &env, &case).map_err(text)?;
     let _ = handle.emit("studio://changed", ());
     Ok(())
 }
 
 /// 让架构师和测试各写一份集成测试清单（只看不改）。
 #[tauri::command]
-pub async fn studio_integration_draft(handle: AppHandle, studio: State<'_, Studio>, project_id: String, comment: String) -> Result<()> {
-    start(handle, studio.inner().clone(), project_id, REVIEW.to_string(), Action::IntegrationDraft(comment))
+pub async fn studio_integration_draft(handle: AppHandle, studio: State<'_, Studio>, project_id: String, env: String, comment: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, REVIEW.to_string(), Action::IntegrationDraft { env, comment })
 }
 
 /// 确认集成测试清单：写进项目并提交。
@@ -920,9 +920,27 @@ pub async fn studio_bug_close(project_id: String, bug: String) -> Result<()> {
 
 /// 用例页：整个项目的用例，按业务功能分组（读主分支）。
 #[tauri::command]
-pub async fn studio_cases(project_id: String) -> Result<cases::View> {
+pub async fn studio_cases(project_id: String, env: String) -> Result<cases::View> {
     let app = data()?;
-    cases::view(&app, &project(&app, &project_id)?).map_err(text)
+    cases::view_on(&app, &project(&app, &project_id)?, &env).map_err(text)
+}
+
+/// 认可 AI 可以访问这个环境的远程域名。
+#[tauri::command]
+pub async fn studio_integration_confirm(handle: AppHandle, project_id: String, env: String) -> Result<()> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    integration::confirm(&mut app, &target, &env).map_err(text)?;
+    let _ = handle.emit("studio://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn studio_integration_remove(handle: AppHandle, project_id: String, env: String) -> Result<()> {
+    let app = data()?;
+    integration::remove(&project(&app, &project_id)?, &env).await.map_err(text)?;
+    let _ = handle.emit("studio://changed", ());
+    Ok(())
 }
 
 /// 在主目录跑单元测试，记下用例的结果：给了 case 只记这一条，给了 requirement 记这个需求的，都不给是全部。
@@ -1708,6 +1726,18 @@ pub async fn studio_browser_resize(project_id: String, workspace: String, width:
 pub async fn studio_browser_frame(project_id: String, workspace: String, after: u64) -> Result<Option<(u64, String)>> {
     let (host, dir) = debugging(&project_id, &workspace)?;
     Ok(host.frame(&dir, after).await.map_err(text)?.map(|(number, data)| (number, data.to_string())))
+}
+
+#[tauri::command]
+pub async fn studio_browser_pointer(project_id: String, workspace: String) -> Result<Option<debug::Spot>> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.pointer(&dir).map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_phone_pointer(project_id: String, workspace: String) -> Result<Option<debug::Spot>> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.phone_pointer(&dir).map_err(text)
 }
 
 #[tauri::command]

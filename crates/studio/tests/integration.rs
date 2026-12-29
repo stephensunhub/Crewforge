@@ -322,7 +322,7 @@ async fn stopping_half_way_keeps_what_was_tested() {
     // 只测没测过的和没通过的；先测一批看看
     f.up("up");
     f.replies(&[]);
-    let left = Ask { scope: Scope::All, left: true, first: true };
+    let left = Ask { scope: Scope::All, left: true, first: true, env: String::new() };
     f.test(left.clone()).await.unwrap();
     let asked = f.asked().pop().unwrap();
     assert!(asked.contains("## C-下单-001 ") && asked.contains("## C-下单-003 ") && asked.contains("## C-下单-021 ") && !asked.contains("## C-下单-002 "), "{asked}");
@@ -370,12 +370,12 @@ async fn you_can_accept_what_the_ai_could_not_judge() {
     assert!(bugs::view(&f.project).unwrap().is_empty(), "没测完不提 bug");
 
     let summary = f.last().summary;
-    ai_test::accept(&mut f.app, &f.project, "C-下单-001").unwrap();
+    ai_test::accept(&mut f.app, &f.project, "", "C-下单-001").unwrap();
     let item = |f: &Fixture| cases::view(&f.app, &f.project).unwrap().groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-下单-001").unwrap().ai.clone();
     let now = item(&f);
     assert!(now.result == "通过" && now.human && now.note.contains("没看到：老用户自动补一个（本地没有老用户）"), "{now:?}");
     assert_eq!(f.last().summary, summary, "认可一条不改上次测试的概况");
-    assert!(ai_test::accept(&mut f.app, &f.project, "C-下单-001").is_err() && ai_test::accept(&mut f.app, &f.project, "C-没有-001").is_err());
+    assert!(ai_test::accept(&mut f.app, &f.project, "", "C-下单-001").is_err() && ai_test::accept(&mut f.app, &f.project, "", "C-没有-001").is_err());
     let left = integration::preview(&f.app, &f.project, &Ask { left: true, ..one("C-下单-001") }).await;
     assert!(left.unwrap_err().to_string().contains("都通过了"), "只测剩下的时不再测它");
 
@@ -383,10 +383,10 @@ async fn you_can_accept_what_the_ai_could_not_judge() {
     f.test(one("C-下单-001")).await.unwrap();
     let now = item(&f);
     assert!(now.result == "失败" && !now.human && now.note == "预期冻结 100，实际冻结 90" && now.checks.len() == 1, "{now:?}");
-    let error = ai_test::accept(&mut f.app, &f.project, "C-下单-001").unwrap_err().to_string();
+    let error = ai_test::accept(&mut f.app, &f.project, "", "C-下单-001").unwrap_err().to_string();
     assert!(error.contains("B001"), "有没关闭的 bug 不能直接算通过：{error}");
     bugs::close(&f.project, "B001").await.unwrap();
-    ai_test::accept(&mut f.app, &f.project, "C-下单-001").unwrap();
+    ai_test::accept(&mut f.app, &f.project, "", "C-下单-001").unwrap();
     assert_eq!(f.result("C-下单-001"), "通过");
 }
 
@@ -471,7 +471,7 @@ async fn two_roles_draft_the_manifest_and_you_confirm_it() {
     bad["surfaces"][0]["url"] = json!("https://shop.example.com/");
     let reply = |m: &Value| format!("整理好了。\n```json\n{m}\n```");
     f.replies(&[reply(&bad), reply(&good), reply(&other), reply(&good)]);
-    integration::draft(&mut f.app, &f.project, "", &Deny, &Quiet).await.unwrap();
+    integration::draft(&mut f.app, &f.project, "", "", &Deny, &Quiet).await.unwrap();
     let asked = f.asked();
     assert_eq!(asked.len(), 4);
     assert!(asked[1].contains("url 要写本机地址"), "不合格的退回架构师");
@@ -490,7 +490,7 @@ async fn two_roles_draft_the_manifest_and_you_confirm_it() {
     let mut broken = good.clone();
     broken["environments"][0]["ready"][0]["command"] = json!("no-such-tool-crewforge --health");
     f.replies(&[reply(&broken), reply(&broken)]);
-    integration::draft(&mut f.app, &f.project, "换个检查", &Deny, &Quiet).await.unwrap();
+    integration::draft(&mut f.app, &f.project, "", "换个检查", &Deny, &Quiet).await.unwrap();
     let error = integration::enable(&mut f.app, &f.project, &Quiet).await.unwrap_err().to_string();
     assert!(error.contains("运行不了") && error.contains("no-such-tool-crewforge"), "{error}");
     let view = integration::view(&f.app, &f.project).unwrap();

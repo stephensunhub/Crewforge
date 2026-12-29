@@ -389,6 +389,10 @@ impl Chrome {
     /// 把输入框的内容换成 `text`；下拉框是选那一项。
     pub async fn fill(&self, number: usize, text: &str) -> Result<String> {
         let (node, line) = self.target(number).await?;
+        // 填字不经过鼠标，也指给人看填的是哪里。拿不到位置就不指，不影响填
+        if let Ok((x, y)) = self.center(node).await {
+            self.point(x, y, true);
+        }
         let ready = self.call(node, PREPARE_INPUT, json!([text])).await?;
         match ready.as_str() {
             Some("ok") if text.is_empty() => self.press("Backspace").await?,

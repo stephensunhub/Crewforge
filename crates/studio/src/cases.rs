@@ -131,13 +131,18 @@ pub struct BugRef {
 }
 
 pub fn view(app: &AppData, project: &Project) -> Result<View> {
+    view_on(app, project, "")
+}
+
+/// 集成测试的结果看哪个环境的；空是本机。单元测试和环境无关。
+pub fn view_on(app: &AppData, project: &Project, env: &str) -> Result<View> {
     let repo = Repo::open(&project.path)?;
     let events = app.events()?.events;
     let mine = |kind: &str| -> Vec<Event> { events.iter().filter(|e| e.kind == kind && e.project_id.as_deref() == Some(project.id.as_str())).cloned().collect() };
     // 没有层的旧记录（两层混着跑的）、集成层的旧记录不用
     let runs: Vec<Event> = mine(EVENT).into_iter().filter(|e| e.data["layer"] == "unit").collect();
-    let ai_runs = mine(crate::ai_test::EVENT);
-    let judged = crate::ai_test::events_of(app, project)?;
+    let ai_runs = crate::ai_test::on(mine(crate::ai_test::EVENT), env);
+    let judged = crate::ai_test::on(crate::ai_test::events_of(app, project)?, env);
     let ai_last = ai_summary(&ai_runs);
     let ai_batch = crate::ai_test::batch_label(&events, &project.id);
     let integration = crate::integration::view(app, project)?;
@@ -159,7 +164,7 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
     let requirements = ids.into_iter().map(|id| RequirementRef { name: summaries.iter().find(|s| s.id == id).map(|s| s.name.clone()).unwrap_or_default(), id }).collect();
     let bugs = repo.bugs().unwrap_or_default();
     let mut groups: Vec<Group> = Vec::new();
-    let manifest = crate::integration::manifest::load(&project.path).ok().flatten();
+    let manifest = crate::integration::manifest::load(&project.path, env).ok().flatten();
     for (name, path, of) in grouped(&project.path, &cases)? {
         let items = of
             .iter()

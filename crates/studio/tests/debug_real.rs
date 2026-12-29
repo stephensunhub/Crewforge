@@ -226,7 +226,7 @@ async fn real_integration_cases_on_a_copy_of_a_project() {
     let company = app.create_company("示例公司", "").unwrap();
     let project = app.register_project(None, &company.id, Basics { name: "副本", description: "", scope: "" }, Path::new(&copy), false, "").unwrap();
     for id in wanted.split(',') {
-        let ask = integration::Ask { scope: cases::Scope::Case(id.into()), left: false, first: false };
+        let ask = integration::Ask { scope: cases::Scope::Case(id.into()), left: false, first: false, env: String::new() };
         let began = std::time::Instant::now();
         let done = ai_test::run(&mut app, &project, &ask, &Deny::default(), &Quiet).await;
         let events = app.events().unwrap().events;

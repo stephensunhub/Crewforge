@@ -1,6 +1,8 @@
 //! 代劳程序：装进模拟器的一个很小的界面测试（源码在 driver/），替我们读界面、点击、输入、截图。
 //! 用本机的 Xcode 编译，换了 Xcode 或改了源码会重新编译。
 
+use super::super::Spot;
+use std::sync::Mutex;
 use super::simctl::Simctl;
 use crate::proc_registry;
 use anyhow::{Context, Result, bail};
@@ -54,6 +56,8 @@ pub(super) struct Driver {
     port: u16,
     token: String,
     exited: watch::Receiver<bool>,
+    /// 手指最近在哪
+    spot: Mutex<Option<Spot>>,
 }
 
 impl Driver {
@@ -83,7 +87,7 @@ impl Driver {
             drop(registered);
             tell.send_replace(true);
         });
-        let driver = Self { group, port, token, exited };
+        let driver = Self { group, port, token, exited, spot: Mutex::default() };
         let deadline = Instant::now() + READY;
         while driver.talk(&json!({"do": "ping"}), Duration::from_secs(5)).await.is_err() {
             if !driver.is_alive() {
@@ -116,6 +120,10 @@ impl Driver {
 
     /// 做一个动作。没有回应的就结束它，下次用时重新启动。
     pub async fn ask(&self, ask: Value) -> Result<Value> {
+        if matches!(ask["do"].as_str(), Some("tap" | "press" | "swipe")) {
+            let at = |name: &str| ask[name].as_f64();
+            Spot::record(&self.spot, at("x").unwrap_or(0.0), at("y").unwrap_or(0.0), true, at("x2").zip(at("y2")));
+        }
         match self.talk(&ask, ANSWER).await {
             Ok(reply) => match reply["error"].as_str() {
                 Some(e) if e.contains("keyboard focus") => bail!("现在没有正在输入的地方"),
@@ -127,6 +135,10 @@ impl Driver {
                 Err(e.context("模拟器没有回应，应用可能卡住了。重新运行应用再试"))
             }
         }
+    }
+
+    pub fn spot(&self) -> Option<Spot> {
+        *self.spot.lock().unwrap()
     }
 
     pub fn stop(&self) {

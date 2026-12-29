@@ -113,6 +113,8 @@ pub struct Bug {
     pub name: String,
     pub case: String,
     pub status: String,
+    /// 在哪个环境发现的；本机不写
+    pub env: String,
     pub path: PathBuf,
 }
 
@@ -280,6 +282,7 @@ impl Repo {
                     name,
                     case: markdown::header(&text, "用例").into(),
                     status: markdown::header(&text, "状态").into(),
+                    env: markdown::header(&text, "环境").into(),
                     path,
                 })
             })

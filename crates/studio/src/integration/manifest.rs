@@ -6,7 +6,33 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
+/// 本机环境的清单
 pub const FILE: &str = "integration-tests.json";
+
+/// 环境的清单文件；`env` 是空指本机，别的环境按名字各一份 `integration-tests.<名字>.json`。
+pub fn file(env: &str) -> String {
+    if env.is_empty() { FILE.into() } else { format!("integration-tests.{env}.json") }
+}
+
+/// 环境名会拼进文件名。
+pub fn check_name(env: &str) -> Result<()> {
+    if env.trim() != env || env.is_empty() || env == "本机" || env.chars().count() > 20 || env.contains(['/', '\\', '.', ':']) || env.chars().any(char::is_control) {
+        bail!("环境名要在 20 字以内，不能是“本机”，不能带 / \\ . :");
+    }
+    Ok(())
+}
+
+/// 项目里除本机以外登记了哪些环境。
+pub fn targets(root: &Path) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok()?.file_name().to_str()?.strip_prefix("integration-tests.")?.strip_suffix(".json").map(str::to_string))
+        .filter(|n| check_name(n).is_ok())
+        .collect();
+    found.sort();
+    found
+}
 /// 端的种类和给人看的叫法
 pub const KINDS: &[(&str, &str)] = &[("web", "网页"), ("api", "后端接口"), ("cli", "命令行"), ("mobile", "手机应用"), ("desktop", "桌面应用")];
 /// 现在 AI 能测的
@@ -34,6 +60,15 @@ pub struct Manifest {
     /// 项目自己的规矩，原样放进提示
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<String>,
+    /// 这份清单的地址不在本机。本机那份不能写
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote: bool,
+    /// 这个环境不测的：业务功能名或用例编号 → 原因
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skip: BTreeMap<String, String>,
+    /// 整理时查不到、要提出人回答的问题；有没答的就不能启用
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
 }
 
 /// 产品要跑成什么样。
@@ -106,6 +141,13 @@ impl Manifest {
         found
     }
 
+    /// 清单里不在本机的域名；要提出人在这台电脑上确认过才会访问。
+    pub fn hosts(&self) -> Vec<String> {
+        let urls = self.surfaces.iter().map(|s| &s.url).chain(self.environments.iter().flat_map(|e| &e.ready).map(|r| &r.http));
+        let found: BTreeSet<String> = urls.filter(|u| !u.is_empty() && !is_local(u)).filter_map(|u| host(u).map(str::to_string)).collect();
+        found.into_iter().collect()
+    }
+
     pub fn surface(&self, name: &str) -> Option<&Surface> {
         self.surfaces.iter().find(|s| s.name == name)
     }
@@ -123,12 +165,13 @@ impl Manifest {
     }
 }
 
-/// 项目里的清单；还没有是 None。
-pub fn load(root: &Path) -> Result<Option<Manifest>> {
-    match std::fs::read_to_string(root.join(FILE)) {
-        Ok(text) => Ok(Some(serde_json::from_str(&text).with_context(|| format!("{FILE} 格式有误"))?)),
+/// 项目里某个环境的清单；还没有是 None。
+pub fn load(root: &Path, env: &str) -> Result<Option<Manifest>> {
+    let name = file(env);
+    match std::fs::read_to_string(root.join(&name)) {
+        Ok(text) => Ok(Some(serde_json::from_str(&text).with_context(|| format!("{name} 格式有误"))?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e).with_context(|| format!("无法读取 {FILE}")),
+        Err(e) => Err(e).with_context(|| format!("无法读取 {name}")),
     }
 }
 
@@ -179,6 +222,13 @@ pub fn features(root: &Path) -> Vec<String> {
 
 /// 不运行就看得出来的问题。
 pub fn problems(m: &Manifest, root: &Path) -> Vec<String> {
+    // 还有要问提出人的：先拿去问，答完再查
+    if !m.missing.is_empty() {
+        return Vec::new();
+    }
+    // 远程的网页地址要加密：账号会在上面输
+    let reachable = |url: &str| is_local(url) || (m.remote && url.starts_with("https://") && host(url).is_some());
+    let wanted = if m.remote { "本机或 https" } else { "本机" };
     let mut found = Vec::new();
     let mut names = |what: &str, list: Vec<&String>| {
         let mut seen = BTreeSet::new();
@@ -201,9 +251,14 @@ pub fn problems(m: &Manifest, root: &Path) -> Vec<String> {
         for r in &e.ready {
             if r.name.trim().is_empty() || r.http.is_empty() == r.command.trim().is_empty() {
                 found.push(format!("环境 {} 的检查 {:?}：要写 name，http 和 command 写且只写一个", e.name, r.name));
-            } else if !r.http.is_empty() && !is_local(&r.http) {
-                found.push(format!("环境 {} 的检查 {}：{} 不是本机地址，集成测试只测本机", e.name, r.name, r.http));
+            } else if !r.http.is_empty() && !reachable(&r.http) {
+                found.push(format!("环境 {} 的检查 {}：{} 不是{wanted}地址", e.name, r.name, r.http));
+            } else if m.remote && !r.command.is_empty() {
+                found.push(format!("环境 {} 的检查 {}：远程环境只能用 http 检查，系统不在远程环境上跑命令", e.name, r.name));
             }
+        }
+        if m.remote && !e.version.is_empty() {
+            found.push(format!("环境 {}：远程环境不写 version", e.name));
         }
     }
     for s in &m.surfaces {
@@ -213,8 +268,11 @@ pub fn problems(m: &Manifest, root: &Path) -> Vec<String> {
         if !m.environments.iter().any(|e| e.name == s.environment) {
             found.push(format!("端 {}：environment 写的 {:?} 不在 environments 里", s.name, s.environment));
         }
-        if ["web", "api"].contains(&s.kind.as_str()) && !is_local(&s.url) {
-            found.push(format!("端 {}：url 要写本机地址，现在是 {:?}", s.name, s.url));
+        if m.remote && s.kind != "web" {
+            found.push(format!("端 {}：远程环境现在只支持网页", s.name));
+        }
+        if ["web", "api"].contains(&s.kind.as_str()) && !reachable(&s.url) {
+            found.push(format!("端 {}：url 要写{wanted}地址，现在是 {:?}", s.name, s.url));
         }
         for a in s.accounts.iter().filter(|a| !m.accounts.iter().any(|x| x.name == **a)) {
             found.push(format!("端 {}：账号 {a} 不在 accounts 里", s.name));
@@ -247,8 +305,12 @@ pub fn problems(m: &Manifest, root: &Path) -> Vec<String> {
             found.push(format!("cases 里 {feature} 没写在哪个端测"));
         }
     }
-    if m.surfaces.len() > 1 {
-        let left: Vec<&String> = known.iter().filter(|f| !m.cases.contains_key(*f)).collect();
+    for name in m.skip.keys().filter(|n| !known.contains(n) && !ids.contains(*n)) {
+        found.push(format!("skip 里的 {name} 不是 docs/用例/ 下的业务功能，也不是用例编号"));
+    }
+    // 远程环境要逐个说清测不测，不按“只有一个端”默认全测
+    if m.surfaces.len() > 1 || m.remote {
+        let left: Vec<&String> = known.iter().filter(|f| !m.cases.contains_key(*f) && !m.skip.contains_key(*f)).collect();
         if !left.is_empty() {
             found.push(format!("这些业务功能没写在哪个端测：{}", left.iter().map(|f| f.as_str()).collect::<Vec<_>>().join("、")));
         }

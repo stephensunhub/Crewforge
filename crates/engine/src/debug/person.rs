@@ -1,5 +1,6 @@
 //! 人这一边：用自己的标签页，也能看 AI 的、直接操作、接手。不排在模型的操作后面。
 
+use super::Spot;
 use super::chrome::{Chrome, Dialog, Refs};
 use super::{Host, ServiceState, Space, is_person, key, owner_of, project_of};
 use anyhow::{Context, Result, bail};
@@ -222,6 +223,11 @@ impl Host {
         let (space, chrome) = self.browser(worktree)?;
         space.watch();
         chrome.frame(after).await
+    }
+
+    /// 这个主人的鼠标最近在哪。
+    pub fn pointer(&self, worktree: &Path) -> Result<Option<Spot>> {
+        Ok(self.browser(worktree)?.1.spot())
     }
 
     /// 人的操作，按顺序送进页面。

@@ -304,3 +304,6 @@ export type PhoneTouch =
   | { kind: "swipe"; x: number; y: number; x2: number; y2: number }
   | { kind: "type"; /** 先往回删几个字 */ clear: number; text: string }
   | { kind: "home" };
+
+/** 最近一次鼠标或手指在哪（画面坐标）；n 是按下过几次，to 是滑动的终点 */
+export interface Spot { n: number; x: number; y: number; to: [number, number] | null }

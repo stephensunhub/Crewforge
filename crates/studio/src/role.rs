@@ -84,7 +84,8 @@ impl Role {
 }
 
 pub(crate) fn is_protected(path: &str) -> bool {
-    matches!(path, "unit-tests.json" | "integration-tests.json" | "dev-service.json" | "dev-mobile.json" | "knowledge-map.json" | "knowledge-baseline.json" | "links-baseline.json" | "quality-gates.json")
+    // 各环境的集成测试清单决定 AI 能访问哪里
+    (path.starts_with("integration-tests.") && path.ends_with(".json") && !path.contains('/')) || matches!(path, "unit-tests.json" | "integration-tests.json" | "dev-service.json" | "dev-mobile.json" | "knowledge-map.json" | "knowledge-baseline.json" | "links-baseline.json" | "quality-gates.json")
         || ["agent-playbook/", "scripts/", ".githooks/", ".github/", "rules/"].iter().any(|p| path.starts_with(p))
 }
 

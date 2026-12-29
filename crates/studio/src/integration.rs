@@ -25,10 +25,25 @@ const REFUSED: &str = "integration_refused";
 const BATCH: usize = 20;
 const CHECK_LIMIT: Duration = Duration::from_secs(60);
 
+/// 提出人确认过某个环境可以访问哪些远程域名（只记在这台电脑上）
+const CONFIRMED: &str = "env_hosts_confirmed";
+
+/// 本机以外登记了的一个环境。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Target {
+    pub name: String,
+    pub urls: Vec<String>,
+    /// 还没在这台电脑上确认过的远程域名
+    pub unconfirmed: Vec<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct View {
-    /// 项目里已经有清单
+    /// 项目里已经有本机的清单
     pub ready: bool,
+    pub targets: Vec<Target>,
+    /// 等你确认的草稿、或刚没整理成的，是哪个环境的；本机是空
+    pub draft_env: String,
     /// 起草、验证没成，或清单读不出来的原因
     pub error: String,
     /// 等你确认的
@@ -49,12 +64,48 @@ pub fn view(app: &AppData, project: &Project) -> Result<View> {
         let drafted = events.iter().rev().take_while(|e| e.kind != ENABLED).find(|e| e.kind == DRAFTED);
         view.draft = drafted.and_then(|e| serde_json::from_value(e.data["manifest"].clone()).ok());
         view.compared = drafted.and_then(|e| serde_json::from_value(e.data["compared"].clone()).ok());
+        view.draft_env = env_of(e);
     }
-    match manifest::load(&project.path) {
+    match manifest::load(&project.path, "") {
         Ok(found) => view.ready = found.is_some(),
         Err(e) => view.error = format!("{e:#}"),
     }
+    for name in manifest::targets(&project.path) {
+        match manifest::load(&project.path, &name) {
+            Ok(Some(m)) => view.targets.push(Target { urls: m.surfaces.iter().map(|s| s.url.clone()).filter(|u| !u.is_empty()).collect(), unconfirmed: unconfirmed(app, project, &name, &m)?, name }),
+            Ok(None) => {}
+            Err(e) => view.error = format!("{e:#}"),
+        }
+    }
     Ok(view)
+}
+
+/// 事件里记的环境；没有的是本机。
+pub(crate) fn env_of(e: &Event) -> String {
+    e.data["env"].as_str().unwrap_or_default().to_string()
+}
+
+fn unconfirmed(app: &AppData, project: &Project, env: &str, m: &Manifest) -> Result<Vec<String>> {
+    let events = app.events()?.events;
+    let last = events.iter().rev().find(|e| e.kind == CONFIRMED && e.project_id.as_deref() == Some(project.id.as_str()) && env_of(e) == env);
+    let known: Vec<String> = last.and_then(|e| serde_json::from_value(e.data["hosts"].clone()).ok()).unwrap_or_default();
+    Ok(m.hosts().into_iter().filter(|h| !known.contains(h)).collect())
+}
+
+/// 你确认可以让 AI 访问这个环境的域名。清单里换了域名要重新确认。
+pub fn confirm(app: &mut AppData, project: &Project, env: &str) -> Result<()> {
+    let m = manifest::load(&project.path, env)?.with_context(|| format!("没有环境“{env}”"))?;
+    app.append_event(CONFIRMED, Some(&project.id), json!({"env": env, "hosts": m.hosts()}))?;
+    remember_logins(app.root(), project)
+}
+
+/// 删掉一个本机以外的环境。
+pub async fn remove(project: &Project, env: &str) -> Result<()> {
+    manifest::check_name(env)?;
+    let file = manifest::file(env);
+    crate::session::git(&project.path, &["rm", "-q", "--", &file]).await?;
+    crate::session::git(&project.path, &["commit", "-q", "-m", &format!("删掉集成测试环境：{env}"), "--", &file]).await?;
+    Ok(())
 }
 
 // ---- 测什么 ----
@@ -67,11 +118,13 @@ pub struct Ask {
     pub left: bool,
     /// 只测第一批，看看花费再说
     pub first: bool,
+    /// 在哪个环境测；空是本机
+    pub env: String,
 }
 
 impl From<Scope> for Ask {
     fn from(scope: Scope) -> Self {
-        Ask { scope, left: false, first: false }
+        Ask { scope, left: false, first: false, env: String::new() }
     }
 }
 
@@ -109,6 +162,8 @@ pub struct Preview {
     pub blocked: Vec<Blocked>,
     /// 开测前你要先在浏览器里登录好的
     pub logins: Vec<Login>,
+    /// 这个环境还没确认过的域名；有的话别的都没查
+    pub unconfirmed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -126,6 +181,14 @@ pub struct Shown {
 }
 
 pub async fn preview(app: &AppData, project: &Project, ask: &Ask) -> Result<Preview> {
+    if !ask.env.is_empty()
+        && let Some(m) = manifest::load(&project.path, &ask.env)?
+    {
+        let unconfirmed = unconfirmed(app, project, &ask.env, &m)?;
+        if !unconfirmed.is_empty() {
+            return Ok(Preview { batches: Vec::new(), blocked: Vec::new(), logins: Vec::new(), unconfirmed });
+        }
+    }
     let plan = plan(app, project, &project.path, ask).await?;
     let mut logins = Vec::new();
     for s in plan.manifest.surfaces.iter().filter(|s| s.kind == "web" && plan.batches.iter().any(|b| b.surfaces.contains(&s.name))) {
@@ -134,18 +197,28 @@ pub async fn preview(app: &AppData, project: &Project, ask: &Ask) -> Result<Prev
         }
     }
     let batches = plan.batches.iter().map(|b| Shown { feature: b.feature.clone(), surfaces: b.surfaces.clone(), count: b.cases.len() }).collect();
-    Ok(Preview { batches, blocked: plan.blocked, logins })
+    Ok(Preview { batches, blocked: plan.blocked, logins, unconfirmed: Vec::new() })
 }
 
 /// 挑出要测的，一个业务功能一批，太多才拆；端不支持、没写在哪测、环境没起来的不进批次，写明原因。`root`：读哪里的用例和清单。
 pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> Result<Plan> {
-    let manifest = manifest::load(root)?.context("还没有集成测试清单：先在“业务用例”页让架构师和测试整理一份，写明产品有哪些端、怎么算启动好了")?;
+    let manifest = manifest::load(root, &ask.env)?.context("还没有集成测试清单：先在“业务用例”页让架构师和测试整理一份，写明产品有哪些端、怎么算启动好了")?;
+    if ask.env.is_empty() && manifest.remote {
+        bail!("本机的清单不能指向远程环境：远程的另建一个环境");
+    }
+    if !manifest.missing.is_empty() {
+        bail!("环境“{}”还有没回答的问题：{}", ask.env, manifest.missing.join("；"));
+    }
+    let new = unconfirmed(app, project, &ask.env, &manifest)?;
+    if !new.is_empty() {
+        bail!("环境“{}”的域名还没确认过：{}。在开测弹窗里确认", ask.env, new.join("、"));
+    }
     let guides = manifest::guides(&manifest, root)?;
     let engine = crate::role::load_config(app.root(), Role::Tester)?.engine;
     if !matches!(engine.as_str(), "claude" | "codex") {
         bail!("集成测试只支持 Claude 和 Codex，测试角色现在用的是 {engine}：请在“模型”页换一个");
     }
-    let results = if ask.left { crate::ai_test::events_of(app, project)? } else { Vec::new() };
+    let results = if ask.left { crate::ai_test::on(crate::ai_test::events_of(app, project)?, &ask.env) } else { Vec::new() };
     let mut batches: Vec<Batch> = Vec::new();
     let mut blocked: Vec<Blocked> = Vec::new();
     let mut block = |reason: String, env: Option<&Environment>| match blocked.iter_mut().find(|b| b.reason == reason) {
@@ -163,9 +236,13 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
             if ask.left && crate::ai_test::latest(&results, &case.id).result == crate::ai_test::PASSED {
                 continue;
             }
+            if let Some(why) = manifest.skip.get(&case.id).or_else(|| manifest.skip.get(&feature)) {
+                block(format!("这个环境不测“{feature}”的一些用例：{why}"), None);
+                continue;
+            }
             let surfaces = manifest.places(&feature, &case.id, &case.surfaces);
             if surfaces.is_empty() {
-                block(format!("“{feature}”没写在哪个端测（在 {} 的 cases 里加上，或在用例里写“端：”）", manifest::FILE), None);
+                block(format!("“{feature}”没写在哪个端测（在 {} 的 cases 里加上，或在用例里写“端：”）", manifest::file(&ask.env)), None);
                 continue;
             }
             if let Some(unknown) = surfaces.iter().find(|s| manifest.surface(s).is_none()) {
@@ -268,22 +345,33 @@ fn kind() -> twin::Kind<Manifest> {
     twin::Kind { what: "集成测试清单", source: "文档", purpose: "integration_draft", fields: fields(), problems: manifest::problems, differences: manifest::differences }
 }
 
-/// 架构师和测试各自读文档写一份，系统比对，再给你确认。只看不改；没成只记原因、返回 Ok。
-pub async fn draft<A: Approver>(app: &mut AppData, project: &Project, comment: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
-    let first = brief(app, project, comment, true)?;
-    let second = brief(app, project, comment, false)?;
+/// 架构师和测试各自读文档写一份，系统比对，再给你确认。只看不改；没成只记原因、返回 Ok。`env`：哪个环境，空是本机。
+pub async fn draft<A: Approver>(app: &mut AppData, project: &Project, env: &str, comment: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    if !env.is_empty() {
+        manifest::check_name(env)?;
+    }
+    let first = brief(app, project, env, comment, true)?;
+    let second = brief(app, project, env, comment, false)?;
     match twin::draft(app, project, &kind(), &first, &second, approver, observer).await? {
-        Ok(made) => app.append_event(DRAFTED, Some(&project.id), json!({"manifest": made.found, "error": "", "compared": made.compared}))?,
-        Err(error) => app.append_event(DRAFT_FAILED, Some(&project.id), json!({"error": error}))?,
+        Ok(made) => app.append_event(DRAFTED, Some(&project.id), json!({"env": env, "manifest": made.found, "error": "", "compared": made.compared}))?,
+        Err(error) => app.append_event(DRAFT_FAILED, Some(&project.id), json!({"env": env, "error": error}))?,
     }
     observer.changed();
     Ok(())
 }
 
-/// 你确认了：检查命令都运行得起来（产品没起来没关系），再写进项目并提交。
+/// 你确认了：检查命令都运行得起来（产品没起来没关系），再写进项目并提交。确认的同时认可清单里的远程域名。
 pub async fn enable(app: &mut AppData, project: &Project, observer: &dyn Observer) -> Result<()> {
+    let view = view(app, project)?;
+    let env = view.draft_env;
     let result = async {
-        let found = view(app, project)?.draft.context("没有等你确认的集成测试清单")?;
+        let found = view.draft.context("没有等你确认的集成测试清单")?;
+        if !found.missing.is_empty() {
+            bail!("还有没回答的问题，回答后重新整理");
+        }
+        if env.is_empty() && found.remote {
+            bail!("本机的清单不能指向远程环境：远程的另建一个环境");
+        }
         let problems = manifest::problems(&found, &project.path);
         if !problems.is_empty() {
             bail!("清单和现在的项目对不上了，请重新整理：\n- {}", problems.join("\n- "));
@@ -295,26 +383,55 @@ pub async fn enable(app: &mut AppData, project: &Project, observer: &dyn Observe
                 bail!("检查“{}”的命令运行不了：{}\n{}", r.name, r.command, crate::implement::tail(&out.text));
             }
         }
-        twin::install(project, manifest::FILE, &found, "接入集成测试清单：写明有哪些端、怎么算启动好了").await?;
-        app.append_event(ENABLED, Some(&project.id), json!({"manifest": found}))
+        let message = if env.is_empty() { "接入集成测试清单：写明有哪些端、怎么算启动好了".to_string() } else { format!("接入集成测试环境：{env}") };
+        twin::install(project, &manifest::file(&env), &found, &message).await?;
+        app.append_event(ENABLED, Some(&project.id), json!({"env": env, "manifest": found}))?;
+        if !env.is_empty() {
+            confirm(app, project, &env)?;
+        }
+        Ok(())
     }
     .await;
     if let Err(e) = &result {
-        app.append_event(REFUSED, Some(&project.id), json!({"error": format!("{e:#}")}))?;
+        app.append_event(REFUSED, Some(&project.id), json!({"env": env, "error": format!("{e:#}")}))?;
     }
     observer.changed();
     result
 }
 
 /// `history`：带上上一份没通过的原因（只给架构师）。
-fn brief(app: &AppData, project: &Project, comment: &str, history: bool) -> Result<String> {
-    let before = events_of(app, project)?.into_iter().rev().find(|e| e.kind == REFUSED || e.kind == ENABLED).filter(|e| history && e.kind == REFUSED);
-    let before = before.map(|e| format!("\n\n上一份清单没通过，原因：\n{}", e.data["error"].as_str().unwrap_or_default())).unwrap_or_default();
-    let comment = if comment.trim().is_empty() { String::new() } else { format!("\n\n提出人的意见：{comment}") };
+fn brief(app: &AppData, project: &Project, env: &str, comment: &str, history: bool) -> Result<String> {
+    let events = events_of(app, project)?;
+    let same = || events.iter().rev().filter(|e| env_of(e) == env);
+    let before = same().find(|e| e.kind == REFUSED || e.kind == ENABLED).filter(|e| history && e.kind == REFUSED);
+    let mut before = before.map(|e| format!("\n\n上一份清单没通过，原因：\n{}", e.data["error"].as_str().unwrap_or_default())).unwrap_or_default();
+    let comment = if comment.trim().is_empty() { String::new() } else { format!("\n\n提出人的意见和说明：{comment}") };
     let features = manifest::features(&project.path);
     let features = if features.is_empty() { "还没有用例，cases 不写。".to_string() } else { format!("业务功能有：{}，每个都要写。", features.join("、")) };
+    let what = if env.is_empty() {
+        "请把项目文档里的约定整理成一份集成测试清单，说的是本机环境。".to_string()
+    } else {
+        // 上一版草稿带着：提出人是一点点补充的，之前答过的不能丢
+        if let Some(last) = same().take_while(|e| e.kind != ENABLED).find(|e| e.kind == DRAFTED) {
+            before.push_str(&format!("\n\n这个环境上一版的草稿（按提出人新的说明修改，答过的问题从 missing 里去掉）：\n```json\n{}\n```", serde_json::to_string_pretty(&last.data["manifest"])?));
+        } else if let Some(now) = manifest::load(&project.path, env)? {
+            before.push_str(&format!("\n\n这个环境现在的清单：\n```json\n{}\n```", serde_json::to_string_pretty(&now)?));
+        }
+        if let Some(local) = manifest::load(&project.path, "")? {
+            before.push_str(&format!("\n\n本机环境的清单，供参考（同一个界面的端用同样的名字，用例里写的“端：”才对得上）：\n```json\n{}\n```", serde_json::to_string_pretty(&local)?));
+        }
+        format!(
+            "请为另一个测试环境“{env}”整理一份集成测试清单。地址、账号怎么来、能做什么、哪些用例在上面不能测，以项目文档和提出人的说明为准。\
+             文档和说明里查不到的不要猜，写进 missing：一项一个问题，写成提出人能直接回答的话；有 missing 时其余能写的照写。\n\
+             另外的字段：\n\
+             - remote：地址不在本机时写 true。这时只支持 web 端；url 和 ready 的 http 要是 https；ready 只能用 http，不写 command 和 version；账号只用 register、login。\n\
+             - skip：对象，这个环境上不测的业务功能名或用例编号 → 原因。远程环境上需要停启服务、改配置、查库、登录服务器的，或会影响同一台机器上别的东西的，都写进来；每个业务功能要么在 cases 里，要么在 skip 里。\n\
+             - rules：写明这个环境上不许做什么。\n\
+             - missing：见上。\n\n"
+        )
+    };
     Ok(format!(
-        "以后集成测试由 AI 测试员对照用例操作真实的产品，系统在开测前先检查产品起没起来。请把项目文档里的约定整理成一份集成测试清单。只看不改任何文件，不要启动产品，不要运行测试。\n\n\
+        "以后集成测试由 AI 测试员对照用例操作真实的产品，系统在开测前先检查产品起没起来。{what}只看不改任何文件，不要启动产品，不要运行测试，不要访问远程环境。\n\n\
          读这些：总体设计（docs/技术设计/总体设计.md）技术栈表里“集成测试”一行和它的说明、技术地图（docs/技术地图.md）的命令一节、docs/用例/ 里每份用例的前置和步骤，和它们指到的启动脚本、测试说明。\
          项目里可能已经有人这样测过：找一找讲怎么操作产品、怎么读结果、踩过哪些坑的说明（docs/、rules/、.claude/skills/ 等目录，包括它们引用的文件），逐份打开看过再决定写不写进 guides。\n\n\
          回复最后用一个 ```json 代码块写清单。{}\n\n{features}\
@@ -350,9 +467,44 @@ fn phone(data_root: &Path, project: &Project, root: &Path) -> Result<()> {
 }
 
 /// 集成测试用的标签页和虚拟 iPhone，都放在专用工作区名下。登记浏览器能打开的地址，返回它的目录（不一定已经建了）。
+/// AI 只能打开正在测的那个环境的地址；没在测是本机的。
 pub fn tools(data_root: &Path, project: &Project) -> Result<PathBuf> {
-    let sites = manifest::load(&project.path)?.map(|m| m.sites()).unwrap_or_default();
+    let env = std::fs::read_to_string(running_file(data_root, project)).unwrap_or_default();
+    let sites = manifest::load(&project.path, &env)?.map(|m| m.sites()).unwrap_or_default();
     let dir = crewforge_engine::workspace::WorkspaceManager::new(data_root).worktree_path(&project.path, crate::session::AI_TEST);
     crewforge_engine::debug::host(data_root)?.set_sites(&dir, &sites)?;
+    remember_logins(data_root, project)?;
     Ok(dir)
+}
+
+fn running_file(data_root: &Path, project: &Project) -> PathBuf {
+    data_root.join(format!("integration-env-{}", project.id))
+}
+
+/// 开始、结束在某个环境上测。
+pub(crate) fn testing_on(data_root: &Path, project: &Project, env: &str) -> Result<()> {
+    let file = running_file(data_root, project);
+    if env.is_empty() {
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    } else {
+        std::fs::write(&file, env)?;
+    }
+    tools(data_root, project).map(|_| ())
+}
+
+/// 浏览器只替登记过的地址记登录。各环境的都记下来，换环境测不用重新登录。
+/// 登记在一个没人用的工作区名下，所以不放宽 AI 能打开的地址。
+fn remember_logins(data_root: &Path, project: &Project) -> Result<()> {
+    let mut sites = Vec::new();
+    for env in std::iter::once(String::new()).chain(manifest::targets(&project.path)) {
+        // 读不出来的那份在界面上有提示，这里跳过
+        if let Ok(Some(m)) = manifest::load(&project.path, &env) {
+            sites.extend(m.sites());
+        }
+    }
+    let dir = crewforge_engine::workspace::WorkspaceManager::new(data_root).worktree_path(&project.path, "integration-logins");
+    crewforge_engine::debug::host(data_root)?.set_sites(&dir, &sites)
 }

@@ -137,24 +137,29 @@ pub struct Verdict {
 }
 
 /// 人看过了，算通过：AI 有的项在本地测不了，重测多少次都是“判断不了”。之后 AI 再测，以新的结果为准。
-pub fn accept(app: &mut AppData, project: &Project, case: &str) -> Result<()> {
+pub fn accept(app: &mut AppData, project: &Project, env: &str, case: &str) -> Result<()> {
     let repo = crewforge_store::repo::Repo::open(&project.path)?;
     if !repo.cases()?.iter().any(|c| c.id == case && c.kind == crewforge_store::repo::CaseKind::Integration) {
         bail!("主分支上没有集成用例 {case}");
     }
-    let now = latest(&events_of(app, project)?, case);
+    let now = latest(&on(events_of(app, project)?, env), case);
     if now.result == PASSED {
         bail!("{case} 已经是通过");
     }
-    if let Some(bug) = repo.bugs()?.iter().find(|b| b.status != "已关闭" && crate::bugs::mentions_case(&b.case, case)) {
+    if let Some(bug) = repo.bugs()?.iter().find(|b| b.status != "已关闭" && b.env == env && crate::bugs::mentions_case(&b.case, case)) {
         bail!("{case} 还有没关闭的 {}：是误报就先在 bug 页关掉它", bug.id);
     }
     let note = if now.result.is_empty() { "你看过，认可通过".to_string() } else { format!("你看过，认可通过。之前是{}：{}", now.result, now.note) };
-    app.append_event(ACCEPTED, Some(&project.id), json!({"results": {case: {"result": PASSED, "note": note}}}))
+    app.append_event(ACCEPTED, Some(&project.id), json!({"env": env, "results": {case: {"result": PASSED, "note": note}}}))
 }
 
 pub(crate) fn events_of(app: &AppData, project: &Project) -> Result<Vec<Event>> {
     Ok(app.events()?.events.into_iter().filter(|e| (e.kind == EVENT || e.kind == ACCEPTED) && e.project_id.as_deref() == Some(project.id.as_str())).collect())
+}
+
+/// 只要这个环境的记录：各环境的结果互不相干。
+pub(crate) fn on(events: Vec<Event>, env: &str) -> Vec<Event> {
+    events.into_iter().filter(|e| integration::env_of(e) == env).collect()
 }
 
 /// 正在测第几批：“第 2 / 8 批：退款（用户端网页），12 条”；这一批已经有结果了是空。
@@ -168,8 +173,10 @@ pub async fn run<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, a
     let id = uuid::Uuid::new_v4().to_string();
     let mut planned = 0;
     let outcome = test(app, project, ask, &id, &mut planned, approver, observer).await;
+    // 之后打开的浏览器回到本机的地址
+    integration::testing_on(app.root(), project, "")?;
     if let Err(e) = &outcome {
-        app.append_event(EVENT, Some(&project.id), json!({"scope": ask.scope.to_json(), "run": id, "planned": planned, "error": format!("{e:#}")}))?;
+        app.append_event(EVENT, Some(&project.id), json!({"env": ask.env, "scope": ask.scope.to_json(), "run": id, "planned": planned, "error": format!("{e:#}")}))?;
     }
     observer.changed();
     outcome
@@ -192,6 +199,7 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, id: 
         std::fs::remove_dir_all(&scratch)?;
     }
     std::fs::create_dir_all(&scratch)?;
+    integration::testing_on(app.root(), project, &ask.env)?;
     let of = batches.len();
     for (n, batch) in batches.iter().enumerate() {
         // 第一批刚查过；后面的批次隔了很久，产品可能已经停了
@@ -217,10 +225,10 @@ async fn test<A: Approver>(app: &mut AppData, project: &Project, ask: &Ask, id: 
             let dir = mobile.dir.trim_matches('/').trim_start_matches("./").to_string();
             versions.insert(PHONE.into(), git(&worktree, &["rev-parse", &format!("HEAD:{}", if dir == "." { "" } else { &dir })]).await?.trim().to_string());
         }
-        let done = one(app, project, &manifest, &guides, &versions, batch, &worktree, &base, &scratch, approver, observer).await?;
+        let done = one(app, project, &ask.env, &manifest, &guides, &versions, batch, &worktree, &base, &scratch, approver, observer).await?;
         let results: BTreeMap<_, _> = done.verdicts.into_iter().map(|(id, v)| (id, json!({"result": v.result, "note": v.note, "checks": v.checks, "conflict": v.conflict}))).collect();
         app.append_event(EVENT, Some(&project.id), json!({
-            "scope": ask.scope.to_json(), "run": id, "planned": *planned, "results": results, "versions": versions, "cost_usd": done.cost, "bugs": done.bugs, "left_out": left_out,
+            "env": ask.env, "scope": ask.scope.to_json(), "run": id, "planned": *planned, "results": results, "versions": versions, "cost_usd": done.cost, "bugs": done.bugs, "left_out": left_out,
         }))?;
         observer.changed();
         if let Some(why) = done.down {
@@ -248,8 +256,8 @@ struct Done {
 
 /// 测一批。
 #[allow(clippy::too_many_arguments)]
-async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manifest, guides: &str, versions: &BTreeMap<String, String>, batch: &Batch, worktree: &Path, base: &str, scratch: &Path, approver: &A, observer: &dyn Observer) -> Result<Done> {
-    let instruction = instruction(manifest, guides, batch, scratch);
+async fn one<A: Approver>(app: &mut AppData, project: &Project, env: &str, manifest: &Manifest, guides: &str, versions: &BTreeMap<String, String>, batch: &Batch, worktree: &Path, base: &str, scratch: &Path, approver: &A, observer: &dyn Observer) -> Result<Done> {
+    let instruction = instruction(env, manifest, guides, batch, scratch);
     let has = |kind: &str| batch.surfaces.iter().any(|s| manifest.surface(s).is_some_and(|s| s.kind == kind));
     let (browser, phone) = (has("web"), has("mobile"));
     let request = Request { project, target: AI_TEST, role: Role::Tester, instruction: &instruction, mode: Mode::Test { browser, phone }, purpose: "ai_test" };
@@ -282,7 +290,7 @@ async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manif
         verdicts.retain(|_, v| v.result != UNSURE);
     }
     // 产品没换过，上次通过、这次不符合：两次里有一次看错了，先不当成产品的问题
-    let before = events_of(app, project)?;
+    let before = on(events_of(app, project)?, env);
     for (id, v) in verdicts.iter_mut().filter(|(_, v)| v.result == FAILED) {
         let Some(case) = batch.cases.iter().find(|c| &c.id == id) else { continue };
         let envs: Vec<&str> = manifest.places(&batch.feature, id, &case.surfaces).iter().filter_map(|s| manifest.surface(s)).flat_map(|s| [Some(s.environment.as_str()), (s.kind == "mobile").then_some(PHONE)]).flatten().collect();
@@ -300,7 +308,7 @@ async fn one<A: Approver>(app: &mut AppData, project: &Project, manifest: &Manif
             Some(crate::bugs::Finding { case: &case.id, title: &case.title, result: v.result, note: &v.note })
         })
         .collect();
-    let bugs = crate::bugs::record_findings(project, &findings, &scratch.to_string_lossy()).await?;
+    let bugs = crate::bugs::record_findings(project, env, &findings, &scratch.to_string_lossy()).await?;
     Ok(Done { verdicts, cost: out.result.cost_usd, bugs, down })
 }
 
@@ -318,9 +326,10 @@ const MOBILE: &str = "手机应用：像用户一样在虚拟 iPhone 上操作�
 const API: &str = "后端接口：它的用户就是调用它的程序，所以用真实的请求来测。向正在运行的服务发请求（curl 等），核对返回的状态和内容；用例要看账目、记录的，再查数据库或消息，只查不改。\
 要验证被拒绝的情况，就照用例发不合规则的请求。每条都写清楚发了什么、返回了什么。不要用单元测试、直接调用内部代码代替。";
 
-fn instruction(manifest: &Manifest, guides: &str, batch: &Batch, scratch: &Path) -> String {
+fn instruction(env: &str, manifest: &Manifest, guides: &str, batch: &Batch, scratch: &Path) -> String {
     let surfaces: Vec<_> = batch.surfaces.iter().filter_map(|s| manifest.surface(s)).collect();
     let has = |kind: &str| surfaces.iter().any(|s| s.kind == kind);
+    let remote = if manifest.remote { format!("- 这次测的是远程环境“{env}”，不是本机：只在页面上操作；不停启服务、不改服务配置、不查库、不登录服务器、不跑部署命令。要做这些才能核对的项写“没看到”并说明。测试说明里讲本机怎么操作服务的内容，在这里不适用。\n") } else { String::new() };
     let how: String = [(has("web"), WEB), (has("mobile"), MOBILE), (has("api"), API)].iter().filter(|(on, _)| *on).map(|(_, text)| format!("- {text}\n")).collect();
     let places: String = surfaces
         .iter()

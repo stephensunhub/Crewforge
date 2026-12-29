@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
+import { Pointer } from "./Pointer";
 import type { BrowserGo, BrowserInput, BrowserView } from "./types";
 
 /** 我自己的标签页归在这个名下（和 debug/chrome.rs 的 PERSON 一致） */
@@ -365,6 +366,8 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
           if (text) void send({ kind: "insert", text });
         }}
         onPaste={(e) => { e.preventDefault(); const text = e.clipboardData.getData("text/plain"); if (text) void send({ kind: "insert", text }); }} />
+      {/* 我自己的页面有真的鼠标指着；AI 的要另外画 */}
+      {!fill && <Pointer kind="mouse" width={WIDTH} height={HEIGHT} read={() => api.browserPointer(projectId, workspace)} />}
       {!ready && <div className="browser-loading"><StateIcon name="spinner" label="等画面" spin /></div>}
     </div>
   );

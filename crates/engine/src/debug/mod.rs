@@ -43,6 +43,23 @@ const GONE: &str = ".gone-";
 /// 项目共用的那份浏览器数据
 const SHARED: &str = "shared";
 
+/// 最近一次鼠标或手指在哪：画面上看不出 AI 点了哪里，由界面另外画。
+/// `n` 是按下过几次；`to` 是滑动的终点。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Spot {
+    pub n: u64,
+    pub x: f64,
+    pub y: f64,
+    pub to: Option<(f64, f64)>,
+}
+
+impl Spot {
+    fn record(at: &Mutex<Option<Spot>>, x: f64, y: f64, pressed: bool, to: Option<(f64, f64)>) {
+        let mut at = at.lock().unwrap();
+        *at = Some(Spot { n: at.map_or(0, |s| s.n) + u64::from(pressed), x, y, to });
+    }
+}
+
 /// 产品服务现在怎么样。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]

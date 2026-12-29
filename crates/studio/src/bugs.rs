@@ -30,6 +30,8 @@ pub struct BugItem {
     pub name: String,
     /// 挂的用例编号
     pub case: String,
+    /// 在哪个环境发现的；本机是空
+    pub env: String,
     pub status: String,
     /// 仓库内相对路径
     pub path: String,
@@ -61,7 +63,7 @@ pub fn view(project: &Project) -> Result<Vec<BugItem>> {
         .map(|b| {
             let text = std::fs::read_to_string(&b.path).unwrap_or_default();
             let body = text.lines().skip_while(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\n").trim().to_string();
-            BugItem { path: b.path.strip_prefix(&project.path).unwrap_or(&b.path).to_string_lossy().into_owned(), id: b.id, name: b.name, case: b.case, status: b.status, body, fix: None }
+            BugItem { path: b.path.strip_prefix(&project.path).unwrap_or(&b.path).to_string_lossy().into_owned(), id: b.id, name: b.name, case: b.case, env: b.env, status: b.status, body, fix: None }
         })
         .collect();
     items.sort_by_key(|b| (b.status == CLOSED, std::cmp::Reverse(b.id.clone())));
@@ -153,12 +155,12 @@ pub struct Finding<'a> {
 
 /// 按 AI 集成测试的结果提 bug、关 bug（主分支，逐个提交）：失败的提 bug 或在已有的没关闭的 bug 上补记录（待验证的退回未修复）；
 /// 通过的把这条用例没关闭的 bug 关掉；判断不了的不动。返回新建或改动了的 bug 编号。
-pub async fn record_findings(project: &Project, findings: &[Finding<'_>], evidence: &str) -> Result<Vec<String>> {
+pub async fn record_findings(project: &Project, env: &str, findings: &[Finding<'_>], evidence: &str) -> Result<Vec<String>> {
     let repo = Repo::open(&project.path)?;
     let when = now().await;
     let mut touched = Vec::new();
     for f in findings {
-        let open: Vec<_> = repo.bugs()?.into_iter().filter(|b| b.status != CLOSED && mentions_case(&b.case, f.case)).collect();
+        let open: Vec<_> = repo.bugs()?.into_iter().filter(|b| b.status != CLOSED && b.env == env && mentions_case(&b.case, f.case)).collect();
         match f.result {
             crate::ai_test::FAILED => {
                 if let Some(bug) = open.first() {
@@ -174,9 +176,10 @@ pub async fn record_findings(project: &Project, findings: &[Finding<'_>], eviden
                     let path = project.path.join("docs/bug").join(format!("{id}-{}.md", file_name_part(f.title)));
                     std::fs::create_dir_all(path.parent().context("bug 路径无效")?)?;
                     let text = format!(
-                        "# {id} {title}\n用例：{case}\n状态：{OPEN}\n\n## 现象\n\n{note}\n\n## 记录\n\n- {when} 集成测试（AI）发现：{note}（截图和日志：{evidence}）\n",
+                        "# {id} {title}\n用例：{case}\n状态：{OPEN}\n{at}\n## 现象\n\n{note}\n\n## 记录\n\n- {when} 集成测试（AI）发现：{note}（截图和日志：{evidence}）\n",
                         title = f.title,
                         case = f.case,
+                        at = if env.is_empty() { String::new() } else { format!("环境：{env}\n") },
                         note = f.note
                     );
                     std::fs::write(&path, text)?;
