@@ -30,12 +30,13 @@ const GUIDE: &str = "这些工具操作你这个工作区自己的产品和设�
 - 编号来自最近一次读到的内容，变了要重新读。核对文字和数字用读的，看布局、颜色时才截图。\n\
 - 不要用命令自己另起服务、模拟器或浏览器代替。";
 /// 浏览器是大家共用的
-const SHARED_GUIDE: &str = "\n- 浏览器整个项目共用，标签页各归各的：你只看得到、只操作自己的。登录是共享的，提出人和别的需求也在用：已经登录的直接用，不要去清数据；要退出或换账号才能测的，测完登录回原来的账号。";
+const SHARED_GUIDE: &str = "\n- 浏览器整个项目共用，标签页各归各的：你只看得到、只操作自己的。登录是共享的，提出人和别的需求也在用：已经登录的直接用，不要退出、换账号或清数据；产品还没有人登录时，可以登录一个测试账号留给大家用。\n\
+- 要登录别的账号、注册新用户、测退出登录或清数据，用无痕标签页：browser_tabs 的 new 写 private，值是你起的名字，如 A。同一个名字的几个标签页共用一份数据，不同名字互不相通，一开始都没有登录。这一轮结束就全部关掉，数据不留。";
 const WEB_GUIDE: &str = "\n网页：service_start 启动服务 → browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。\n\
 - 改完代码：有热更新的直接重读；改了依赖或配置用 service_restart。服务起不来先看它给的日志，缺依赖就自己安装。";
 /// 集成测试：产品已经在运行，不归这里启动
 const TEST_GUIDE: &str = "\n网页：browser_open 打开页面 → browser_read 读内容 → 按编号点击、输入 → 再读一遍核对。\n\
-- 几个账户同时登录、前后台联动时，用 browser_tabs 开几个标签页来回切。登录状态按网址分开，同一个网址只能登录一个账户。";
+- 几个账户同时登录、前后台联动时，每个账户开一个不同名字的无痕标签页，用 browser_tabs 来回切。";
 const PHONE_GUIDE: &str = "\n手机应用：app_run 编译、装进本工作区的虚拟 iPhone 并打开 → app_read 读界面 → 按编号点、输入 → 再读一遍核对。\n\
 - 改完代码要再 app_run 一次才看得到。编译要几十秒到几分钟，先把要改的改完再编译；没编译过先看它给的错误，缺依赖就自己安装。\n\
 - 系统弹窗（比如要通知权限）也在 app_read 里，要先处理。";
@@ -197,7 +198,7 @@ fn tools() -> Vec<Value> {
         tool("browser_key", "按键，作用在光标所在处", json!({"key": {"type": "string", "description": "如 Enter、Escape、ArrowDown、Shift+Tab、Meta+a"}}), &["key"]),
         tool("browser_scroll", "滚动大半屏", json!({"direction": {"type": "string", "enum": ["down", "up"]}, "ref": {"type": "integer", "description": "要滚的是页面里带滚动条的区域时，写其中一项的编号"}}), &["direction"]),
         tool("browser_dialog", "处理页面弹出的提示框、确认框、输入框", json!({"accept": {"type": "boolean", "description": "true 是确定，false 是取消"}, "text": {"type": "string", "description": "输入框要填的内容"}}), &["accept"]),
-        tool("browser_tabs", "标签页：list 列出，new 新开（可带 url），switch 换到某个，close 关掉某个", json!({"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "tab": {"type": "integer", "description": "标签页编号，switch 和 close 要写"}, "url": {"type": "string", "description": "new 时打开的路径或地址"}}), &["action"]),
+        tool("browser_tabs", "标签页：list 列出，new 新开（可带 url），switch 换到某个，close 关掉某个", json!({"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "tab": {"type": "integer", "description": "标签页编号，switch 和 close 要写"}, "url": {"type": "string", "description": "new 时打开的路径或地址"}, "private": {"type": "string", "description": "new 时写一个名字（如 A）就开成无痕的：同名的共用一份数据，和共享的登录、别的名字都不通"}}), &["action"]),
         tool("browser_screenshot", "截当前看得见的画面，用来看布局、颜色和画布", json!({}), &[]),
         tool("browser_problems", "看上次查看以后的控制台报错和失败的请求", json!({}), &[]),
         tool("app_run", "编译手机应用，装进本工作区的虚拟 iPhone 并打开；已经开着就换成新编译的。没编译过时返回输出", json!({}), &[]),
@@ -375,13 +376,17 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
                 let what = match text("action")? {
                     "list" => {
                         let tabs = c.tabs().await;
-                        let current = tabs.last().map_or(0, |t| t.0);
-                        return Ok(Reply::Text(tabs.iter().map(|(n, url, title)| format!("[{n}] {title}　{url}{}", if *n == current { "　← 现在" } else { "" })).collect::<Vec<_>>().join("\n")));
+                        let current = tabs.last().map_or(0, |t| t.number);
+                        return Ok(Reply::Text(tabs.iter().map(|t| format!("[{}] {}　{}{}{}", t.number, t.title, t.url, t.private.as_ref().map(|p| format!("　无痕 {p}")).unwrap_or_default(), if t.number == current { "　← 现在" } else { "" })).collect::<Vec<_>>().join("\n")));
                     }
                     "new" => {
-                        let number = c.new_tab().await?;
+                        let private = args["private"].as_str().map(str::trim).filter(|p| !p.is_empty());
+                        let number = match private {
+                            Some(name) => c.new_private_tab(name).await?,
+                            None => c.new_tab().await?,
+                        };
                         c.open(&c.address(args["url"].as_str().unwrap_or_default())).await?;
-                        format!("新开了 {number} 号")
+                        format!("新开了 {number} 号{}", private.map(|p| format!("（无痕 {p}）")).unwrap_or_default())
                     }
                     "switch" => {
                         let number = tab()?;

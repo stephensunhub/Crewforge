@@ -5,6 +5,9 @@
 //! [`Browser`] 是进程，数据和登录大家共用。[`Chrome`] 是其中一个主人的那几个标签页：提出人，或一个工作区里的 AI。
 //! 标签页归谁在它出现时就定了：点链接、脚本开的归开它的那一页的主人，新开的归要开的人。
 //!
+//! 标签页可以是无痕的：写一个名字，同名的共用一份数据，和大家的、和别的名字的都不通。AI 的在这一轮执行结束时
+//! 连数据一起关掉，提出人的关完最后一个就清掉。
+//!
 //! AI 的标签页只能打开它要测的地址：每个网页请求都先拦下来看，点链接、跳转、新标签页都一样。提出人的不限。
 
 use super::login::BLANK;
@@ -88,6 +91,17 @@ struct Tab {
     session: String,
     /// 标签页的编号，也是它主框架的编号
     target: String,
+    /// 无痕的名字；普通的是 None
+    private: Option<String>,
+}
+
+/// 一个打开着的标签页，给界面和模型看。
+#[derive(Debug, Clone)]
+pub(super) struct Shown {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub private: Option<String>,
 }
 
 type Answer = std::result::Result<Value, String>;
@@ -133,6 +147,8 @@ struct Link {
     events: broadcast::Sender<Event>,
     /// 打开着的标签页，最后一个是当前的
     tabs: watch::Sender<Vec<Tab>>,
+    /// 无痕的名字 → 它那份数据在 Chrome 里的编号
+    privates: Mutex<HashMap<String, String>>,
     reach: RwLock<Reach>,
     /// 最近一次被拦下的地址
     blocked: Mutex<Option<String>>,
@@ -272,6 +288,20 @@ impl Wire {
     fn is_open(&self) -> bool {
         self.waiting.lock().unwrap().is_some()
     }
+
+    /// 清掉这几份无痕数据，里面的标签页一起关。
+    fn forget_private(self: &Arc<Self>, ids: Vec<String>) {
+        let wire = self.clone();
+        // 应用正在退出时没有运行环境，Chrome 跟着退出，无痕的本来就不存盘
+        if let Ok(now) = tokio::runtime::Handle::try_current() {
+            now.spawn(async move {
+                for id in ids {
+                    // 浏览器已经关了就没有了
+                    let _ = wire.send(None, "Target.disposeBrowserContext", json!({"browserContextId": id})).await;
+                }
+            });
+        }
+    }
 }
 
 impl Link {
@@ -281,6 +311,7 @@ impl Link {
             owner: owner.into(),
             events: broadcast::channel(256).0,
             tabs: watch::channel(Vec::new()).0,
+            privates: Mutex::default(),
             reach: RwLock::new(Reach::new(sites)),
             blocked: Mutex::new(None),
             dialog: watch::channel(None).0,
@@ -298,7 +329,19 @@ impl Link {
     }
 
     fn detached(&self, session: &str) {
-        self.tabs.send_modify(|tabs| tabs.retain(|t| t.session != session));
+        let mut last = None;
+        self.tabs.send_modify(|tabs| {
+            if let Some(at) = tabs.iter().position(|t| t.session == session) {
+                let gone = tabs.remove(at);
+                last = gone.private.filter(|name| tabs.iter().all(|t| t.private.as_ref() != Some(name)));
+            }
+        });
+        // 提出人的和普通浏览器一样，关完最后一个数据就没了；AI 的留到这一轮结束，中途还能再开
+        if self.owner == PERSON
+            && let Some(id) = last.and_then(|name| self.privates.lock().unwrap().remove(&name))
+        {
+            self.wire.forget_private(vec![id]);
+        }
         self.dialog.send_if_modified(|d| d.take_if(|d| d.session == session).is_some());
     }
 
@@ -397,7 +440,9 @@ impl Link {
         }
         // 标签页可能已经关了，不用管
         let _ = self.send(Some(session), "Runtime.runIfWaitingForDebugger", json!({})).await;
-        let tab = Tab { number: self.wire.numbers.fetch_add(1, Ordering::Relaxed), session: session.into(), target: target["targetId"].as_str().unwrap_or_default().into() };
+        // 无痕页里弹出来的也在同一份无痕数据里
+        let private = target["browserContextId"].as_str().and_then(|id| self.privates.lock().unwrap().iter().find(|(_, v)| *v == id).map(|(name, _)| name.clone()));
+        let tab = Tab { private, number: self.wire.numbers.fetch_add(1, Ordering::Relaxed), session: session.into(), target: target["targetId"].as_str().unwrap_or_default().into() };
         self.tabs.send_modify(|tabs| tabs.push(tab));
     }
 
@@ -426,14 +471,32 @@ impl Link {
         reach.origins.is_empty() || reach.origins.iter().any(|o| same_origin(url, o))
     }
 
-    /// 新开一个标签页并换过去，返回编号。
-    async fn new_tab(&self) -> Result<u64> {
+    /// 这个名字的无痕数据，没有就新开一份。
+    async fn private(&self, name: &str) -> Result<String> {
+        let had = self.privates.lock().unwrap().get(name).cloned();
+        if let Some(id) = had {
+            return Ok(id);
+        }
+        // 控制的连接断了就清掉，不会留在 Chrome 里
+        let made = self.send(None, "Target.createBrowserContext", json!({"disposeOnDetach": true})).await?;
+        let id = made["browserContextId"].as_str().context("浏览器没有开出无痕标签页")?.to_string();
+        self.privates.lock().unwrap().insert(name.into(), id.clone());
+        self.send(None, "Browser.setDownloadBehavior", json!({"behavior": "deny", "browserContextId": id})).await?;
+        Ok(id)
+    }
+
+    /// 新开一个标签页并换过去，返回编号。`private` 是无痕的名字。
+    async fn new_tab(&self, private: Option<&str>) -> Result<u64> {
         let _one = self.wire.one.lock().await;
         let mut tabs = self.tabs.subscribe();
         *self.wire.opening.lock().unwrap() = Some(self.owner.clone());
         // 中途放弃也要收回，不然之后的标签页会算到它名下
         let _back = Opening(&self.wire);
-        let target = self.send(None, "Target.createTarget", json!({"url": "about:blank"})).await?["targetId"].as_str().unwrap_or_default().to_string();
+        let mut params = json!({"url": "about:blank"});
+        if let Some(name) = private {
+            params["browserContextId"] = json!(self.private(name).await?);
+        }
+        let target = self.send(None, "Target.createTarget", params).await?["targetId"].as_str().unwrap_or_default().to_string();
         let ready = tokio::time::timeout(ANSWER, tabs.wait_for(|tabs| tabs.iter().any(|t| t.target == target))).await;
         let number = ready.context("新标签页没有打开")?.context("浏览器已经关闭")?.iter().find(|t| t.target == target).map(|t| t.number);
         number.context("新标签页没有打开")
@@ -568,7 +631,7 @@ impl Browser {
     pub async fn open_for(self: &Arc<Self>, owner: &str, sites: &[String]) -> Result<Chrome> {
         let link = if owner == PERSON { self.person.clone() } else { Link::new(&self.wire, owner, sites) };
         if link.tabs.borrow().is_empty() {
-            link.new_tab().await?;
+            link.new_tab(None).await?;
         }
         Ok(Chrome { browser: self.clone(), link, refs: Mutex::default(), casting: Default::default() })
     }
@@ -621,15 +684,15 @@ impl Chrome {
         *self.link.reach.write().unwrap() = Reach::new(sites);
     }
 
-    /// 打开着的标签页：编号、网址、标题，最后一个是当前的。
-    pub(super) async fn tabs(&self) -> Vec<(u64, String, String)> {
-        let open: Vec<(u64, String)> = self.link.tabs.borrow().iter().map(|t| (t.number, t.target.clone())).collect();
+    /// 打开着的标签页，最后一个是当前的。
+    pub(super) async fn tabs(&self) -> Vec<Shown> {
+        let open: Vec<(u64, String, Option<String>)> = self.link.tabs.borrow().iter().map(|t| (t.number, t.target.clone(), t.private.clone())).collect();
         let mut found = Vec::new();
-        for (number, target) in open {
+        for (number, target, private) in open {
             // 正好在关的跳过
             if let Ok(info) = self.whole("Target.getTargetInfo", json!({"targetId": target})).await {
                 let text = |name: &str| info["targetInfo"][name].as_str().unwrap_or_default().to_string();
-                found.push((number, text("url"), text("title")));
+                found.push(Shown { number, url: text("url"), title: text("title"), private });
             }
         }
         found
@@ -650,7 +713,21 @@ impl Chrome {
 
     /// 新开一个标签页并换过去，返回编号。
     pub(super) async fn new_tab(&self) -> Result<u64> {
-        self.link.new_tab().await
+        self.link.new_tab(None).await
+    }
+
+    /// 同上，但是无痕的。
+    pub(super) async fn new_private_tab(&self, name: &str) -> Result<u64> {
+        self.link.new_tab(Some(name)).await
+    }
+
+    /// 关掉自己全部的无痕标签页，数据不留。马上就不算数了，下一轮用同样的名字是新的一份。
+    pub(super) fn end_private(&self) {
+        let ids: Vec<String> = self.link.privates.lock().unwrap().drain().map(|(_, id)| id).collect();
+        if !ids.is_empty() {
+            self.link.tabs.send_modify(|tabs| tabs.retain(|t| t.private.is_none()));
+            self.link.wire.forget_private(ids);
+        }
     }
 
     /// 关掉自己的全部标签页，不再用了。数据是大家的，不动。
@@ -660,6 +737,7 @@ impl Chrome {
             // 已经关了的不用管
             let _ = tokio::time::timeout(GRACE, self.whole("Target.closeTarget", json!({"targetId": target}))).await;
         }
+        self.end_private();
     }
 
     pub(super) async fn close_tab(&self, number: u64) -> Result<()> {
@@ -686,9 +764,9 @@ impl Chrome {
         self.browser.whole(method, params).await
     }
 
-    /// 在每个标签页里算一个值；不回应的跳过。
+    /// 在每个标签页里算一个值，无痕的不算；不回应的跳过。
     pub(super) async fn each_tab(&self, script: &str, limit: Duration) -> Vec<Value> {
-        let sessions: Vec<String> = self.link.tabs.borrow().iter().map(|t| t.session.clone()).collect();
+        let sessions: Vec<String> = self.link.tabs.borrow().iter().filter(|t| t.private.is_none()).map(|t| t.session.clone()).collect();
         let mut found = Vec::new();
         for session in sessions {
             let ask = self.link.send(Some(&session), "Runtime.evaluate", json!({"expression": script, "returnByValue": true}));

@@ -130,7 +130,12 @@ pub struct Hold(Arc<Space>);
 impl Drop for Hold {
     fn drop(&mut self) {
         self.0.touch();
-        self.0.holds.fetch_sub(1, Ordering::SeqCst);
+        if self.0.holds.fetch_sub(1, Ordering::SeqCst) == 1
+            && let Some(chrome) = self.0.chrome.lock().unwrap().clone()
+        {
+            // 这一轮结束了，普通的标签页留着给人看，无痕的不留
+            chrome.end_private();
+        }
     }
 }
 

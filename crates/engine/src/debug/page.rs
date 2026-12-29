@@ -257,7 +257,7 @@ impl Chrome {
         let at = self.eval("[document.title, location.href]").await?;
         let mut text = format!("页面：{}　{}", at[0].as_str().unwrap_or_default(), at[1].as_str().unwrap_or_default());
         if tabs > 1 {
-            let number = self.tabs().await.last().map_or(0, |t| t.0);
+            let number = self.tabs().await.last().map_or(0, |t| t.number);
             text.push_str(&format!("\n开着 {tabs} 个标签页，现在是 {number} 号"));
         }
         if let Some(blocked) = self.take_blocked() {

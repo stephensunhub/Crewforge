@@ -205,7 +205,7 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     assert_eq!(asked.len(), 4);
     assert!(asked[0].contains("照做，测完这一条马上恢复") && !asked[0].contains("判断不了"), "只让它报告看到什么，不让它下结论");
     assert!(asked[0].contains("browser_read") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在本地产品里注册"));
-    assert!(asked[0].contains("要新账户就退出它再注册"), "登录会留到下一批，要说清哪些能退出");
+    assert!(asked[0].contains("普通标签页里的登录只拿来用") && asked[0].contains("在无痕标签页里注册和操作"), "登录是大家共用的，自己注册的要分开");
     assert!(asked[2].contains("http://admin.localhost:8088/") && asked[2].contains("提出人已经在这个浏览器里登录好"));
     assert!(asked[3].contains("后端接口：") && !asked[3].contains("browser_read"));
     let args = std::fs::read_to_string(f.tmp.path().join("args")).unwrap();

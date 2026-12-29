@@ -3,7 +3,7 @@
 //! - 关掉浏览器会丢的（没写有效期的 Cookie、sessionStorage、提出人开着哪些页面）：平时每分钟存、关之前存，再开时放回去。
 //! - 网页存储按“地址加端口”分开，而各工作区的产品端口不同：AI 第一次打开自己那份产品时，把别的端口上的登录带过去。
 //!
-//! 只存这个项目的产品地址下的，提出人去别的网站登录的不碰。没有密码。产品自己设的过期照样会过期。
+//! 只存这个项目的产品地址下的，提出人去别的网站登录的不碰，无痕标签页里的也不碰。没有密码。产品自己设的过期照样会过期。
 
 use super::chrome::{Browser, Chrome, origin_of};
 use anyhow::{Context, Result};
@@ -118,7 +118,7 @@ impl Browser {
             }
         }
         if let Some(person) = person {
-            kept.pages = person.tabs().await.into_iter().map(|(_, url, _)| url).filter(|u| u.starts_with("http")).collect();
+            kept.pages = person.tabs().await.into_iter().filter(|t| t.private.is_none()).map(|t| t.url).filter(|u| u.starts_with("http")).collect();
         }
         kept.save(self.profile())?;
         Ok(kept)

@@ -9,6 +9,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// 提出人的无痕标签页共用一份数据，和普通浏览器一样
+const PRIVATE: &str = "无痕";
 /// 人停手多久后模型接着操作
 const HANDS_OFF: Duration = Duration::from_secs(3);
 const LOG_LINES: usize = 200;
@@ -41,8 +43,8 @@ pub struct Other {
 pub struct PageState {
     pub url: String,
     pub title: String,
-    /// (编号, 标题)，最后一个是当前的
-    pub tabs: Vec<(u64, String)>,
+    /// (编号, 标题, 无痕的名字)，最后一个是当前的
+    pub tabs: Vec<(u64, String, Option<String>)>,
     /// (种类, 文字)
     pub dialog: Option<(String, String)>,
     /// 刚拦下的跳转
@@ -82,7 +84,7 @@ pub enum Go {
     CloseTab { #[serde(default)] number: Option<u64> },
     SwitchTab { number: u64 },
     /// 提出人新开一个；不写网址是空白页
-    NewTab { #[serde(default)] url: String },
+    NewTab { #[serde(default)] url: String, #[serde(default)] private: bool },
     Dialog { accept: bool, text: String },
 }
 
@@ -177,7 +179,7 @@ impl Host {
                 // 正在关的时候会读不到，当作没开
                 let tabs = c.tabs().await;
                 match tabs.last().cloned() {
-                    Some((_, url, title)) => Some(PageState { url, title, tabs: tabs.into_iter().map(|(number, _, title)| (number, title)).collect(), dialog: c.dialog().map(|Dialog { kind, message, .. }| (kind, message)), blocked: c.last_blocked() }),
+                    Some(now) => Some(PageState { url: now.url, title: now.title, tabs: tabs.into_iter().map(|t| (t.number, t.title, t.private)).collect(), dialog: c.dialog().map(|Dialog { kind, message, .. }| (kind, message)), blocked: c.last_blocked() }),
                     _ => None,
                 }
             }
@@ -242,14 +244,16 @@ impl Host {
     }
 
     pub async fn go(&self, worktree: &Path, go: &Go) -> Result<()> {
-        if let Go::NewTab { url } = go {
+        if let Go::NewTab { url, private } = go {
             if !is_person(&key(worktree)?) {
                 bail!("AI 的标签页由它自己开，想看别的就开在你自己的标签页里");
             }
             return self.with_chrome(worktree, async |c| {
                 // 刚开起来只有一个空白的，直接用它
-                let fresh = c.tabs().await.iter().map(|t| t.1.as_str()).eq(["about:blank"]);
-                if !fresh || url.is_empty() {
+                let fresh = c.tabs().await.iter().map(|t| t.url.as_str()).eq(["about:blank"]);
+                if *private {
+                    c.new_private_tab(PRIVATE).await?;
+                } else if !fresh || url.is_empty() {
                     c.new_tab().await?;
                 }
                 if url.is_empty() { Ok(()) } else { c.open(&c.address(url)).await }
@@ -265,7 +269,7 @@ impl Host {
             Go::Open { url } => chrome.open(&chrome.address(url)).await,
             Go::Reload => chrome.act("Page.reload", json!({})).await.map(|_| ()),
             Go::CloseTab { number } => {
-                let current = chrome.tabs().await.last().map_or(0, |t| t.0);
+                let current = chrome.tabs().await.last().map_or(0, |t| t.number);
                 chrome.close_tab(number.unwrap_or(current)).await
             }
             Go::SwitchTab { number } => chrome.switch_tab(*number),

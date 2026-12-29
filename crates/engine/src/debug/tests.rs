@@ -72,9 +72,12 @@ const FAKE_CHROME: &str = r#"#!/usr/bin/env python3
 import json, os
 buf = b""; tabs = {}
 def say(m): os.write(4, json.dumps(m).encode() + b"\0")
-def tab():
-    n = str(len(tabs) + 1); tabs["t" + n] = "about:blank"
-    say({"method": "Target.attachedToTarget", "params": {"sessionId": "s" + n, "targetInfo": {"type": "page", "targetId": "t" + n}}})
+owns = {}
+def gone(t):
+    say({"method": "Target.detachedFromTarget", "params": {"sessionId": "s" + t[1:]}})
+def tab(context="main"):
+    n = str(len(tabs) + 1); tabs["t" + n] = "about:blank"; owns["t" + n] = context
+    say({"method": "Target.attachedToTarget", "params": {"sessionId": "s" + n, "targetInfo": {"type": "page", "targetId": "t" + n, "browserContextId": context}}})
     return "t" + n
 while True:
     got = os.read(3, 65536)
@@ -86,8 +89,10 @@ while True:
         result = {}
         p = m.get("params", {})
         if m["method"] == "Target.setAutoAttach": tab()
-        if m["method"] == "Target.createTarget": result = {"targetId": tab()}
-        if m["method"] == "Target.closeTarget": say({"method": "Target.detachedFromTarget", "params": {"sessionId": "s" + p["targetId"][1:]}})
+        if m["method"] == "Target.createTarget": result = {"targetId": tab(p.get("browserContextId", "main"))}
+        if m["method"] == "Target.createBrowserContext": result = {"browserContextId": "c" + str(m["id"])}
+        if m["method"] == "Target.disposeBrowserContext": [gone(t) for t, c in owns.items() if c == p["browserContextId"]]
+        if m["method"] == "Target.closeTarget": gone(p["targetId"])
         if m["method"] == "Target.getTargetInfo": result = {"targetInfo": {"url": tabs[p["targetId"]], "title": ""}}
         if m["method"] == "Page.navigate":
             tabs["t" + m["sessionId"][1:]] = p["url"]
@@ -239,7 +244,7 @@ async fn pid_of(f: &Fixture, dir: &Path) -> i64 {
 }
 
 async fn tabs_of(f: &Fixture, dir: &Path) -> Vec<(u64, String)> {
-    f.host.browser(dir).unwrap().1.tabs().await.into_iter().map(|(n, url, _)| (n, url)).collect()
+    f.host.browser(dir).unwrap().1.tabs().await.into_iter().map(|t| (t.number, t.url)).collect()
 }
 
 /// 一个项目一个浏览器：两个工作区和提出人各用各的标签页，崩了能重开，工作区结束不影响别人。
@@ -259,10 +264,10 @@ async fn a_project_shares_one_browser_and_everyone_has_their_own_tabs() {
     let e = f.host.with_chrome(&a, async |c| c.open(&ub).await).await.unwrap_err().to_string();
     assert!(e.contains("只能打开本工作区的地址"), "AI 去不了别人的产品：{e}");
     f.host.with_chrome(&b, async |c| c.open(&ub).await).await.unwrap();
-    f.host.go(&f.me(), &Go::NewTab { url: "example.com/a".into() }).await.unwrap();
+    f.host.go(&f.me(), &Go::NewTab { url: "example.com/a".into(), private: false }).await.unwrap();
     assert_eq!((tabs_of(&f, &a).await, tabs_of(&f, &b).await, tabs_of(&f, &f.me()).await), (vec![(2, format!("{ua}a"))], vec![(3, ub.clone())], vec![(1, "https://example.com/a".into())]), "提出人哪里都能去");
     assert!(f.host.with_chrome(&a, async |c| c.close_tab(3).await).await.is_err() && f.host.with_chrome(&a, async |c| c.switch_tab(1)).await.is_err(), "碰不到别人的");
-    assert!(f.host.go(&a, &Go::NewTab { url: String::new() }).await.is_err());
+    assert!(f.host.go(&a, &Go::NewTab { url: String::new(), private: false }).await.is_err());
 
     // 提出人看得到 AI 开着什么、是不是正在执行
     let hold = f.host.hold(&a).unwrap();
@@ -286,6 +291,37 @@ async fn a_project_shares_one_browser_and_everyone_has_their_own_tabs() {
     release(f.tmp.path(), &a).await.unwrap();
 }
 
+async fn private_of(f: &Fixture, dir: &Path) -> Vec<Option<String>> {
+    f.host.browser(dir).unwrap().1.tabs().await.into_iter().map(|t| t.private).collect()
+}
+
+/// 无痕标签页：AI 的这一轮结束就关掉，普通的留着；提出人的关完就没了，不记进下次要开的页面。
+#[tokio::test(flavor = "multi_thread")]
+async fn private_tabs_end_with_the_run() {
+    let f = Fixture::new();
+    f.install(FAKE_CHROME);
+    let a = f.space("001", SERVE, 30);
+    f.host.start_service(&a).await.unwrap();
+    let access = f.host.grant(&a).await.unwrap();
+    let t = async |args: serde_json::Value| tool(&access, "browser_tabs", args).await;
+    f.host.with_chrome(&a, async |c| { c.new_private_tab("A").await?; c.new_private_tab("B").await?; c.new_private_tab("A").await }).await.unwrap();
+    let name = |n: &str| Some(n.to_string());
+    assert_eq!(private_of(&f, &a).await, [None, name("A"), name("B"), name("A")]);
+    let list = t(json!({"action": "list"})).await.unwrap();
+    assert!(list.lines().filter(|l| l.contains("无痕 A")).count() == 2 && list.contains("无痕 B"), "{list}");
+    drop(access);
+    assert_eq!(private_of(&f, &a).await, [None], "马上就不算数了");
+
+    let me = f.me();
+    f.host.go(&me, &Go::NewTab { url: "https://example.com/".into(), private: false }).await.unwrap();
+    f.host.go(&me, &Go::NewTab { url: "https://example.com/secret".into(), private: true }).await.unwrap();
+    assert_eq!(private_of(&f, &me).await, [None, name("无痕")]);
+    f.host.sweep_idle(Duration::ZERO).await;
+    f.host.show_browser(&me).await.unwrap();
+    assert_eq!(tabs_of(&f, &me).await, [(1, "https://example.com/".into())], "无痕的不会再开出来");
+    f.host.sweep_idle(Duration::ZERO).await;
+}
+
 /// 提出人的标签页和普通浏览器一样：没有产品服务也能用，关掉最后一个会补一个空白的，关了再开还在。
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_can_use_the_browser_without_any_product() {
@@ -293,8 +329,8 @@ async fn a_person_can_use_the_browser_without_any_product() {
     f.install(FAKE_CHROME);
     let me = f.me();
     f.host.show_browser(&me).await.unwrap();
-    f.host.go(&me, &Go::NewTab { url: "localhost:8088/x".into() }).await.unwrap();
-    f.host.go(&me, &Go::NewTab { url: "https://example.com/".into() }).await.unwrap();
+    f.host.go(&me, &Go::NewTab { url: "localhost:8088/x".into(), private: false }).await.unwrap();
+    f.host.go(&me, &Go::NewTab { url: "https://example.com/".into(), private: false }).await.unwrap();
     assert_eq!(tabs_of(&f, &me).await, [(1, "http://localhost:8088/x".into()), (2, "https://example.com/".into())]);
     f.host.sweep_idle(Duration::ZERO).await;
     assert!(f.host.browser(&me).is_err(), "没人用就关掉");
@@ -1045,7 +1081,7 @@ async fn real_chrome_remembers_logins() {
 
     // 提出人开这个产品，看到的是同一份；另一个网站的登录不存
     let ua = f.host.start_service(&a).await.unwrap().url;
-    f.host.go(&f.me(), &Go::NewTab { url: ua.clone() }).await.unwrap();
+    f.host.go(&f.me(), &Go::NewTab { url: ua.clone(), private: false }).await.unwrap();
     f.host.with_chrome(&f.me(), async |c| { assert_eq!(c.eval("localStorage.long + document.cookie").await?, "甲keep=丁; sid=丙"); c.new_tab().await?; c.open("data:text/html,x").await }).await.unwrap();
 
     // 一处退出，处处退出；关掉再开也不会自己又登录上
@@ -1101,4 +1137,53 @@ async fn real_chrome_tests_a_deployed_product_with_several_sites() {
     assert!(f.host.with_chrome(&dir, async |c| c.read().await).await.unwrap().contains("登录的是 B"));
     release_project(f.tmp.path(), dir.parent().unwrap()).await.unwrap();
     assert!(!f.profile().exists());
+}
+
+/// 无痕标签页看不到共享的登录，同名的共用一份、不同名的不通，弹出的新标签页也在里面；用完再开是全新的。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要本机有 Chrome for Testing"]
+async fn real_chrome_private_tabs_are_separate() {
+    let f = Fixture::new();
+    f.real_chrome();
+    let a = f.space("001", SERVE, 30);
+    f.host.start_service(&a).await.unwrap();
+    let who = "[localStorage.who ?? '', document.cookie].join('|')";
+    let login = |who: &str| format!("localStorage.who='{who}'; document.cookie='sid={who}'");
+    let access = f.host.grant(&a).await.unwrap();
+    let t = async |name: &str, args: serde_json::Value| tool(&access, name, args).await;
+    let run = async |script: &str| f.host.with_chrome(&a, async |c| c.eval(script).await).await.unwrap();
+    let new = async |name: &str| t("browser_tabs", json!({"action": "new", "private": name})).await.unwrap();
+
+    t("browser_open", json!({})).await.unwrap();
+    run(&login("共享")).await;
+    assert!(new("A").await.contains("（无痕 A）"));
+    assert_eq!(run(who).await, "|");
+    run(&login("甲")).await;
+    new("B").await;
+    assert_eq!(run(who).await, "|", "两个名字不通");
+    run(&login("乙")).await;
+    new("A").await;
+    assert_eq!(run(who).await, "甲|sid=甲", "同一个名字共用");
+    run("void window.open('/')").await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(private_of(&f, &a).await.last().unwrap().as_deref(), Some("A"), "弹出来的也在里面");
+    assert_eq!(run(who).await, "甲|sid=甲");
+    assert!(t("browser_tabs", json!({"action": "new", "private": "A", "url": "http://127.0.0.1:9/"})).await.unwrap_err().contains("只能打开"), "无痕也只能开自己的产品");
+    drop(access);
+
+    assert_eq!(private_of(&f, &a).await, [None]);
+    assert_eq!(run(who).await, "共享|sid=共享", "没有动到共享的");
+    f.host.with_chrome(&a, async |c| { c.new_private_tab("A").await?; c.open(&c.home()).await }).await.unwrap();
+    assert_eq!(run(who).await, "|", "上一轮的不留");
+
+    // 提出人的：关掉最后一个再开就是新的
+    let (me, home) = (f.me(), f.host.start_service(&a).await.unwrap().url);
+    let mine = async |script: &str| f.host.with_chrome(&me, async |c| c.eval(script).await).await.unwrap();
+    f.host.go(&me, &Go::NewTab { url: home.clone(), private: true }).await.unwrap();
+    assert_eq!(mine(who).await, "|");
+    mine(&login("丙")).await;
+    f.host.go(&me, &Go::CloseTab { number: None }).await.unwrap();
+    f.host.go(&me, &Go::NewTab { url: home, private: true }).await.unwrap();
+    assert_eq!(mine(who).await, "|");
+    release_project(f.tmp.path(), a.parent().unwrap()).await.unwrap();
 }

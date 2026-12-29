@@ -63,7 +63,7 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
   };
   const go = (to: BrowserGo) => act("go", () => api.browserGo(projectId, who, to));
   const show = () => act("show", () => api.browserShow(projectId, MINE));
-  const openMine = (url: string) => act("go", async () => { await api.browserGo(projectId, MINE, { kind: "new_tab", url }); setWho(MINE); });
+  const openMine = (url: string, hidden = false) => act("go", async () => { await api.browserGo(projectId, MINE, { kind: "new_tab", url, private: hidden }); setWho(MINE); });
 
   // 来看就打开；没打开成功的不反复试，留给人点
   const shown = useRef(false);
@@ -75,23 +75,25 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
   useEffect(() => { if (left) setWho(MINE); }, [left]);
 
   const tabs = [...(mine.view?.page?.tabs ?? [])].sort((a, b) => a[0] - b[0]);
-  const currentOf = (all: [number, string][]) => all[all.length - 1]?.[0];
+  const currentOf = (all: [number, string, string | null][]) => all[all.length - 1]?.[0];
   const myCurrent = currentOf(mine.view?.page?.tabs ?? []);
+  const hidden = page?.tabs[page.tabs.length - 1]?.[2] ?? null;
   const theirs = who === MINE ? [] : page?.tabs ?? [];
   const title = (text: string) => isBlank(text) ? "新标签页" : text;
   return (
     <section className="browser" aria-label="浏览器">
       <div className="browser-tabs" role="tablist" aria-label="标签页">
-        {tabs.map(([number, name]) => {
+        {tabs.map(([number, name, secret]) => {
           const on = who === MINE && number === myCurrent;
           return (
-            <span key={number} className={`browser-tab ${on ? "on" : ""}`}>
-              <button role="tab" aria-selected={on} title={title(name)} onClick={() => act("go", async () => { if (number !== myCurrent) await api.browserGo(projectId, MINE, { kind: "switch_tab", number }); setWho(MINE); })}>{title(name)}</button>
+            <span key={number} className={`browser-tab ${on ? "on" : ""} ${secret ? "private" : ""}`}>
+              <button role="tab" aria-selected={on} title={secret ? `无痕：${title(name)}` : title(name)} onClick={() => act("go", async () => { if (number !== myCurrent) await api.browserGo(projectId, MINE, { kind: "switch_tab", number }); setWho(MINE); })}>{secret && <b>无痕 </b>}{title(name)}</button>
               <button className="browser-tab-x" title="关掉这个标签页" aria-label={`关掉 ${title(name)}`} onClick={() => act("go", () => api.browserGo(projectId, MINE, { kind: "close_tab", number }))}><StateIcon name="x" /></button>
             </span>
           );
         })}
         <button className="link browser-new" disabled={!!busy} title="新标签页" aria-label="新标签页" onClick={() => openMine("")}><StateIcon name="plus" /></button>
+        <button className="link browser-new" disabled={!!busy} title="新开无痕标签页：看不到共享的登录，关掉就清掉数据，用来登录别的账号" onClick={() => openMine("", true)}>无痕</button>
         {others.length > 0 && <span className="browser-split" />}
         {others.map((o) => (
           <span key={o.workspace} className={`browser-tab ${who === o.workspace ? "on" : ""}`}>
@@ -104,9 +106,9 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
       <Bar key={who} view={view} fixed={who !== MINE} onGo={go} />
       {theirs.length > 1 && (
         <div className="browser-tabs browser-theirs" role="tablist" aria-label={`${nameOf(who)}的标签页`}>
-          {[...theirs].sort((a, b) => a[0] - b[0]).map(([number, name]) => {
+          {[...theirs].sort((a, b) => a[0] - b[0]).map(([number, name, secret]) => {
             const on = number === currentOf(theirs);
-            return <span key={number} className={`browser-tab ${on ? "on" : ""}`}><button role="tab" aria-selected={on} title={title(name)} onClick={() => { if (!on) void go({ kind: "switch_tab", number }); }}>{title(name)}</button></span>;
+            return <span key={number} className={`browser-tab ${on ? "on" : ""} ${secret ? "private" : ""}`}><button role="tab" aria-selected={on} title={title(name)} onClick={() => { if (!on) void go({ kind: "switch_tab", number }); }}>{secret && <b>无痕 {secret} </b>}{title(name)}</button></span>;
           })}
         </div>
       )}
@@ -120,7 +122,11 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
             <div className="placeholder">
               {who !== MINE || page ? null : busy === "show" || (!mine.view && !mine.reason) ? <StateIcon name="spinner" label="正在打开浏览器" spin />
                 : <><div className="hint">{mine.reason || "浏览器没有开着"}</div><button className="btn primary" disabled={!!busy} onClick={show}><StateIcon name="browser" /> 打开浏览器</button></>}
-              {who === MINE && page && <>
+              {who === MINE && page && hidden && <>
+                <h2>无痕标签页</h2>
+                <div className="hint">这里没有共享的登录，在这里登录、退出都不影响别人。几个无痕标签页共用一份数据，全部关掉就清掉。</div>
+              </>}
+              {who === MINE && page && !hidden && <>
                 <h2>在上面写网址打开网页</h2>
                 <div className="hint">这个项目的 AI 和你用同一个浏览器：你登录过的，它们测产品时也是登录好的；它们各开各的标签页，不动你的。</div>
                 <div className="hint">适合测产品、查资料。它不会自动更新，不要在这里登录银行、邮箱等重要账号。</div>

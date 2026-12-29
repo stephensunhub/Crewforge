@@ -269,7 +269,7 @@ export type ServiceState =
 export interface BrowserView {
   service: ServiceState;
   log: string;
-  page: { url: string; title: string; /** 编号和标题，最后一个是当前的 */ tabs: [number, string][]; /** 种类和文字 */ dialog: [string, string] | null; blocked: string | null } | null;
+  page: { url: string; title: string; /** 编号、标题、无痕的名字（普通的是 null），最后一个是当前的 */ tabs: [number, string, string | null][]; /** 种类和文字 */ dialog: [string, string] | null; blocked: string | null } | null;
   /** 人正在操作，模型在等 */
   person: boolean;
   /** 集成测试：打开的是部署好的产品，没有自己的服务 */
@@ -282,7 +282,7 @@ export type BrowserInput =
   | { kind: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
   | { kind: "key"; down: boolean; key: string; code: string; virtual_key: number; modifiers: number; text: string }
   | { kind: "compose" | "insert"; text: string };
-export type BrowserGo = { kind: "back" | "forward" | "reload" } | { kind: "close_tab"; /** 不写是当前的 */ number?: number } | { kind: "new_tab"; /** 只能在自己的标签页里新开；空是空白页 */ url: string } | { kind: "open"; url: string } | { kind: "switch_tab"; number: number } | { kind: "dialog"; accept: boolean; text: string };
+export type BrowserGo = { kind: "back" | "forward" | "reload" } | { kind: "close_tab"; /** 不写是当前的 */ number?: number } | { kind: "new_tab"; /** 只能在自己的标签页里新开；空是空白页 */ url: string; /** 无痕的 */ private?: boolean } | { kind: "open"; url: string } | { kind: "switch_tab"; number: number } | { kind: "dialog"; accept: boolean; text: string };
 
 /** 一个改过的文件（crates/studio/src/files.rs 的 Change） */
 export interface FileChange { path: string; status: string; added: number; removed: number; text: string; note: string }
