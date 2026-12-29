@@ -507,3 +507,28 @@ async fn the_developer_gets_the_debug_tools_once_the_command_is_confirmed() {
     let token = |text: &str| text.split("Bearer ").nth(1).unwrap()[..64].to_string();
     assert_ne!(token(&first), token(&args(&f)));
 }
+
+/// Codex 也拿得到调试工具：地址在参数里，凭证只在环境变量里，每次执行一换。
+#[tokio::test]
+async fn codex_gets_the_debug_tools_too() {
+    let mut f = fixture(true);
+    write(&f.project.path, "dev-service.json", r#"{"command": "x", "url": "http://127.0.0.1:{port}/"}"#);
+    commit(&f.project.path, "启动命令");
+    let dir = f.tmp.path().to_path_buf();
+    let fake = dir.join("fake-codex");
+    std::fs::write(&fake, format!("#!/bin/sh\ncat > /dev/null\nprintf '%s ' \"$@\" > '{0}/args'\nprintf '%s' \"$CREWFORGE_DEBUG_TOKEN\" > '{0}/token'\necho '{{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}}'\necho '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"i\",\"type\":\"agent_message\",\"text\":\"好的\"}}}}'\necho '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":1,\"output_tokens\":1}}}}'\n", dir.display())).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(f.app.root().join("roles.toml"), format!("[developer]\nengine = \"codex\"\nprogram = \"{}\"\n", fake.display())).unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    f.send("看看").await.unwrap();
+    assert!(!read("args").contains("mcp_servers") && read("token").is_empty(), "没确认过就没有");
+
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, &f.view().id);
+    crewforge_engine::debug::host(f.app.root()).unwrap().confirm_shown(&worktree, "x").unwrap();
+    f.send("再看看").await.unwrap();
+    let first = read("token");
+    assert!(read("args").contains("mcp_servers.crewforge.url=\"http://127.0.0.1:") && first.len() == 64 && !read("args").contains(&first));
+    f.send("还看").await.unwrap();
+    assert!(read("args").contains("resume t-1") || read("args").contains("t-1"), "{}", read("args"));
+    assert_ne!(read("token"), first);
+}

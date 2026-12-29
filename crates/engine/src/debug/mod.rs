@@ -13,7 +13,7 @@ mod service;
 
 pub use chrome::{Chrome, Dialog, Event};
 pub use config::{FILE, MOBILE_FILE, Manifest, Mobile};
-pub use mcp::{Access, TOOL_PREFIX};
+pub use mcp::{Access, NAME as MCP_NAME, TOOL_PREFIX};
 pub use phone::{PhoneOverview, PhoneState, Picture, Touch};
 pub use person::{Go, Input, Overview, PageState};
 

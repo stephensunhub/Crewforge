@@ -1,4 +1,4 @@
-// 工具栏里的浏览器页：当前需求或对话自己的产品服务和浏览器。Claude 操作的和这里看到的是同一个，点一下就能接手。
+// 工具栏里的浏览器页：当前需求或对话自己的产品服务和浏览器。AI 操作的和这里看到的是同一个，点一下就能接手。
 // 画面是后台 Chrome 传来的图片，鼠标、键盘、输入法都要自己转过去（docs/design-workspace-debug.md 第 8 节）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
@@ -78,7 +78,7 @@ export function BrowserPage({ projectId, workspace, label, onDraft }: {
                 </> : state.kind === "unconfirmed" ? <>
                   <h2>确认启动命令</h2>
                   <pre className="tool-pre browser-command">{state.command}</pre>
-                  <div className="hint">{"确认后，这个项目的每个需求和对话都用它启动自己的服务，Claude 也可以自己启动和重启。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。{port} 由 Crewforge 换成各自的端口。"}</div>
+                  <div className="hint">{"确认后，这个项目的每个需求和对话都用它启动自己的服务，AI 也可以自己启动和重启。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。{port} 由 Crewforge 换成各自的端口。"}</div>
                   <button className="btn primary" disabled={!!busy} onClick={() => act("confirm", async () => { await api.browserConfirm(projectId, workspace, state.command); await api.browserService(projectId, workspace, "start"); })}><StateIcon name="check" /> 确认并启动</button>
                 </> : starting ? <>
                   <StateIcon name="spinner" label="正在启动" spin />
@@ -92,7 +92,7 @@ export function BrowserPage({ projectId, workspace, label, onDraft }: {
                 </>}
             </div>
           )}
-        {view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，Claude 等着</div>}
+        {view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，AI 等着</div>}
       </div>
       {logOpen && running && <Log text={view?.log ?? ""} />}
     </section>

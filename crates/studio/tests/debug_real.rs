@@ -1,4 +1,4 @@
-//! 用真的 Claude、真的沙箱和真的 Chrome：两个工作区同时修同一个 Vite 项目，各看各的页面。要花额度，手工跑：
+//! 用真的 Claude（或 Codex，见 `pick_engine`）、真的沙箱和真的 Chrome：两个工作区同时修同一个 Vite 项目，各看各的页面。要花额度，手工跑：
 //! `CREWFORGE_TEST_CHROME=<Chrome for Testing 目录> cargo test -p crewforge-studio --test debug_real -- --ignored --nocapture`
 
 use crewforge_engine::debug;
@@ -18,6 +18,13 @@ impl Approver for Deny {
         self.0.lock().unwrap().push(format!("{} {}：{reason}", request.tool_name, request.input));
         Decision::Deny("测试里一律拒绝".into())
     }
+}
+
+/// `CREWFORGE_TEST_ENGINE=codex` 换引擎，默认 Claude；`CREWFORGE_TEST_MODEL` 换模型。
+fn pick_engine(root: &Path) {
+    let engine = std::env::var("CREWFORGE_TEST_ENGINE").unwrap_or_else(|_| "claude".into());
+    let model = std::env::var("CREWFORGE_TEST_MODEL").unwrap_or_else(|_| if engine == "claude" { "claude-sonnet-5-5".into() } else { String::new() });
+    std::fs::write(root.join("roles.toml"), format!("[developer]\nengine = \"{engine}\"\nmodel = \"{model}\"\n")).unwrap();
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -68,8 +75,7 @@ async fn two_real_developers_debug_their_own_pages_at_the_same_time() {
     let mut app = AppData::open(&root).unwrap();
     std::fs::create_dir_all(root.join("tools")).unwrap();
     std::os::unix::fs::symlink(std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME"), root.join("tools/chrome-for-testing")).unwrap();
-    let model = std::env::var("CREWFORGE_TEST_MODEL").unwrap_or_else(|_| "claude-sonnet-5-5".into());
-    std::fs::write(root.join("roles.toml"), format!("[developer]\nmodel = \"{model}\"\n")).unwrap();
+    pick_engine(&root);
     let company = app.create_company("示例公司", "").unwrap();
     let project = app.create_project(&company.id, "计数", "网页计数器", &tmp.path().join("counter")).unwrap();
     let command = "npm run dev -- --host 127.0.0.1 --port {port} --strictPort";
@@ -94,6 +100,14 @@ async fn two_real_developers_debug_their_own_pages_at_the_same_time() {
     let used = ["service_start", "browser_open", "browser_click"];
     let (one, two) = (ask("甲的计数器"), ask("乙的计数器"));
     tokio::join!(fix(&root, &project, "v1", &one, &used), fix(&root, &project, "v2", &two, &used));
+
+    // 接着原来的会话说：工具还在，凭证是新的
+    let deny = Deny::default();
+    let instruction = "在浏览器里再点一次“加一”，回复现在页面上的数字。不改任何文件。";
+    let request = Request { project: &project, target: "v1", role: Role::Developer, instruction, mode: Mode::Vibe, purpose: "vibe" };
+    let again = session::run(&mut app, &request, &deny, &|_| {}).await.unwrap();
+    println!("== 接着说：续接 {}，{}", again.resumed, again.result.text);
+    assert!(again.resumed && again.result.text.contains('4') && again.changed.is_empty());
 
     // 执行结束后服务和浏览器还在，各是各的页面，数字也对
     for (name, title, other) in [("v1", "甲的计数器", "乙的"), ("v2", "乙的计数器", "甲的")] {
@@ -164,7 +178,7 @@ async fn two_real_developers_debug_their_own_phones_at_the_same_time() {
     let root = tmp.path().join("data");
     let mut app = AppData::open(&root).unwrap();
     let _clean = RemovePhones::of(&root);
-    std::fs::write(root.join("roles.toml"), "[developer]\nmodel = \"claude-sonnet-5-5\"\n").unwrap();
+    pick_engine(&root);
     let company = app.create_company("示例公司", "").unwrap();
     let project = app.create_project(&company.id, "计数", "手机计数器", &tmp.path().join("counter")).unwrap();
     let made = Command::new(&flutter).current_dir(&project.path).args(["create", "--platforms=ios", "--org", "com.example", "-e", "--offline", "counter_app"]).output().unwrap();

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const NAME: &str = "crewforge";
+pub const NAME: &str = "crewforge";
 /// 这些工具在 Claude Code 里的名字都以它开头
 pub const TOOL_PREFIX: &str = "mcp__crewforge__";
 /// 一次调用最多等服务启动多久：再久 CLI 可能当成超时。没等到的在后台接着启动
@@ -48,9 +48,17 @@ pub struct Access {
 }
 
 impl Access {
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/mcp", self.port)
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     /// 给 Claude Code 的 `--mcp-config`。
     pub fn claude_config(&self) -> String {
-        json!({"mcpServers": {NAME: {"type": "http", "url": format!("http://127.0.0.1:{}/mcp", self.port), "headers": {"Authorization": format!("Bearer {}", self.token)}}}}).to_string()
+        json!({"mcpServers": {NAME: {"type": "http", "url": self.url(), "headers": {"Authorization": format!("Bearer {}", self.token)}}}}).to_string()
     }
 }
 
@@ -189,6 +197,11 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
     }
     if name.starts_with("app_") && !matches!(name, "app_run" | "app_logs") {
         host.wait_for_hands(worktree, PATIENCE).await?;
+        // 还在编译或开机就等一会，省得模型一遍遍来问；太久的由下面说明还在做什么
+        let began = std::time::Instant::now();
+        while matches!(host.phone_state(worktree)?, PhoneState::Working { .. }) && began.elapsed() < PATIENCE {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
     }
     // 操作之后说明做了什么、页面现在怎么样
     let done = async |c: &super::Chrome, what: String| Ok(Reply::Text(format!("{what}\n{}", c.state().await?)));

@@ -1,4 +1,4 @@
-// 工具栏里的模拟器页：当前需求或对话自己的虚拟 iPhone。Claude 操作的和这里看到的是同一台，点一下就能接手。
+// 工具栏里的模拟器页：当前需求或对话自己的虚拟 iPhone。AI 操作的和这里看到的是同一台，点一下就能接手。
 // 画面一张一张取；每个动作要半秒到一秒，所以滑动在松手后送，连着打的字合并成一次（docs/design-simulator-debug.md 第 5 节）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
@@ -62,7 +62,7 @@ export function SimulatorPage({ projectId, workspace, label, onDraft }: {
               </> : state.kind === "unconfirmed" ? <>
                 <h2>确认编译命令</h2>
                 <pre className="tool-pre browser-command">{state.command}</pre>
-                <div className="hint">确认后，这个项目的每个需求和对话都用它编译，装进自己的虚拟 iPhone，Claude 也可以自己编译和打开。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。</div>
+                <div className="hint">确认后，这个项目的每个需求和对话都用它编译，装进自己的虚拟 iPhone，AI 也可以自己编译和打开。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。</div>
                 <button className="btn primary" onClick={() => act(async () => { await api.phoneConfirm(projectId, workspace, state.command); await run(); })}><StateIcon name="check" /> 确认并运行</button>
               </> : state.kind === "working" ? <>
                 <StateIcon name="spinner" label={state.step} spin />
@@ -75,7 +75,7 @@ export function SimulatorPage({ projectId, workspace, label, onDraft }: {
               </>}
           </div>
         )}
-        {view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，Claude 等着</div>}
+        {view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，AI 等着</div>}
       </div>
       {log !== null && running && <Log text={log} />}
     </section>

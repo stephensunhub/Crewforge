@@ -734,7 +734,14 @@ async fn each_workspace_builds_and_runs_on_its_own_phone() {
     assert!(list["result"]["tools"].as_array().unwrap().iter().all(|t| t["name"].as_str().unwrap().starts_with("app_")), "没有网页就不给浏览器工具");
     assert!(tool(&ta, "app_read", json!({})).await.unwrap_err().contains("先用 app_run"));
 
-    let (ra, rb) = tokio::join!(tool(&ta, "app_run", json!({})), tool(&tb, "app_run", json!({})));
+    let early = async {
+        while !matches!(f.host.phone_state(&a).unwrap(), PhoneState::Working { .. }) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tool(&ta, "app_read", json!({})).await
+    };
+    let (ra, rb, early) = tokio::join!(tool(&ta, "app_run", json!({})), tool(&tb, "app_run", json!({})), early);
+    assert!(early.unwrap().contains("001的应用"), "还在准备时来读，等好了再回答");
     assert!(ra.unwrap().contains("已经在虚拟 iPhone 上打开") && rb.is_ok());
     let (sa, sb) = (tool(&ta, "app_read", json!({})).await.unwrap(), tool(&tb, "app_read", json!({})).await.unwrap());
     assert!(sa.contains("001的应用") && !sa.contains("v1的应用") && sb.contains("v1的应用"), "{sa}");

@@ -14,6 +14,9 @@ use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
 
+/// 调试工具的凭证放在这个环境变量里，不写在命令行上。名字带 TOKEN：Codex 默认不把这类变量传给它执行的命令
+const DEBUG_TOKEN: &str = "CREWFORGE_DEBUG_TOKEN";
+
 /// 命令行没装在 PATH 里时，用桌面应用自带的那份。
 const BUNDLED: &[&str] = &[
     "/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex",
@@ -101,11 +104,13 @@ pub struct CodexSpec {
     pub domains: Vec<String>,
     /// 续接的会话之前已经记过的用量
     pub counted: Totals,
+    /// Crewforge 自己的调试工具（见 debug::mcp）：地址和凭证
+    pub debugging: Option<(String, String)>,
 }
 
 impl CodexSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: default_program(), model: None, read_only: false, writable: Vec::new(), domains: Vec::new(), counted: Totals::default() }
+        Self { session_id, resume, persona, cwd, program: default_program(), model: None, read_only: false, writable: Vec::new(), domains: Vec::new(), counted: Totals::default(), debugging: None }
     }
 
     /// 启动参数；提示词从标准输入给。
@@ -133,6 +138,18 @@ impl CodexSpec {
             set("features.network_proxy.enabled", json!(true));
             // 和 Claude 的沙箱一样允许本机端口；代理软件把域名解析到 198.18.x 时，没有它名单内的域名也会被拦
             set("features.network_proxy.allow_local_binding", json!(true));
+        }
+        if let Some((url, _)) = &self.debugging {
+            let mut set = |key: &str, value: Value| {
+                a.push("-c".into());
+                a.push(format!("mcp_servers.{}.{key}={value}", crate::debug::MCP_NAME));
+            };
+            set("url", json!(url));
+            set("bearer_token_env_var", json!(DEBUG_TOKEN));
+            // approval_policy 是 never，要审批的工具会直接被拒；这一组只操作本工作区，启动命令人已经确认过
+            set("default_tools_approval_mode", json!("approve"));
+            // 我们最多等 50 秒就返回，留足余量
+            set("tool_timeout_sec", json!(120));
         }
         if !self.read_only {
             let table: Vec<String> = self.domains.iter().map(|d| format!("{}=\"allow\"", json!(d))).collect();
@@ -245,6 +262,18 @@ impl CodexParser {
                     out.push(AgentEvent::Text(text.into()));
                 }
             }
+            // 它把几次调用写在一段脚本里执行，里面的每一次另有记录
+            "tool_call" => {}
+            "mcp_tool_call" => {
+                if done {
+                    let parts = item["result"]["content"].as_array().into_iter().flatten().map(|p| p["text"].as_str().unwrap_or("（非文字内容）"));
+                    let content = item["error"]["message"].as_str().map(str::to_string).unwrap_or_else(|| parts.collect::<Vec<_>>().join("\n"));
+                    out.push(AgentEvent::ToolResult { id, content, is_error: failed });
+                } else {
+                    let name = |key: &str| item[key].as_str().unwrap_or_default();
+                    out.push(AgentEvent::ToolUse { id, name: format!("mcp__{}__{}", name("server"), name("tool")), input: item["arguments"].clone() });
+                }
+            }
             "command_execution" => {
                 if done {
                     out.push(AgentEvent::ToolResult { id, content: item["aggregated_output"].as_str().unwrap_or_default().into(), is_error: failed });
@@ -288,6 +317,9 @@ impl CodexProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        if let Some((_, token)) = &spec.debugging {
+            cmd.env(DEBUG_TOKEN, token);
+        }
         #[cfg(unix)]
         cmd.process_group(0);
         let mut child = cmd.spawn().with_context(|| format!("启动 {} 失败", spec.program))?;
@@ -404,6 +436,36 @@ mod tests {
         let AgentEvent::Result(r) = &events[4] else { panic!("{events:?}") };
         assert_eq!((r.is_error, r.text.as_str()), (false, "好了"));
         assert_eq!((r.input_tokens, r.output_tokens, r.cache_read_tokens), (Some(100), Some(20), Some(300)));
+    }
+
+    #[test]
+    fn the_debug_tools_are_approved_and_the_token_stays_off_the_command_line() {
+        assert!(!spec(false).args().iter().any(|a| a.contains("mcp_servers")));
+        let mut s = spec(true);
+        s.debugging = Some(("http://127.0.0.1:1/mcp".into(), "秘密".into()));
+        let a = s.args();
+        assert!(has(&a, r#"mcp_servers.crewforge.url="http://127.0.0.1:1/mcp""#) && has(&a, r#"mcp_servers.crewforge.default_tools_approval_mode="approve""#));
+        assert!(!a.iter().any(|x| x.contains("秘密")), "命令行谁都看得到");
+        assert_eq!(a[a.len() - 2..], ["sid", "-"]);
+    }
+
+    #[test]
+    fn debug_tool_calls_look_the_same_as_claudes() {
+        // 取自真实 CLI 的输出（2026-12-29），字段有删减
+        let mut p = CodexParser::new(None, Totals::default());
+        let mut events = Vec::new();
+        for line in [
+            r#"{"type":"item.started","item":{"id":"item_3","type":"mcp_tool_call","server":"crewforge","tool":"browser_click","arguments":{"ref":4},"result":null,"error":null,"status":"in_progress"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_3","type":"mcp_tool_call","server":"crewforge","tool":"browser_click","arguments":{"ref":4},"result":{"content":[{"type":"text","text":"点了 提交"},{"type":"image","data":"x"}]},"error":null,"status":"completed"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"tool_call","tool":"exec"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_4","type":"mcp_tool_call","server":"crewforge","tool":"browser_read","arguments":{},"result":null,"error":{"message":"被拒绝"},"status":"failed"}}"#,
+        ] {
+            events.extend(p.feed(line));
+        }
+        let AgentEvent::ToolUse { id, name, input } = &events[0] else { panic!("{events:?}") };
+        assert_eq!((name.as_str(), &input["ref"]), ("mcp__crewforge__browser_click", &json!(4)));
+        assert_eq!(events[1], AgentEvent::ToolResult { id: id.clone(), content: "点了 提交\n（非文字内容）".into(), is_error: false });
+        assert!(matches!(&events[2], AgentEvent::ToolResult { content, is_error: true, .. } if content == "被拒绝"), "外面那层脚本不记：{events:?}");
     }
 
     #[test]
