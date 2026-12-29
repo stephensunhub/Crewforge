@@ -1040,19 +1040,24 @@ pub async fn reopen_design(app: &mut AppData, project: &Project, id: &str) -> Re
         std::fs::remove_file(&tasks)?;
         commit_file(&work.worktree, &tasks, &format!("需求 {id}：退回设计，任务清单作废")).await?;
     }
-    app.append_event("design_reopened", Some(&project.id), json!({"requirement": id, "task": task, "reason": reason}))?;
+    let commit = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
+    app.append_event("design_reopened", Some(&project.id), json!({"requirement": id, "task": task, "reason": reason, "commit": commit}))?;
     set_status(&work.worktree, id, DESIGN).await
 }
 
 /// 最近一次退回设计的原因；没退回过是 None。
 fn reopened(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
+    Ok(last_reopened(app, project, id)?.map(|data| data["reason"].as_str().unwrap_or_default().to_string()))
+}
+
+fn last_reopened(app: &AppData, project: &Project, id: &str) -> Result<Option<serde_json::Value>> {
     Ok(app
         .events()?
         .events
         .into_iter()
         .rev()
         .find(|e| e.kind == "design_reopened" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id)
-        .map(|e| e.data["reason"].as_str().unwrap_or_default().to_string()))
+        .map(|e| e.data))
 }
 
 /// 要先改架构：人不改，按现有的总体设计写。回到设计。
@@ -1691,7 +1696,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                 app.append_event("split_suggested", Some(&project.id), json!({"requirement": id, "items": items, "text": out.result.text}))?;
                 set_status(&worktree, id, CONFIRM_SPLIT).await?;
             } else {
-                ensure_one_design(project, &branch, &design, &out).await?;
+                ensure_one_design(app, project, id, &branch, &design, &out).await?;
                 let found = settle(app, project, id, &worktree, &before, approver, observer).await?;
                 if scaffold {
                     // 需求和任务都是架构师的：不写用例和测试，不经三方核对，设计写完直接等“继续”去拆任务
@@ -2049,7 +2054,7 @@ async fn ensure_branch_has(project: &Project, branch: &str, prefix: &str, proble
 }
 
 /// 设计阶段交的东西：这个需求自己的设计，没有第二份，也没动现行设计。
-async fn ensure_one_design(project: &Project, branch: &str, design: &str, out: &Outcome) -> Result<()> {
+async fn ensure_one_design(app: &AppData, project: &Project, id: &str, branch: &str, design: &str, out: &Outcome) -> Result<()> {
     let base = git(&project.path, &["branch", "--show-current"]).await?;
     let changed = git(&project.path, &["diff", "--name-only", &format!("{base}...{branch}")]).await?;
     if !changed.lines().any(|p| p == design) {
@@ -2058,7 +2063,13 @@ async fn ensure_one_design(project: &Project, branch: &str, design: &str, out: &
     if let Some(other) = changed.lines().find(|p| p.starts_with("docs/设计/") && *p != design) {
         bail!("一个需求只有一个设计 {design}，多出了 {other}，请合并进去");
     }
-    if let Some(current) = changed.lines().find(|p| p.starts_with("docs/技术设计/")) {
+    // 退回过设计的：退回以前开发实现时更新的文档不算
+    let since = match last_reopened(app, project, id)?.and_then(|data| data["commit"].as_str().map(str::to_string)) {
+        Some(commit) => Some(git(&project.path, &["diff", "--name-only", &format!("{commit}..{branch}")]).await?),
+        None => None,
+    };
+    let now = |p: &str| since.as_ref().is_none_or(|s| s.lines().any(|x| x == p));
+    if let Some(current) = changed.lines().find(|p| p.starts_with("docs/技术设计/") && now(p)) {
         bail!("设计阶段不改现行设计，请撤销对 {current} 的改动，内容写进 {design}");
     }
     Ok(())
@@ -2074,9 +2085,21 @@ async fn record_changes(project: &Project, worktree: &Path, id: &str) -> Result<
         .map(|file| format!("[{}](../设计/{file})", file.trim_end_matches(".md")))
         .collect();
     let repo = Repo::open(worktree)?;
-    let before = Repo::open(&project.path)?.cases()?;
-    // 新增或改过的用例
-    let cases: Vec<String> = repo.cases()?.into_iter().filter(|c| !before.contains(c)).map(|c| c.id).collect();
+    // 新增或改过的用例：和分叉的地方比。和主分支现在的样子比，会把别的需求刚合进去的改动算到这里
+    let fork = git(worktree, &["merge-base", &base, "HEAD"]).await?;
+    let mut before = Vec::new();
+    for path in git(worktree, &["diff", "--name-only", "--no-renames", &fork, "HEAD", "--", "docs/用例"]).await?.lines().filter(|p| p.ends_with(".md")) {
+        // 分叉时还没有这个文件的跳过
+        if let Ok(text) = git(worktree, &["show", &format!("{fork}:{path}")]).await {
+            before.extend(crewforge_store::repo::cases_in(&text, Path::new(path))?);
+        }
+    }
+    let touched: Vec<String> = changed.lines().filter(|p| p.starts_with("docs/用例/") && p.ends_with(".md")).map(str::to_string).collect();
+    let mut cases = Vec::new();
+    for path in &touched {
+        let text = std::fs::read_to_string(worktree.join(path)).with_context(|| format!("无法读取 {path}"))?;
+        cases.extend(crewforge_store::repo::cases_in(&text, Path::new(path))?.into_iter().filter(|c| !before.contains(c)).map(|c| c.id));
+    }
     repo.set_requirement_changes(id, &designs, &cases)?;
     let path = repo.requirement(id)?.path;
     commit_file(worktree, &path, &format!("需求 {id}：记下改动的设计和用例")).await

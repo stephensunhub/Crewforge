@@ -691,6 +691,35 @@ async fn new_commits_on_main_that_break_the_tests_send_the_requirement_back_to_t
     assert!(!f.main_has("src/a.py"), "没有合进主分支");
 }
 
+/// 并进主分支后检查被停下：再点继续要补上检查，没过就交给开发，不能当成地图的问题。
+#[tokio::test]
+async fn an_interrupted_check_after_merging_main_is_done_again() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    f.run().await.unwrap();
+    commit_main(&f, &[("tests/test_main.py", "import time, unittest\n\n\nclass M(unittest.TestCase):\n    def test_broken(self):\n        time.sleep(3)\n        self.fail('合在一起坏了')\n")]);
+    let id = f.project.id.clone();
+    let stop = async {
+        for _ in 0..400 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            if git(&worktree(&f), &["ls-files", "tests/test_main.py"]).is_empty() {
+                continue;
+            }
+            if crewforge_studio::session::stop(&id, "001") {
+                return;
+            }
+        }
+    };
+    let mut app = AppData::open(f.app.root().to_path_buf()).unwrap();
+    let (stopped, ()) = tokio::join!(implement::accept(&mut app, &f.project, "001", &Deny, &Quiet), stop);
+    assert!(format!("{:#}", stopped.unwrap_err()).contains("停止"));
+    assert_eq!(f.view().summary.status, "待审");
+    let error = implement::accept(&mut f.app, &f.project, "001", &Deny, &Quiet).await.unwrap_err().to_string();
+    assert!(error.contains("回到“测试”"), "{error}");
+    assert_eq!(f.view().summary.status, "测试");
+}
+
 #[tokio::test]
 async fn files_git_merged_by_itself_are_not_counted_as_the_developers_changes() {
     // 一个测试文件两边都改过（不同的地方），git 自动合并好了，内容和哪一边都不一样：不算开发改的
@@ -784,6 +813,41 @@ async fn the_developer_can_dispute_a_failing_unit_test_in_the_test_step() {
     assert_eq!(view.summary.status, "实施中");
     assert_eq!((view.tasks[0].state.as_str(), view.tasks[0].blocked.starts_with("开发认为测试有误：")), ("阻塞", true), "{:?}", view.tasks[0]);
     assert!(view.assessment.is_some(), "架构师评估过");
+}
+
+/// 说“测试有误”的同时又动了测试文件：测试还原，争议照样走得下去。
+#[tokio::test]
+async fn disputing_while_also_editing_the_test_restores_it_and_still_reaches_the_assessment() {
+    let mut f = fixture("M", true).await;
+    write(f.tmp.path(), "test.py", NAMED_TEST);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    break_implementation(&f);
+    f.fake(WRITE_TEST, "echo '# 改了' >> tests/test_a.py; echo '# 正常的修改' >> src/a.py", "测试有误：C-退款-001 的期望值写错了");
+    let error = format!("{:#}", f.run().await.unwrap_err());
+    assert!(error.contains("阻塞"), "{error}");
+    let view = f.view();
+    assert_eq!((view.summary.status.as_str(), view.tasks[0].state.as_str()), ("实施中", "阻塞"));
+    let read = |p: &str| std::fs::read_to_string(worktree(&f).join(p)).unwrap();
+    assert!(!read("tests/test_a.py").contains("改了") && read("src/a.py").contains("正常的修改"));
+    assert_eq!(git(&worktree(&f), &["status", "--porcelain"]), "");
+}
+
+/// 人写了意见，但执行没启动成（暂停）：再继续时意见还在。
+#[tokio::test]
+async fn a_comment_survives_a_run_that_could_not_start() {
+    use crewforge_store::settings::{self, Settings};
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "测试有误：不对");
+    f.run().await.unwrap_err();
+    let root = f.app.root().to_path_buf();
+    settings::save(&root, &Settings { paused: true, ..Default::default() }).unwrap();
+    implement::unblock(&mut f.app, &f.project, "001", Role::Tester, "按七天算", &Deny, &Quiet).await.unwrap_err();
+    settings::save(&root, &Settings::default()).unwrap();
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    let told: Vec<String> = f.app.events().unwrap().events.into_iter().filter(|e| e.kind == "run_started").map(|e| e.data["instruction"].as_str().unwrap_or_default().to_string()).filter(|i| i.contains("按七天算")).collect();
+    assert_eq!(told.len(), 2, "测试和开发都看得到：{told:?}");
 }
 
 /// 测试一步开发说测试有误，但失败的用例不属于这个需求的任务（或认不出是哪条）：不再只显示原因让人自己想，

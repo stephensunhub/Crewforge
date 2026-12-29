@@ -428,6 +428,11 @@ fn split_cases(head: &str) -> (String, Vec<String>) {
 }
 
 /// 返回每条用例占的行范围（含标题，到下一个一级或二级标题前）。
+/// 一份用例文件里的用例；`path` 只用来写清楚哪里有问题。
+pub fn cases_in(text: &str, path: &Path) -> Result<Vec<Case>> {
+    Ok(parse_cases(text, path)?.into_iter().map(|(_, case)| case).collect())
+}
+
 fn parse_cases(text: &str, path: &Path) -> Result<Vec<(std::ops::Range<usize>, Case)>> {
     let all: Vec<&str> = text.split_inclusive('\n').collect();
     let headings: Vec<(usize, &str)> = markdown::lines(text)

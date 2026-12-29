@@ -15,7 +15,8 @@ use std::collections::HashMap;
 pub(crate) const SESSION_TOTAL: &str = "session_total";
 
 fn is_claude_run(e: &Event) -> bool {
-    e.kind == "run_finished" && e.data["engine"].as_str().unwrap_or("claude") == "claude"
+    // 做完了但没提交成的（run_failed）也带着用量；中途失败的没有
+    (e.kind == "run_finished" || (e.kind == "run_failed" && !is_old(e))) && e.data["engine"].as_str().unwrap_or("claude") == "claude"
 }
 
 fn is_old(e: &Event) -> bool {

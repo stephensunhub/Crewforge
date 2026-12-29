@@ -341,3 +341,82 @@ async fn claude_cost_is_recorded_per_run_when_a_session_is_resumed() {
     assert_eq!(runs[2]["session_total"]["cost_usd"], 1.5);
     assert_eq!(runs[2]["session_total"]["models"][0]["output"], 21);
 }
+
+/// 排队等名额的：能停；期间点了暂停，轮到时也不再开始。
+#[tokio::test]
+async fn a_queued_run_can_be_stopped_and_obeys_a_later_pause() {
+    use crewforge_store::settings::{self, Settings};
+    let (mut busy, mut queued) = (fixture(), fixture());
+    busy.fake("sleep 6");
+    queued.fake("true");
+    let root = queued.app.root().to_path_buf();
+    settings::save(&root, &Settings { concurrency: 1, ..Default::default() }).unwrap();
+    let id = queued.project.id.clone();
+    let (deny, other) = (Deny::default(), Deny::default());
+    let first = busy.run("001", Role::Developer, "占着名额", &other);
+    let rest = async {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let started = std::time::Instant::now();
+        let stop = async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(session::stop(&id, "001"), "排队时也认得出来");
+        };
+        let (error, ()) = tokio::join!(queued.run("001", Role::Developer, "排队", &deny), stop);
+        assert!(error.unwrap_err().to_string().contains(session::STOPPED));
+        assert!(started.elapsed().as_secs() < 4, "不用等前一个做完");
+        let pause = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            settings::save(&root, &Settings { concurrency: 1, paused: true, ..Default::default() }).unwrap();
+        };
+        let (error, ()) = tokio::join!(queued.run("001", Role::Developer, "再排队", &deny), pause);
+        assert!(error.unwrap_err().to_string().contains("暂停"));
+        assert_eq!(queued.events("run_started"), 0, "没有花额度");
+    };
+    let (done, ()) = tokio::join!(first, rest);
+    done.unwrap();
+}
+
+/// 退回设计后重拆的任务编号相同，但不是同一个任务。
+#[tokio::test]
+async fn a_task_split_again_after_reopening_the_design_gets_a_new_session() {
+    let mut f = fixture();
+    let deny = Deny::default();
+    let tasks = |title: &str| {
+        for dir in [f.project.path.clone(), crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001")] {
+            if dir.is_dir() {
+                std::fs::create_dir_all(dir.join("docs/任务")).unwrap();
+                let name = std::fs::read_dir(dir.join("docs/需求")).unwrap().flatten().map(|e| e.file_name()).find(|n| n.to_string_lossy().starts_with("001")).unwrap();
+                std::fs::write(dir.join("docs/任务").join(name), format!("# 任务\n\n- [ ] 001-1 {title}\n")).unwrap();
+                git(&dir, &["add", "-A"]);
+                git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "任务"]);
+            }
+        }
+    };
+    tasks("旧任务");
+    f.fake("true");
+    f.run("001-1", Role::Developer, "做", &deny).await.unwrap();
+    let first = after(&f.args(), "--session-id").to_string();
+    f.app.append_event("design_reopened", Some(&f.project.id), serde_json::json!({"requirement": "001"})).unwrap();
+    let dir = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    let name = std::fs::read_dir(dir.join("docs/任务")).unwrap().flatten().next().unwrap().path();
+    std::fs::write(&name, "# 任务\n\n- [ ] 001-1 新任务\n").unwrap();
+    git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-am", "重拆"]);
+    f.run("001-1", Role::Developer, "做", &deny).await.unwrap();
+    assert_ne!(after(&f.args(), "--session-id"), first);
+    assert!(f.last_message().contains("001-1 新任务"), "{}", f.last_message());
+}
+
+/// 做完了但提交被仓库的检查拒绝：花的照记，下一次不重复算。
+#[tokio::test]
+async fn usage_of_a_run_whose_commit_was_refused_is_recorded() {
+    let mut f = fixture();
+    let hook = f.project.path.join(".githooks/commit-msg");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(&f.project.path, &["config", "core.hooksPath", &hook.parent().unwrap().to_string_lossy()]);
+    f.fake("mkdir -p src; echo x > src/a.py");
+    f.run("001", Role::Developer, "做", &Deny::default()).await.unwrap_err();
+    let failed = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "run_failed").unwrap();
+    assert!(failed.data["output_tokens"].is_u64() && failed.data.get("session_total").is_some(), "{}", failed.data);
+}

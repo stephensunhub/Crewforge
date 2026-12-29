@@ -311,6 +311,8 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, chat: &str, mes
         changed.dedup();
         carry(&unseen, &changed, message)
     };
+    // 从最后一次检查到合进去一直占着，和需求的合并一个一个来
+    let mut _merging = None;
     for attempt in 1..=ATTEMPTS {
         let request = Request { project, target: chat, role: Role::Developer, instruction: &instruction, mode: Mode::Vibe, purpose: "vibe" };
         let out = session::run_as(app, &request, config.clone(), approver, &|event| observer.event(Role::Developer, event)).await?;
@@ -343,7 +345,20 @@ async fn turn<A: Approver>(app: &mut AppData, project: &Project, chat: &str, mes
         if let Some(reason) = high_risk(project, &changed).await? {
             return set_state(app, project, chat, ESCALATE, &reason, json!({"risk": true}));
         }
-        match implement::check_green(&work, observer).await? {
+        let mut problem = implement::check_green(&work, observer).await?;
+        if problem.is_none() {
+            let turn = work.turn(crate::turn::Queue::Merge, observer).await?;
+            // 改和检查的时候别的需求可能合进来了：两边合在一起再检查一次
+            if implement::behind(&work).await? {
+                implement::sync_with_base(&work).await?;
+                problem = implement::check_green(&work, observer).await?;
+            }
+            _merging = Some(turn);
+        }
+        if problem.is_some() {
+            _merging = None;
+        }
+        match problem {
             None => break,
             Some(problem) if attempt == ATTEMPTS => {
                 return set_state(app, project, chat, ESCALATE, &format!("检查连续 {ATTEMPTS} 次没通过：{problem}"), json!({}));
@@ -381,6 +396,7 @@ pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observe
     let result = async {
         let work = Work::open(app, project, &chat).await?;
         flow::ensure_clean(&work.worktree).await?;
+        let _turn = work.turn(crate::turn::Queue::Merge, observer).await?;
         // 看改动期间主分支可能变了，合并前重新检查
         implement::sync_with_base(&work).await?;
         if let Some(reason) = high_risk(project, &unmerged(&work).await?).await? {

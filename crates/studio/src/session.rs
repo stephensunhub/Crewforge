@@ -263,12 +263,20 @@ pub async fn run_as<A: Approver>(
     if !chat && (requirement.is_empty() || !requirement.chars().all(|c| c.is_ascii_digit())) {
         bail!("要执行的对象写需求编号（001）或任务编号（001-2）：{target}");
     }
+    ensure_may_start(app, &settings::load(app.root())?, &config.engine)?;
+    let limit = settings::load(app.root())?.concurrency;
+    let (_stoppable, signal) = Stoppable::register(&project.id, requirement);
+    let _slot = tokio::select! {
+        biased;
+        _ = signal.notified() => bail!("{STOPPED}"),
+        slot = Slot::acquire(limit) => slot,
+    };
+    // 排队可能等了很久：期间点了暂停、额度到了线的，不能再开始
     let settings = settings::load(app.root())?;
     ensure_may_start(app, &settings, &config.engine)?;
     if config.engine == "copilot" && config.program.is_empty() {
         config.program = settings.copilot_program.clone();
     }
-    let _slot = Slot::acquire(settings.concurrency).await;
     let (worktree, branch) = prepare_worktree(app.root(), &project.path, requirement).await?;
 
     let repo = Repo::open(&worktree)?;
@@ -323,7 +331,6 @@ pub async fn run_as<A: Approver>(
     let started = std::time::Instant::now();
     let log = Log { data_root: app.root().to_path_buf(), project_id: project.id.clone(), thread: requirement.to_string(), role: role.key() };
     log.add("run_start", json!({"target": target, "purpose": purpose, "instruction": instruction, "model": config.model, "engine": config.engine}))?;
-    let (_stoppable, signal) = Stoppable::register(&project.id, requirement);
     let turn = tokio::select! {
         biased;
         // 放弃正在进行的执行：进程句柄丢掉时会被终止
@@ -345,12 +352,21 @@ pub async fn run_as<A: Approver>(
         "error": if result.is_error { Some(result.error_reason()) } else { None },
     }))?;
 
+    // 没提交成的也花了钱，和正常结束的记一样的用量
+    let usage = json!({
+        "cost_usd": result.cost_usd, "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
+        "cache_read_tokens": result.cache_read_tokens, "cache_creation_tokens": result.cache_creation_tokens,
+        "premium_requests": result.premium_requests, "duration_ms": started.elapsed().as_millis() as u64,
+        "ttft_ms": result.ttft_ms, "models": result.models, spent::SESSION_TOTAL: result.session_total, "used_model": result.model,
+    });
+    let refused = |error: &str| merge(&merge(&record, usage.clone()), json!({"error": error}));
+
     // 成批的缓存文件先单独说清楚：不然会混进“改了不该改的文件”的长列表，或者真的被提交
     if !read_only && !result.is_error {
         let found = crewforge_engine::workspace::bulk(&worktree)?;
         if !found.is_empty() {
             let error = format!("没有提交，写好的内容都留着：{}", crewforge_engine::workspace::describe_bulk(&found));
-            app.append_event("run_failed", Some(&project.id), merge(&record, json!({"error": error})))?;
+            app.append_event("run_failed", Some(&project.id), refused(&error))?;
             return Err(CommitRefused(error).into());
         }
     }
@@ -377,7 +393,7 @@ pub async fn run_as<A: Approver>(
         match manager.checkpoint(&worktree, role.name(), &title).await {
             Ok(point) => commit = point.map(|p| p.commit),
             Err(e) => {
-                app.append_event("run_failed", Some(&project.id), merge(&record, json!({"error": e.to_string()})))?;
+                app.append_event("run_failed", Some(&project.id), refused(&e.to_string()))?;
                 return Err(CommitRefused(format!("改动留在 {}，没有提交：{e:#}", worktree.display())).into());
             }
         }
@@ -389,12 +405,8 @@ pub async fn run_as<A: Approver>(
     app.append_event(
         "run_finished",
         Some(&project.id),
-        merge(&record, json!({
-            "is_error": result.is_error, "changed": changed, "forbidden": forbidden, "review": review, "commit": commit,
-            "cost_usd": result.cost_usd, "input_tokens": result.input_tokens, "output_tokens": result.output_tokens,
-            "cache_read_tokens": result.cache_read_tokens, "cache_creation_tokens": result.cache_creation_tokens,
-            "premium_requests": result.premium_requests, "duration_ms": started.elapsed().as_millis() as u64,
-            "ttft_ms": result.ttft_ms, "models": result.models, spent::SESSION_TOTAL: result.session_total, "used_model": result.model, "subtype": result.subtype,
+        merge(&merge(&record, usage.clone()), json!({
+            "is_error": result.is_error, "changed": changed, "forbidden": forbidden, "review": review, "commit": commit, "subtype": result.subtype,
         })),
     )?;
     Ok(Outcome { result, branch, worktree, changed, forbidden, review, commit, resumed })
@@ -734,7 +746,10 @@ fn previous_session(app: &AppData, project_id: &str, target: &str, role: Role, e
         .events
         .into_iter()
         .rev()
-        .filter(|e| e.kind == "session_ready" && e.project_id.as_deref() == Some(project_id))
+        .filter(|e| e.project_id.as_deref() == Some(project_id))
+        // 退回设计后任务清单重写，编号又从 1 开始：同一个编号已经是另一个任务，不能接着旧会话
+        .take_while(|e| !(e.kind == "design_reopened" && e.data["requirement"].as_str().is_some_and(|r| target.strip_prefix(r).is_some_and(|rest| rest.starts_with('-')))))
+        .filter(|e| e.kind == "session_ready")
         .find(|e| e.data["target"] == target && e.data["role"] == role.key() && e.data["engine"] == engine)
         .and_then(|e| e.data["session_id"].as_str().map(str::to_string)))
 }
@@ -747,7 +762,7 @@ fn unattended_domains(settings: &Settings) -> Vec<String> {
 /// 这个会话之前记过的用量之和（Codex；Claude 的见 `spent`）。
 fn counted_usage(app: &AppData, session_id: &str) -> Result<Totals> {
     let mut total = Totals::default();
-    for e in app.events()?.events.iter().filter(|e| e.kind == "run_finished" && e.data["session_id"] == session_id) {
+    for e in app.events()?.events.iter().filter(|e| matches!(e.kind.as_str(), "run_finished" | "run_failed") && e.data["session_id"] == session_id) {
         total.input += e.data["input_tokens"].as_u64().unwrap_or(0);
         total.output += e.data["output_tokens"].as_u64().unwrap_or(0);
         total.cache_read += e.data["cache_read_tokens"].as_u64().unwrap_or(0);

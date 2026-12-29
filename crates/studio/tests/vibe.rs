@@ -557,3 +557,19 @@ async fn antigravity_gets_the_debug_tools_through_a_temporary_plugin() {
     assert!(!worktree.join(".agents").exists());
     assert!(!git(&f.project.path, &["log", "--all", "--name-only", "--format="]).contains(".agents"), "没有提交进去");
 }
+
+/// 对话改代码的时候别的需求合进了主分支：两边合在一起重新检查过才合。
+#[tokio::test]
+async fn main_moving_while_the_chat_works_is_checked_together_before_merging() {
+    let mut f = fixture(true);
+    let main = f.project.path.display().to_string();
+    // 开发改 src/a.py 的同时，主分支来了一个和它合不到一起的测试
+    let change = format!(
+        "{CHANGE}\nif [ ! -f '{main}/tests/test_main.py' ]; then printf 'import os, unittest\\n\\n\\nclass M(unittest.TestCase):\\n    def test_m(self):\\n        self.assertFalse(os.path.exists(\"src/a.py\") and not os.path.exists(\"src/ok.py\"))\\n' > '{main}/tests/test_main.py'; (unset GIT_DIR GIT_INDEX_FILE; cd '{main}' && git add -A && git -c user.name=t -c user.email=t@t commit -q --no-verify -m 别的需求); else touch src/ok.py; echo x > src/ok.py; fi"
+    );
+    f.fake(&change, "改好了");
+    f.send("加一个函数").await.unwrap();
+    assert_eq!(f.runs(), 2, "合在一起没过，退回开发再改");
+    assert!(f.view().messages.iter().any(|m| m.from == "系统" && m.text.contains("系统检查没通过")));
+    assert!(f.main_has("src/a.py") && f.main_has("src/ok.py"));
+}
