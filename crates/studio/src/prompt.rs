@@ -62,6 +62,12 @@ fn section(text: &str, name: &str) -> Option<String> {
     Some(text[start..end].trim().to_string())
 }
 
+/// 设置页里的编码规范，接在角色说明后面；空的不带。
+pub fn coding_rules(text: &str) -> Option<String> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| format!("# 编码规范（以这一份为准，之前给过的旧版作废）\n\n和上面的职责、项目里的规则冲突时，以职责和项目规则为准。\n\n{text}"))
+}
+
 /// 新会话的第一条消息：项目背景、本次需求与任务、相关文档路径，最后是指示。
 pub fn first_message(workdir: &Path, requirement_file: Option<&Path>, task_line: Option<&str>, instruction: &str) -> String {
     let mut parts = Vec::new();

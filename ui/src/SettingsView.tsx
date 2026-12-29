@@ -9,10 +9,14 @@ export function SettingsView({ onError }: { onError: (m: string) => void }) {
   const [page, setPage] = useState<SettingsPage | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [domain, setDomain] = useState("");
+  const [rules, setRules] = useState({ saved: "", draft: "" });
 
   const load = useCallback(async () => {
     try {
       const next = await api.settings();
+      const text = await api.codingRules();
+      // 别的设置保存后也会重读：没保存的编辑要留着
+      setRules((r) => ({ saved: text, draft: r.draft === r.saved ? text : r.draft }));
       setPage(next);
       setDraft(next.settings);
     } catch (e) {
@@ -67,6 +71,16 @@ export function SettingsView({ onError }: { onError: (m: string) => void }) {
         <div className="form-btns">
           {dirty && <button className="btn" onClick={() => setDraft(saved)} title="还原" aria-label="还原"><StateIcon name="undo" /></button>}
           <button className="btn primary" disabled={!dirty} onClick={() => void act(() => api.saveLimits(draft))} title="保存" aria-label="保存"><StateIcon name="check" /></button>
+        </div>
+
+        <div className="setting">
+          <b>编码规范</b>
+          <div className="hint">所有项目的全部角色每次执行时都带上。和角色职责、项目规则冲突时以后两者为准。清空则不带。</div>
+          <textarea style={{ maxHeight: "none", height: 360, resize: "vertical", margin: "8px 0" }} value={rules.draft} onChange={(e) => setRules({ ...rules, draft: e.target.value })} />
+          <div className="form-btns">
+            {rules.draft !== rules.saved && <button className="btn" onClick={() => setRules({ ...rules, draft: rules.saved })} title="还原" aria-label="还原"><StateIcon name="undo" /></button>}
+            <button className="btn primary" disabled={rules.draft === rules.saved} onClick={() => void act(() => api.saveCodingRules(rules.draft))} title="保存" aria-label="保存"><StateIcon name="check" /></button>
+          </div>
         </div>
 
         <div className="setting">

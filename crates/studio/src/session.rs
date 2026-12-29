@@ -308,8 +308,14 @@ pub async fn run_as<A: Approver>(
 
     let resumed = previous.is_some();
     let session_id = previous.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    // 每次执行时读，改了下一次就生效
+    let rules = prompt::coding_rules(&crewforge_store::settings::coding_rules(app.root())?);
     let message = if resumed {
-        instruction.to_string()
+        // 只有 Claude 每次启动都带系统提示；其他引擎续接时沿用建会话时的，规范要跟着消息给
+        match &rules {
+            Some(rules) if config.engine != "claude" => format!("{rules}\n\n# 本次指示\n\n{instruction}"),
+            _ => instruction.to_string(),
+        }
     } else {
         prompt::first_message(&worktree, found.as_ref().map(|r| r.path.as_path()), task_line.as_deref(), instruction)
     };
@@ -321,7 +327,10 @@ pub async fn run_as<A: Approver>(
         _ => role.duty(),
     };
     // 只有 Claude 能在执行中途提问
-    let system = prompt::system(role, duty, &worktree, config.engine == "claude");
+    let mut system = prompt::system(role, duty, &worktree, config.engine == "claude");
+    if let Some(rules) = &rules {
+        system = format!("{system}\n\n{rules}");
+    }
     let mut record = json!({
         "target": target, "requirement": requirement, "role": role.key(), "engine": config.engine,
         "model": config.model, "session_id": session_id, "read_only": read_only, "purpose": purpose,

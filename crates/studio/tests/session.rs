@@ -266,6 +266,27 @@ async fn finished_sessions_can_be_taken_over_in_a_terminal() {
 }
 
 #[tokio::test]
+async fn coding_rules_reach_every_role_and_edits_apply_to_the_next_run() {
+    let mut f = fixture();
+    let deny = Deny::default();
+    f.fake("true");
+    for role in Role::ALL {
+        f.run("001", role, "一", &deny).await.unwrap();
+        assert!(after(&f.args(), "--append-system-prompt").contains("## MVP 与迭代"), "没改过用内置的");
+    }
+    let root = f.app.root().to_path_buf();
+    crewforge_store::settings::save_coding_rules(&root, "金额一律用整数分").unwrap();
+    f.run("001", Role::Developer, "二", &deny).await.unwrap();
+    assert!(f.args().contains(&"--resume".to_string()));
+    let system = after(&f.args(), "--append-system-prompt").to_string();
+    assert!(system.contains("金额一律用整数分") && !system.contains("## MVP 与迭代"), "{system}");
+    assert_eq!(f.last_message(), "二", "Claude 走系统提示，不在消息里重复");
+    crewforge_store::settings::save_coding_rules(&root, "  ").unwrap();
+    f.run("001", Role::Developer, "三", &deny).await.unwrap();
+    assert!(!after(&f.args(), "--append-system-prompt").contains("# 编码规范"));
+}
+
+#[tokio::test]
 async fn codex_sessions_resume_with_its_own_id_and_count_only_new_usage() {
     let mut f = fixture();
     let deny = Deny::default();
@@ -289,7 +310,9 @@ async fn codex_sessions_resume_with_its_own_id_and_count_only_new_usage() {
     assert!(domains.contains("registry.npmjs.org") && !domains.contains("github.com"), "没有审批拦推送：{domains}");
     let second = f.run("001", Role::Architect, "再看一遍", &deny).await.unwrap();
     assert!(second.resumed && f.args().contains(&"resume".to_string()) && f.args().contains(&"codex-thread".to_string()));
-    assert_eq!(std::fs::read_to_string(f.tmp.path().join("prompt")).unwrap(), "再看一遍");
+    // Codex 续接不重发系统提示，编码规范跟着消息给
+    let prompt = std::fs::read_to_string(f.tmp.path().join("prompt")).unwrap();
+    assert!(prompt.starts_with("# 编码规范") && prompt.ends_with("# 本次指示\n\n再看一遍"), "{prompt}");
     f.run("001", Role::Architect, "第三次", &deny).await.unwrap();
     for result in [&first.result, &second.result] {
         assert_eq!((result.input_tokens, result.output_tokens, result.cache_read_tokens), (Some(40), Some(7), Some(60)));

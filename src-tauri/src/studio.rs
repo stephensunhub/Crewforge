@@ -1032,6 +1032,16 @@ fn data_root() -> Result<PathBuf> {
     Ok(data()?.root().to_path_buf())
 }
 
+#[tauri::command]
+pub async fn studio_coding_rules() -> Result<String> {
+    settings::coding_rules(&data_root()?).map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_save_coding_rules(content: String) -> Result<()> {
+    settings::save_coding_rules(&data_root()?, &content).map_err(text)
+}
+
 fn change(edit: impl FnOnce(&mut Settings) -> Result<()>) -> Result<()> {
     let root = data_root()?;
     let mut current = settings::load(&root).map_err(text)?;

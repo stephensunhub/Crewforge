@@ -102,6 +102,21 @@ impl Settings {
 
 const FILE: &str = "settings.toml";
 
+const CODING_RULES: &str = "编码规范.md";
+
+/// 给所有角色的编码规范。每次执行时读取；没改过用内置的，改成空的就不带。
+pub fn coding_rules(data_root: &Path) -> Result<String> {
+    Ok(files::read_optional(&data_root.join(CODING_RULES))?.unwrap_or_else(|| include_str!("../templates/编码规范.md").to_string()))
+}
+
+pub fn save_coding_rules(data_root: &Path, text: &str) -> Result<()> {
+    // Claude 的系统提示走命令行参数，不能无限长
+    if text.chars().count() > 20_000 {
+        anyhow::bail!("编码规范最多 20000 字，现在是 {} 字", text.chars().count());
+    }
+    files::write_atomic(&data_root.join(CODING_RULES), text)
+}
+
 pub fn load(data_root: &Path) -> Result<Settings> {
     let path = data_root.join(FILE);
     match files::read_optional(&path)? {
