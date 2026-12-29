@@ -4,18 +4,10 @@
 set -e
 cd "$(dirname "$0")/.."
 npm run tauri build -- --bundles app
-# 退出旧应用会打断正在执行的会话。空闲检查放在构建之后：连续 3 次（间隔 5 秒）没有 `claude -p` 进程才继续
-# （别处启动的也算）；最多等 1 小时。CREWFORGE_FORCE=1 跳过检查。
-if [ -z "$CREWFORGE_FORCE" ]; then
-  zero=0; waited=0
-  while [ $zero -lt 3 ]; do
-    if pgrep -f '^[^ ]*claude -p( |$)' >/dev/null; then zero=0; else zero=$((zero+1)); fi
-    [ $zero -ge 3 ] && break
-    waited=$((waited+1))
-    if [ $waited -gt 720 ]; then echo "等了 1 小时一直有 claude -p 在运行，没有安装（已构建好，可稍后重跑）"; exit 1; fi
-    [ $((waited % 12)) -eq 1 ] && echo "有 claude -p 进程在运行，等它结束……"
-    sleep 5
-  done
+# 退出旧应用会打断正在执行的，等到空闲再装。放在构建之后，构建期间又开始的也算。CREWFORGE_FORCE=1 不等。
+if [ -z "$CREWFORGE_FORCE" ] && ! scripts/wait-idle.sh; then
+  echo "没有安装。已构建好，可稍后重跑"
+  exit 1
 fi
 osascript -e 'quit app "Crewforge"' 2>/dev/null || true
 sleep 3

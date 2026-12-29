@@ -19,7 +19,7 @@ npm run tauri dev                                    # 开发运行（beforeDevC
 
 - `cargo test` 遇到第一个失败的测试二进制就会停下；汇总用 `cargo test --workspace 2>&1 | grep "^test result"`。
 - macOS 的 `sed -i` 必须带后缀参数（`sed -i.bak ...`）。
-- 重装必须走脚本（要重新做完整签名）。脚本在退出旧应用前会等没有 `claude -p` 进程（最多 1 小时，`CREWFORGE_FORCE=1` 跳过）。
+- 重装必须走脚本（要重新做完整签名）。脚本在退出旧应用前会等 Crewforge 里没有正在执行的会话和检查（`scripts/wait-idle.sh`，最多 1 小时，`CREWFORGE_FORCE=1` 跳过）。
 
 ## 架构
 
