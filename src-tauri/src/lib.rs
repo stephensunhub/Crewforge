@@ -64,6 +64,7 @@ pub fn run() {
             studio::studio_browser_confirm,
             studio::studio_browser_service,
             studio::studio_browser_show,
+            studio::studio_browser_resize,
             studio::studio_browser_frame,
             studio::studio_browser_input,
             studio::studio_browser_copy,

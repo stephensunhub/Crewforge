@@ -9,7 +9,7 @@ import type { BrowserGo, BrowserInput, BrowserView } from "./types";
 
 /** 我自己的标签页归在这个名下（和 debug/chrome.rs 的 PERSON 一致） */
 export const MINE = "me";
-/** 页面固定的大小（和 debug/chrome.rs 的 SIZE 一致），这里按比例缩放显示 */
+/** AI 的标签页固定的大小（和 debug/chrome.rs 的 SIZE 一致），按比例缩放显示；我自己的跟着面板 */
 const WIDTH = 1280, HEIGHT = 800;
 const BUTTONS = ["left", "middle", "right"];
 /** 转给页面的 Cmd 快捷键；别的留给 Crewforge 自己。复制、剪切、粘贴另外处理 */
@@ -113,12 +113,11 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
           })}
         </div>
       )}
-      {workspace && <Service key={workspace} projectId={projectId} workspace={workspace} label={label} onOpen={openMine} onDraft={onDraft} />}
       {error && <div className="note bad browser-note">{error}</div>}
       {page?.blocked && <div className="note warn browser-note">AI 的标签页只能打开它要测的产品，已经拦下：{page.blocked}</div>}
       {page?.dialog && <PageDialog kind={page.dialog[0]} message={page.dialog[1]} onAnswer={(accept, text) => go({ kind: "dialog", accept, text })} />}
       <div className="browser-body">
-        {page && !(who === MINE && isBlank(page.url)) ? <Screen key={`${projectId}/${who}`} projectId={projectId} workspace={who} onError={setError} />
+        {page && !(who === MINE && isBlank(page.url)) ? <Screen key={`${projectId}/${who}`} projectId={projectId} workspace={who} fill={who === MINE} onError={setError} />
           : (
             <div className="placeholder">
               {who !== MINE || page ? null : busy === "show" || (!mine.view && !mine.reason) ? <StateIcon name="spinner" label="正在打开浏览器" spin />
@@ -136,6 +135,7 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
           )}
         {who !== MINE && view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，{nameOf(who)} 先等着</div>}
       </div>
+      {workspace && <Service key={workspace} projectId={projectId} workspace={workspace} label={label} onOpen={openMine} onDraft={onDraft} />}
     </section>
   );
 }
@@ -183,6 +183,15 @@ function Service({ projectId, workspace, label, onOpen, onDraft }: { projectId: 
   const said = starting ? "产品启动中" : state.kind === "running" ? "产品在运行" : state.kind === "not_set" ? "还不知道怎么启动这个项目" : state.kind === "unconfirmed" ? "启动命令等你确认" : state.kind === "failed" ? "产品没有启动成功" : state.kind === "exited" ? `产品自己${state.how}` : "产品没有启动";
   const link = (text: string, title: string, onClick: () => void, on = false) => <button className={`link ${on ? "on" : ""}`} title={title} onClick={onClick}>{text}</button>;
   return <>
+    {asking && state.kind === "unconfirmed" && (
+      <div className="note browser-note">
+        <pre className="tool-pre browser-command">{state.command}</pre>
+        <div className="hint">{"确认后，这个项目的每个需求和对话都用它启动自己的服务，AI 也可以自己启动和重启。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。{port} 由 Crewforge 换成各自的端口。"}</div>
+        <div className="btns"><button className="btn primary" disabled={!!busy} onClick={() => act("start", async () => { await api.browserConfirm(projectId, workspace, state.command); setAsking(false); await run("start"); })}><StateIcon name="check" /> 确认并启动</button></div>
+      </div>
+    )}
+    {state.kind === "failed" && !starting ? <pre className="tool-pre bad browser-log">{state.why}</pre> : error && <div className="note bad browser-note">{error}</div>}
+    {logOpen && <Log text={view?.log ?? ""} />}
     <div className="browser-service">
       <b title={label}>{label}</b>
       <span className="hint">{starting && <StateIcon name="spinner" label="启动中" spin />} {said}{state.kind === "running" && !starting && ` · ${state.url}`}</span>
@@ -195,15 +204,6 @@ function Service({ projectId, workspace, label, onOpen, onDraft }: { projectId: 
       {state.kind === "running" && !starting && link("重启", "重启产品服务", () => void run("restart"))}
       {(state.kind === "running" || starting) && link("停止", "停止产品服务", () => void act("stop", () => api.browserService(projectId, workspace, "stop")))}
     </div>
-    {asking && state.kind === "unconfirmed" && (
-      <div className="note browser-note">
-        <pre className="tool-pre browser-command">{state.command}</pre>
-        <div className="hint">{"确认后，这个项目的每个需求和对话都用它启动自己的服务，AI 也可以自己启动和重启。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。{port} 由 Crewforge 换成各自的端口。"}</div>
-        <div className="btns"><button className="btn primary" disabled={!!busy} onClick={() => act("start", async () => { await api.browserConfirm(projectId, workspace, state.command); setAsking(false); await run("start"); })}><StateIcon name="check" /> 确认并启动</button></div>
-      </div>
-    )}
-    {state.kind === "failed" && !starting ? <pre className="tool-pre bad browser-log">{state.why}</pre> : error && <div className="note bad browser-note">{error}</div>}
-    {logOpen && <Log text={view?.log ?? ""} />}
   </>;
 }
 
@@ -226,7 +226,9 @@ function PageDialog({ kind, message, onAnswer }: { kind: string; message: string
   );
 }
 
-function Screen({ projectId, workspace, onError }: { projectId: string; workspace: string; onError: (message: string) => void }) {
+/** `fill`：页面跟着这块地方的大小变，铺满不留边 */
+function Screen({ projectId, workspace, fill, onError }: { projectId: string; workspace: string; fill: boolean; onError: (message: string) => void }) {
+  const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   /** 看不见的输入框：接住键盘和输入法，放在点的位置，候选词窗口才会出现在旁边 */
   const typing = useRef<HTMLTextAreaElement>(null);
@@ -244,7 +246,11 @@ function Screen({ projectId, workspace, onError }: { projectId: string; workspac
           const picture = new Image();
           picture.src = `data:image/jpeg;base64,${frame[1]}`;
           await picture.decode();
-          canvas.current?.getContext("2d")?.drawImage(picture, 0, 0, WIDTH, HEIGHT);
+          const sheet = canvas.current;
+          if (!sheet) return;
+          // 页面大小变了，画布跟着画面走；鼠标位置也按它换算
+          if (sheet.width !== picture.width || sheet.height !== picture.height) { sheet.width = picture.width; sheet.height = picture.height; }
+          sheet.getContext("2d")?.drawImage(picture, 0, 0);
           setReady(true);
         } catch {
           // 浏览器正在关或换端口；外面一秒看一次状态，真关了会换掉这个画面
@@ -255,6 +261,22 @@ function Screen({ projectId, workspace, onError }: { projectId: string; workspac
     })();
     return () => { gone = true; };
   }, [projectId, workspace]);
+
+  // 面板拖动时停一下再改，免得页面跟着一路重排
+  useEffect(() => {
+    const at = box.current;
+    if (!fill || !at) return;
+    const send = () => {
+      // 工具栏收起时是 0
+      if (at.clientWidth && at.clientHeight) void api.browserResize(projectId, workspace, at.clientWidth, at.clientHeight).catch((e) => onError(String(e)));
+    };
+    let timer = 0;
+    const watch = new ResizeObserver(() => { clearTimeout(timer); timer = window.setTimeout(send, 150); });
+    watch.observe(at);
+    // 浏览器重开过就回到默认大小，隔一会儿再报一次；没变化时后台什么都不做
+    const again = window.setInterval(send, 2000);
+    return () => { clearTimeout(timer); clearInterval(again); watch.disconnect(); };
+  }, [projectId, workspace, fill, onError]);
 
   // 一批一批按顺序送：前一批没送完就先攒着，连续的移动和滚动合成一个
   const queue = useRef<BrowserInput[]>([]);
@@ -272,8 +294,8 @@ function Screen({ projectId, workspace, onError }: { projectId: string; workspac
   }, [projectId, workspace, onError]);
 
   const at = (e: { clientX: number; clientY: number }) => {
-    const box = canvas.current!.getBoundingClientRect();
-    return { x: Math.round((e.clientX - box.left) / box.width * WIDTH), y: Math.round((e.clientY - box.top) / box.height * HEIGHT) };
+    const sheet = canvas.current!, shown = sheet.getBoundingClientRect();
+    return { x: Math.round((e.clientX - shown.left) / shown.width * sheet.width), y: Math.round((e.clientY - shown.top) / shown.height * sheet.height) };
   };
   const pressed = useRef<{ button: string; clicks: number } | null>(null);
   const down = (e: MouseEvent) => {
@@ -328,7 +350,7 @@ function Screen({ projectId, workspace, onError }: { projectId: string; workspac
   };
 
   return (
-    <div className="browser-screen">
+    <div ref={box} className={`browser-screen ${fill ? "fill" : ""}`}>
       <canvas ref={canvas} width={WIDTH} height={HEIGHT} onMouseDown={down} onContextMenu={(e) => e.preventDefault()}
         onMouseMove={(e) => { if (!pressed.current) void send({ kind: "mouse", phase: "move", ...at(e), button: "none", buttons: 0, clicks: 0, modifiers: modifiers(e) }); }} />
       <textarea ref={typing} className="browser-typing" aria-label="在页面里输入" autoCapitalize="off" autoCorrect="off" spellCheck={false}

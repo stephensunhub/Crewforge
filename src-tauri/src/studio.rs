@@ -1697,6 +1697,12 @@ pub async fn studio_browser_show(project_id: String, workspace: String) -> Resul
     host.show_browser(&dir).await.map_err(text)
 }
 
+#[tauri::command]
+pub async fn studio_browser_resize(project_id: String, workspace: String, width: u32, height: u32) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.resize_browser(&dir, width, height).await.map_err(text)
+}
+
 /// 比 `after` 新的一帧：（编号，JPEG 的 base64）；暂时没有变化是 null。
 #[tauri::command]
 pub async fn studio_browser_frame(project_id: String, workspace: String, after: u64) -> Result<Option<(u64, String)>> {

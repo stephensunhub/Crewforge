@@ -25,7 +25,8 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::pipe;
 use tokio::sync::{broadcast, oneshot, watch};
 
-/// 固定大小：不跟着面板变，否则人拖一下宽度，模型看到的布局就变了
+/// AI 的标签页固定这个大小：人拖一下面板宽度，模型看到的布局不能跟着变。
+/// 提出人自己的标签页跟着面板（`Chrome::resize`），画面才能铺满
 const SIZE: (u32, u32) = (1280, 800);
 pub(super) const SIZE_CSS: (f64, f64) = (SIZE.0 as f64, SIZE.1 as f64);
 /// 页面的报错最多记几条
@@ -153,6 +154,8 @@ struct Link {
     /// 无痕的名字 → 它那份数据在 Chrome 里的编号
     privates: Mutex<HashMap<String, String>>,
     reach: RwLock<Reach>,
+    /// 页面多大
+    size: Mutex<(u32, u32)>,
     /// 最近一次被拦下的地址
     blocked: Mutex<Option<String>>,
     /// 弹着的框，每个标签页最多一个
@@ -181,8 +184,8 @@ pub struct Chrome {
     browser: Arc<Browser>,
     link: Arc<Link>,
     pub(super) refs: Mutex<Refs>,
-    /// 正在传画面的标签页
-    casting: tokio::sync::Mutex<String>,
+    /// 正在传画面的标签页和画面大小
+    casting: tokio::sync::Mutex<(String, (u32, u32))>,
 }
 
 impl Wire {
@@ -321,6 +324,7 @@ impl Link {
             tabs: watch::channel(Vec::new()).0,
             privates: Mutex::default(),
             reach: RwLock::new(Reach::new(sites)),
+            size: Mutex::new(SIZE),
             blocked: Mutex::new(None),
             dialogs: watch::channel(Vec::new()).0,
             problems: Mutex::default(),
@@ -440,6 +444,10 @@ impl Link {
         }
     }
 
+    async fn measure(&self, session: &str, (width, height): (u32, u32)) -> Result<Value> {
+        self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false})).await
+    }
+
     /// 新标签页：先装好拦截和窗口大小，再让它开始加载。
     async fn attached(&self, session: String, target: &Value) {
         let session = session.as_str();
@@ -450,7 +458,8 @@ impl Link {
             }
             // 几个标签页都当作在前台，动画和定时器不会变慢
             self.send(Some(session), "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
-            self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": SIZE.0, "height": SIZE.1, "deviceScaleFactor": 1, "mobile": false})).await
+            let size = *self.size.lock().unwrap();
+            self.measure(session, size).await
         };
         if setup.await.is_err() {
             // 拦截没装上就不能让它加载。关掉失败说明它已经不在了
@@ -719,7 +728,7 @@ impl Chrome {
         self.browser.is_open() && !self.link.tabs.borrow().is_empty()
     }
 
-    fn is_person(&self) -> bool {
+    pub(super) fn is_person(&self) -> bool {
         self.link.owner == PERSON
     }
 
@@ -899,6 +908,20 @@ impl Chrome {
         Ok((tabs.last().context("没有打开着的标签页")?.session.clone(), tabs.len()))
     }
 
+    /// 改页面大小，已经开着的和以后开的标签页都用它。
+    pub async fn resize(&self, width: u32, height: u32) -> Result<()> {
+        let size = (width.clamp(320, 2560), height.clamp(240, 1600));
+        if std::mem::replace(&mut *self.link.size.lock().unwrap(), size) == size {
+            return Ok(());
+        }
+        let sessions: Vec<String> = self.link.tabs.borrow().iter().map(|t| t.session.clone()).collect();
+        for session in sessions {
+            // 标签页可能刚关掉，别的照样改
+            let _ = self.link.measure(&session, size).await;
+        }
+        Ok(())
+    }
+
     /// 比 `after` 新的一帧；画面几秒没变化返回 None。`after` 是 0 表示刚开始看，马上给现在的画面。
     /// 取走一帧才让 Chrome 画下一帧：没人看就不画，看得慢也不积压。
     pub async fn frame(&self, after: u64) -> Result<Option<(u64, Arc<str>)>> {
@@ -907,14 +930,15 @@ impl Chrome {
         let mut after = after;
         {
             let mut casting = self.casting.lock().await;
-            if after == 0 || *casting != session {
+            let size = *self.link.size.lock().unwrap();
+            if after == 0 || casting.0 != session || casting.1 != size {
                 after = after.max(frames.borrow().number);
-                if !casting.is_empty() {
+                if !casting.0.is_empty() {
                     // 那个标签页可能已经关了，不用管
-                    let _ = self.link.send(Some(&casting), "Page.stopScreencast", json!({})).await;
+                    let _ = self.link.send(Some(&casting.0), "Page.stopScreencast", json!({})).await;
                 }
-                self.link.send(Some(&session), "Page.startScreencast", json!({"format": "jpeg", "quality": 80, "maxWidth": SIZE.0, "maxHeight": SIZE.1})).await?;
-                *casting = session.clone();
+                self.link.send(Some(&session), "Page.startScreencast", json!({"format": "jpeg", "quality": 80, "maxWidth": size.0, "maxHeight": size.1})).await?;
+                *casting = (session.clone(), size);
             }
         }
         let got = tokio::time::timeout(Duration::from_secs(3), frames.wait_for(|f| f.number > after && f.session == session)).await;

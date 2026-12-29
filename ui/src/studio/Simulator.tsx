@@ -1,7 +1,7 @@
 // 工具栏里的模拟器页：随时能开。我有自己的一台，AI 测试和各需求、对话也各有一台，点过去看到的就是它正在操作的，点一下就能接手。
 // 画面一张一张取；每个动作要半秒到一秒，所以滑动在松手后送，连着打的字合并成一次（docs/design-simulator-debug.md 第 5 节）。
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent, MouseEvent } from "react";
+import type { CSSProperties, Dispatch, KeyboardEvent, MouseEvent, ReactNode, RefObject, SetStateAction } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
 import { Log, MINE, nameOf } from "./Browser";
@@ -10,7 +10,11 @@ import { whileBusy } from "../pending";
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-/** 上面一排是手机：我的，现在看的需求或对话的，AI 正在用的。各装各的版本，点哪台看哪台。 */
+/** "actual" 是一个坐标点一个像素；数字是“适应窗口”大小的倍数 */
+type Zoom = number | "actual";
+const STEP = 1.25;
+
+/** 上面选手机：我的，现在看的需求或对话的，AI 正在用的。各装各的版本。 */
 export function SimulatorPage({ projectId, workspace, focus, onDraft }: {
   projectId: string;
   /** 现在看的需求号或对话号：没开着也列出来，好运行它的版本；空是没有 */
@@ -32,24 +36,30 @@ export function SimulatorPage({ projectId, workspace, focus, onDraft }: {
   // 那台关了（测完闲置、需求合并），回到自己的
   const gone = others !== null && !phones.some((p) => p.workspace === who);
   useEffect(() => { if (gone) setWho(MINE); }, [gone]);
+  const [zoom, setZoom] = useState<Zoom>(1);
+  const scale = (by: number) => setZoom((old) => Math.min(Math.max((old === "actual" ? 1 : old) * by, 0.4), 3));
+  const tool = (icon: string, title: string, to: () => void, on = false) => <button className={`icon-btn ${on ? "on" : ""}`} onClick={to} title={title} aria-label={title}><StateIcon name={icon} /></button>;
   return (
     <section className="browser" aria-label="模拟器">
-      <div className="browser-tabs" role="tablist" aria-label="手机">
-        {phones.map((p) => (
-          <span key={p.workspace} className={`browser-tab ${who === p.workspace ? "on" : ""}`}>
-            <button role="tab" aria-selected={who === p.workspace} onClick={() => setWho(p.workspace)}
-              title={p.workspace === MINE ? "我的：装项目主目录里的代码" : `${nameOf(p.workspace)}：装它自己的代码${p.title ? `，${p.title}` : p.working ? "，AI 正在用" : ""}`}>
-              <StateIcon name={p.working ? "spinner" : p.workspace === MINE ? "person" : "phone"} spin={p.working} label={p.working ? "正在用" : "手机"} /> <b>{p.workspace === MINE ? "我的" : nameOf(p.workspace)}</b>{p.title && ` ${p.title}`}
-            </button>
-          </span>
-        ))}
+      <div className="terminal-head browser-head phone-head">
+        <select aria-label="选手机" value={who} onChange={(e) => setWho(e.target.value)} title="我的装项目主目录里的代码，别的各装它自己的">
+          {phones.map((p) => <option key={p.workspace} value={p.workspace}>{p.workspace === MINE ? "我的" : nameOf(p.workspace)}{p.title && ` ${p.title}`}{p.working && "（AI 正在用）"}</option>)}
+        </select>
+        <span className="spacer" />
+        {tool("zoom-out", "缩小", () => scale(1 / STEP))}
+        {tool("fit", "适应窗口", () => setZoom(1), zoom === 1)}
+        {tool("actual", "实际大小", () => setZoom("actual"), zoom === "actual")}
+        {tool("zoom-in", "放大", () => scale(STEP))}
       </div>
-      <PhonePage key={who} projectId={projectId} workspace={who} onDraft={onDraft} onOthers={setOthers} />
+      <PhonePage key={who} projectId={projectId} workspace={who} zoom={zoom} onDraft={onDraft} onOthers={setOthers} />
     </section>
   );
 }
 
-function PhonePage({ projectId, workspace, onDraft, onOthers }: { projectId: string; workspace: string; onDraft: () => void; onOthers: (others: PhoneView["others"]) => void }) {
+function PhonePage({ projectId, workspace, zoom, onDraft, onOthers }: { projectId: string; workspace: string; zoom: Zoom; onDraft: () => void; onOthers: (others: PhoneView["others"]) => void }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  /** 手机的坐标范围；画面到了才知道 */
+  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [view, setView] = useState<PhoneView | null>(null);
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
@@ -70,55 +80,80 @@ function PhonePage({ projectId, workspace, onDraft, onOthers }: { projectId: str
   const act = (work: () => Promise<unknown>) => whileBusy(async () => { setError(""); try { await work(); } catch (e) { setError(String(e)); } finally { await refresh(); } });
   const run = () => act(async () => { const done = api.phoneRun(projectId, workspace); await wait(100); await refresh(); await done; });
   const showLog = () => { if (log !== null) { setLog(null); return; } setLog("正在读日志…"); void api.phoneLog(projectId, workspace).then(setLog).catch((e) => setLog(String(e))); };
-  const running = state?.kind === "running", working = state?.kind === "working";
+  const running = state?.kind === "running";
+  // 复制要在点击当时发起，图片可以后给
+  const copy = () => {
+    const sheet = canvas.current;
+    if (!sheet) return;
+    const picture = new Promise<Blob>((done, fail) => sheet.toBlob((blob) => (blob ? done(blob) : fail(new Error("没有画面"))), "image/png"));
+    void navigator.clipboard.write([new ClipboardItem({ "image/png": picture })]).catch((e) => setError(`截图没有复制上：${e}`));
+  };
+  const button = (icon: string, title: string, onClick: () => void, on = false) => <button className={`icon-btn ${on ? "on" : ""}`} onClick={onClick} title={title} aria-label={title}><StateIcon name={icon} /></button>;
+  const ratio = size ? size.width / size.height : 402 / 874;
+  const frame = { "--ratio": ratio, ...(zoom === "actual" ? { width: size?.width ?? 402 } : { "--zoom": zoom }) } as CSSProperties & Record<string, unknown>;
+  /** 没在运行时屏幕里写什么；主按钮固定在屏幕下方 */
+  const idle = (title: string, body: ReactNode, action?: ReactNode) => (
+    <div className="phone-idle">
+      <div className="phone-mark"><StateIcon name="phone" /></div>
+      <h2>{title}</h2>
+      {body}
+      <div className="phone-action">{action}</div>
+    </div>
+  );
   return (
     <>
-      {(running || working) && <div className="terminal-head browser-head">
-        <span className="spacer" />
-        {running && <button className="link" onClick={() => act(() => api.phoneTouch(projectId, workspace, { kind: "home" }))} title="回到手机桌面">桌面</button>}
-        {running && <button className={`link ${log !== null ? "on" : ""}`} onClick={showLog} title="编译输出和应用最近的日志">日志</button>}
-        {running && <button className="link" onClick={run} title="改完代码后重新编译、安装、打开">重新编译</button>}
-        {(running || working) && <button className="link" onClick={() => act(() => api.phoneStop(projectId, workspace))} title={working ? "停止编译，关掉模拟器" : "关掉模拟器，应用数据留着"}>{working ? "停止" : "关机"}</button>}
-      </div>}
       {error && !(state?.kind === "failed" && state.why === error) && <div className="note bad browser-note">{error}</div>}
       <div className="browser-body">
-        {running ? <PhoneScreen key={`${projectId}/${workspace}`} projectId={projectId} workspace={workspace} onError={setError} /> : (
-          <div className="placeholder">
-            {reason ? <div className="hint">{reason}</div>
-              : !state ? <StateIcon name="spinner" label="加载中" spin />
-              : state.kind === "not_set" ? <>
-                <h2>还不知道怎么编译手机应用</h2>
-                <div className="hint">要在项目里写一份编译命令（dev-mobile.json）。可以让开发在对话里写，你看过再确认。没有手机应用的项目不用管。</div>
-                <button className="btn primary" onClick={onDraft}><StateIcon name="code" /> 让开发写</button>
-              </> : state.kind === "unconfirmed" ? <>
-                <h2>确认编译命令</h2>
+        <div className="phone-frame" style={frame}>
+          <div className="phone-face">
+            {running ? <PhoneScreen key={`${projectId}/${workspace}`} projectId={projectId} workspace={workspace} canvas={canvas} size={size} setSize={setSize} onError={setError} />
+              : reason ? idle("模拟器用不了", <div className="hint">{reason}</div>)
+              : !state ? idle("正在查看", <StateIcon name="spinner" label="加载中" spin />)
+              : state.kind === "not_set" ? idle("还不知道怎么编译手机应用",
+                <div className="hint">要在项目里写一份编译命令（dev-mobile.json）。可以让开发在对话里写，你看过再确认。没有手机应用的项目不用管。</div>,
+                <button className="btn primary" onClick={onDraft}><StateIcon name="code" /> 让开发写</button>)
+              : state.kind === "unconfirmed" ? idle("确认编译命令", <>
                 <pre className="tool-pre browser-command">{state.command}</pre>
                 <div className="hint">确认后，这个项目都用它编译：你的这台、每个需求和对话、集成测试，各装进自己的虚拟 iPhone，AI 也可以自己编译和打开。命令直接在你的电脑上运行，没有沙箱；以后命令变了会再问你。</div>
-                <button className="btn primary" onClick={() => act(async () => { await api.phoneConfirm(projectId, workspace, state.command); await run(); })}><StateIcon name="check" /> 确认并运行</button>
-              </> : state.kind === "working" ? <>
+              </>, <button className="btn primary" onClick={() => act(async () => { await api.phoneConfirm(projectId, workspace, state.command); await run(); })}><StateIcon name="check" /> 确认并运行</button>)
+              : state.kind === "working" ? idle(`正在${state.step}`, <>
                 <StateIcon name="spinner" label={state.step} spin />
-                <div className="hint">正在{state.step}。第一次要准备虚拟 iPhone 和编译全部代码，可能要几分钟</div>
+                <div className="hint">第一次要准备虚拟 iPhone 和编译全部代码，可能要几分钟</div>
                 <Log text={view?.log ?? ""} />
-              </> : <>
-                <h2>{state.kind === "failed" ? "没有运行起来" : "应用没有在运行"}</h2>
-                {state.kind === "failed" && <pre className="tool-pre bad browser-command">{state.why}</pre>}
-                <button className="btn primary" onClick={run}><StateIcon name="play" /> 编译并运行</button>
-              </>}
+              </>, <button className="btn" onClick={() => act(() => api.phoneStop(projectId, workspace))} title="停止编译，关掉模拟器"><StateIcon name="stop" /> 停止</button>)
+              : idle(state.kind === "failed" ? "没有运行起来" : "应用没有在运行",
+                state.kind === "failed" ? <pre className="tool-pre bad browser-command">{state.why}</pre> : <div className="hint">编译项目里的手机应用，装进虚拟 iPhone 打开。AI 和你各用各的。</div>,
+                <button className="btn primary" onClick={run}><StateIcon name="play" /> 编译并运行</button>)}
           </div>
-        )}
-        {workspace !== MINE && view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，AI 先等着</div>}
+        </div>
       </div>
+      {running && <div className="phone-bar">
+        <div>
+          {button("home", "回到手机桌面", () => void act(() => api.phoneTouch(projectId, workspace, { kind: "home" })))}
+          {button("camera", "截图（复制到剪贴板）", copy)}
+          {button("list", "编译输出和应用最近的日志", showLog, log !== null)}
+          {button("refresh", "改完代码后重新编译、安装、打开", () => void run())}
+          {button("power", "关掉模拟器，应用数据留着", () => void act(() => api.phoneStop(projectId, workspace)))}
+        </div>
+        {workspace !== MINE && view?.person && <span className="hint"><StateIcon name="person" /> 你在操作，AI 先等着</span>}
+      </div>}
       {log !== null && running && <Log text={log} />}
     </>
   );
 }
 
-function PhoneScreen({ projectId, workspace, onError }: { projectId: string; workspace: string; onError: (message: string) => void }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
+type Size = { width: number; height: number };
+
+function PhoneScreen({ projectId, workspace, canvas, size, setSize, onError }: {
+  projectId: string;
+  workspace: string;
+  canvas: RefObject<HTMLCanvasElement | null>;
+  size: Size | null;
+  setSize: Dispatch<SetStateAction<Size | null>>;
+  onError: (message: string) => void;
+}) {
   /** 看不见的输入框：接住键盘和输入法，放在点的位置，候选词窗口才会出现在旁边 */
   const typing = useRef<HTMLTextAreaElement>(null);
-  /** 手机的坐标范围 */
-  const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [sending, setSending] = useState(false);
 
   useEffect(() => {
@@ -148,7 +183,7 @@ function PhoneScreen({ projectId, workspace, onError }: { projectId: string; wor
       }
     })();
     return () => { gone = true; };
-  }, [projectId, workspace]);
+  }, [projectId, workspace, canvas, setSize]);
 
   // 一个一个按顺序送；还没送出去的连续输入合并成一次
   const queue = useRef<PhoneTouch[]>([]);
@@ -232,7 +267,7 @@ function PhoneScreen({ projectId, workspace, onError }: { projectId: string; wor
     else if (e.key.length === 1) { e.preventDefault(); type(e.key); }
   };
   return (
-    <div className="phone-screen" style={size ? { aspectRatio: `${size.width} / ${size.height}`, width: `min(100cqw - 24px, (100cqh - 24px) * ${size.width / size.height})` } : undefined}>
+    <div className="phone-screen">
       <canvas ref={canvas} onMouseDown={down} onContextMenu={(e) => e.preventDefault()} />
       <textarea ref={typing} className="browser-typing" aria-label="在手机里输入" autoCapitalize="off" autoCorrect="off" spellCheck={false} onKeyDown={key}
         onCompositionEnd={(e) => { if (e.data) type(e.data); e.currentTarget.value = ""; }}

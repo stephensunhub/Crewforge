@@ -385,7 +385,7 @@ body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-scree
 .browser-new { flex: none; }
 .browser-split { flex: none; width: 1px; align-self: stretch; margin: 2px 4px; background: var(--line-strong); }
 .browser-theirs { border-top: 0; }
-.browser-service { display: flex; align-items: center; gap: 8px; flex: none; min-height: 30px; padding: 3px 12px; font-size: 12px; border-bottom: 1px solid var(--line); }
+.browser-service { display: flex; align-items: center; gap: 8px; flex: none; min-height: 30px; padding: 3px 12px; font-size: 12px; border-top: 1px solid var(--line); }
 .browser-service > b { flex: none; }
 .browser-service > .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-service > .btn { flex: none; padding: 2px 8px; font-size: 12px; }
@@ -400,8 +400,24 @@ body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-scree
 .browser > .browser-log { flex: none; border-top: 1px solid var(--line); border-radius: 0; }
 .browser-screen { position: relative; margin: auto; width: min(100cqw, 160cqh); aspect-ratio: 1280 / 800; }
 .browser-screen canvas { display: block; width: 100%; height: 100%; background: #fff; cursor: default; }
-.phone-screen { position: relative; margin: auto; width: 240px; aspect-ratio: 402 / 874; border-radius: 28px; overflow: hidden; border: 1px solid var(--line-strong); flex: none; }
+/* 页面按这块地方的大小排版（超出上下限时按比例缩进来） */
+.browser-screen.fill { position: absolute; inset: 0; width: auto; margin: 0; aspect-ratio: auto; overflow: hidden; }
+.browser-screen.fill canvas { object-fit: contain; object-position: top left; }
+.phone-head select { width: auto; min-width: 0; max-width: 60%; padding: 2px 6px; font-size: 12px; }
+/* 外壳：适应窗口时按可用的宽高取小的一边 */
+.phone-frame { --zoom: 1; --ratio: .46; margin: auto; flex: none; box-sizing: content-box; width: calc(max(220px, min(100cqw - 48px, (100cqh - 48px) * var(--ratio))) * var(--zoom)); padding: 9px; border: 3px solid #6b6d72; border-radius: 15% / 7%; background: #0b0b0c; }
+.phone-face { position: relative; width: 100%; aspect-ratio: var(--ratio); border-radius: 12.5% / 5.8%; overflow: hidden; background: var(--bg); }
+.phone-screen { position: absolute; inset: 0; }
 .phone-screen canvas { display: block; width: 100%; height: 100%; cursor: default; }
+.phone-idle { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18% 20px 20px; overflow: auto; text-align: center; color: var(--muted); }
+.phone-idle > * { flex: none; max-width: 100%; }
+.phone-idle h2 { margin: 4px 0 0; font-size: 17px; color: var(--text); }
+.phone-idle .browser-log { align-self: stretch; }
+.phone-mark { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 16px; background: var(--panel-2); color: var(--text); }
+.phone-mark svg { width: 30px; height: 30px; }
+.phone-idle .phone-action { margin-top: auto; align-self: stretch; display: grid; }
+.phone-bar { display: flex; flex-direction: column; align-items: center; gap: 4px; flex: none; padding: 6px 0 10px; }
+.phone-bar > div { display: flex; gap: 4px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); }
 .phone-sending { position: absolute; right: 12px; bottom: 12px; padding: 4px; border-radius: var(--radius); background: var(--panel-2); color: var(--accent); line-height: 0; pointer-events: none; }
 .browser-typing { position: absolute; width: 1px; height: 18px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; }
 .browser-loading { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); }

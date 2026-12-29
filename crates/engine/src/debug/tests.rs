@@ -742,6 +742,19 @@ async fn real_chrome_shows_pictures_and_takes_a_persons_input() {
     assert!(f.host.go(&dir, &Go::Open { url: "http://127.0.0.1:9/".into() }).await.is_err() && f.host.go(&dir, &Go::CloseTab { number: None }).await.is_err());
     f.host.go(&dir, &Go::Reload).await.unwrap();
     settled("第二页").await;
+
+    // 提出人的页面跟着面板大小，画面就是这么大；AI 的固定不变
+    let me = f.me();
+    f.host.show_browser(&me).await.unwrap();
+    f.host.go(&me, &Go::Open { url: page().await.url }).await.unwrap();
+    f.host.resize_browser(&me, 700, 1100).await.unwrap();
+    let inside = async || f.host.with_chrome(&me, async |c| c.eval("innerWidth + 'x' + innerHeight").await).await.unwrap();
+    assert_eq!(inside().await, "700x1100");
+    let (_, data) = f.host.frame(&me, 0).await.unwrap().expect("改了大小要有画面");
+    let size = format!("(async () => {{ const i = new Image(); i.src = 'data:image/jpeg;base64,{data}'; await i.decode(); return i.width + 'x' + i.height; }})()");
+    assert_eq!(f.host.with_chrome(&me, async |c| c.eval(&size).await).await.unwrap(), "700x1100", "超过浏览器窗口也要整页画出来");
+    f.host.resize_browser(&dir, 700, 1100).await.unwrap();
+    assert_eq!(f.host.with_chrome(&dir, async |c| c.eval("innerWidth").await).await.unwrap(), 1280);
     release(f.tmp.path(), &dir).await.unwrap();
 }
 
