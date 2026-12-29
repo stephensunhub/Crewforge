@@ -1,4 +1,4 @@
-// 最右边的工具侧边栏，在对话的右边：变更、浏览器、终端、模拟器。上面一排是打开着的标签和“+”，没选中时列出能打开的。
+// 右边的面板：第一个标签是左边选中的内容，后面是变更、浏览器、终端、模拟器。上面一排是标签和“+”，没选中时列出能打开的。
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { StateIcon } from "../common";
@@ -15,21 +15,27 @@ export const TOOLS: { tool: Tool; name: string; icon: string; keys: string; matc
   { tool: "simulator", name: "iOS 模拟器", icon: "phone", keys: "⇧⌘S", match: (e) => e.metaKey && e.shiftKey && e.code === "KeyS" },
 ];
 
-export function ToolsPanel({ tabs, active, onOpen, onPick, onCloseTab, onClose, width, children }: {
+export function ToolsPanel({ bare, tabs, active, onOpen, onPick, onCloseTab, onClose, width, children }: {
+  /** 不带标签：整页的内容（模型、设置、导入……） */
+  bare: boolean;
   tabs: Tool[];
   /** 空是列出能打开的 */
-  active: Tool | "";
+  active: Tool | "content" | "";
   onOpen: (tool: Tool) => void;
-  onPick: (tool: Tool | "") => void;
+  onPick: (tool: Tool | "content" | "") => void;
   onCloseTab: (tool: Tool) => void;
-  onClose: () => void;
+  /** 没给就不能收起 */
+  onClose?: () => void;
   width: number;
   children: ReactNode;
 }) {
   return (
-    <aside className="tools" aria-label="工具" style={width ? { width } : undefined}>
-      <div className="tools-head">
+    <aside className="tools" aria-label="内容和工具" style={width ? { width } : undefined}>
+      {!bare && <div className="tools-head">
         <div className="tools-tabs" role="tablist" aria-label="打开的工具">
+          <div className={`tools-tab ${active === "content" ? "on" : ""}`}>
+            <button role="tab" aria-selected={active === "content"} onClick={() => onPick("content")}><StateIcon name="doc" /> 内容</button>
+          </div>
           {TOOLS.filter((t) => tabs.includes(t.tool)).map((t) => (
             <div key={t.tool} className={`tools-tab ${active === t.tool ? "on" : ""}`}>
               <button role="tab" aria-selected={active === t.tool} onClick={() => onPick(t.tool)}><StateIcon name={t.icon} /> {t.name}</button>
@@ -39,8 +45,8 @@ export function ToolsPanel({ tabs, active, onOpen, onPick, onCloseTab, onClose, 
         </div>
         <button className={`icon-btn ${active === "" ? "on" : ""}`} onClick={() => onPick("")} title="打开别的工具" aria-label="打开别的工具"><StateIcon name="plus" /></button>
         <span className="spacer" />
-        <button className="icon-btn" onClick={onClose} title="收起工具栏（里面的东西还在）" aria-label="收起工具栏"><StateIcon name="x" /></button>
-      </div>
+        {onClose && <button className="icon-btn" onClick={onClose} title="收起右侧面板（里面的东西还在）" aria-label="收起右侧面板"><StateIcon name="x" /></button>}
+      </div>}
       {active === "" && (
         <div className="tools-list">
           {TOOLS.map((t) => (

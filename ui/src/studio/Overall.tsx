@@ -11,7 +11,7 @@ export function OverallPage({ file, section, scaffold, needsScaffold, onScaffold
       <div className="placeholder">
         <h2>还没有总体设计</h2>
         <div className="hint">
-          总体设计是项目级的：用什么语言、什么版本、什么框架，整体由哪些部分组成。它只能在右边的架构会话里定：和架构师讨论，它写出来后你看过改动、同意，才写进项目。之后要改架构也从这里进。
+          总体设计是项目级的：用什么语言、什么版本、什么框架，整体由哪些部分组成。它只能在左边的架构会话里定：和架构师讨论，它写出来后你看过改动、同意，才写进项目。之后要改架构也从这里进。
         </div>
       </div>
     );
@@ -25,11 +25,11 @@ export function OverallPage({ file, section, scaffold, needsScaffold, onScaffold
       <div className="center-body">
         {draft && (
           <div className="note warn">
-            <b><StateIcon name="pencil" label="草稿" />：</b>这是架构师写的，还没写进项目，主分支上现在没有总体设计。看过没问题就写进项目；要改的话在右边的架构会话里说。
+            <b><StateIcon name="pencil" label="草稿" />：</b>这是架构师写的，还没写进项目，主分支上现在没有总体设计。看过没问题就写进项目；要改的话在左边的架构会话里说。
           </div>
         )}
         <Md text={picked ? picked.detail : file.content} />
-        <div className="hint">项目级的，需求不能改；要改架构，在右边的架构会话里和架构师说。架构图后续由系统按“总体架构”里的组成表生成。</div>
+        <div className="hint">项目级的，需求不能改；要改架构，在左边的架构会话里和架构师说。架构图后续由系统按“总体架构”里的组成表生成。</div>
         {!draft && scaffold && <div className="hint">下一步：搭项目骨架——已经有骨架需求 {scaffold.id}（{scaffold.status}），在左边“需求”里继续。</div>}
       </div>
       {draft && (

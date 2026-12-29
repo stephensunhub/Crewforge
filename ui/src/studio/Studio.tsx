@@ -1,4 +1,4 @@
-// 左边用图标标签切换需求、文档、目录、规范；中间看内容；右边是 Spec / Vibe 对话窗口。
+// 左边用图标标签切换需求、文档、目录、规范；中间是 Spec / Vibe 对话；右边的面板看内容、变更、浏览器、终端、模拟器。
 import { ifConfirmed } from "../confirm";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -101,8 +101,6 @@ const PAGES: { page: Exclude<Page, "">; icon: keyof typeof ICONS; label: string 
   { page: "usage", icon: "usage", label: "用量" },
   { page: "settings", icon: "settings", label: "设置" },
 ];
-/** 窗口比这窄时，开工具栏先收起左边的列表 */
-const NARROW = 1500;
 const QUIET: Live = { text: "", thinking: "" };
 const remember = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* 记不住就算了 */ } };
 const remembered = (key: string, fallback: string) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
@@ -114,7 +112,7 @@ export default function Studio() {
   /** 第一次读到公司和项目之前不显示“先创建一家公司”这类空状态，免得一打开就闪一下、像数据丢了 */
   const [loaded, setLoaded] = useState(false);
   const [projectId, setProjectId] = useState(() => remembered("studio.project", ""));
-  /** 当前需求；空表示还没选（右边显示“新需求”） */
+  /** 当前需求；空表示还没选（对话里显示“新需求”） */
   const [requirement, setRequirement] = useState("");
   const [shown, setShown] = useState("req");
   const [composing, setComposing] = useState(false);
@@ -146,16 +144,12 @@ export default function Studio() {
   const [line, setLine] = useState(0);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [resumable, setResumable] = useState<ResumeTarget[]>([]);
-  /** 最右边的工具栏：开没开、打开着哪些标签、正在看哪个（空是列出能打开的） */
-  const [toolsOpen, setToolsOpen] = useState(false);
+  /** 右边的面板：开没开、打开着哪些工具标签、正在看哪个（空是列出能打开的） */
+  const [panelOpen, setPanelOpen] = useState(() => remembered("studio.panel", "1") !== "0");
   const [toolTabs, setToolTabs] = useState<Tool[]>([]);
-  const [tool, setTool] = useState<Tool | "">("");
+  const [tool, setTool] = useState<Tool | "content" | "">("content");
   const [toolsWidth, setToolsWidth] = useState(() => Number(remembered("studio.toolsWidth", "0")) || 0);
-  /** 窗口窄、开着工具栏时，左边的列表先让位；关掉工具栏就恢复 */
-  const [leftTucked, setLeftTucked] = useState(false);
-  /** 右侧窗口的宽度：拖中间和右侧之间的分隔线改，记住；没拖过是 0（按默认规则） */
-  const [chatWidth, setChatWidth] = useState(() => Number(remembered("studio.chatWidth", "0")) || 0);
-  /** 拖分隔线改它右边那一栏的宽度：最窄 300，最宽到窗口的 70% */
+  /** 拖分隔线改右边面板的宽度：最窄 300，最宽到窗口的 70% */
   const dragger = (key: string, set: (width: number) => void) => (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const bar = e.currentTarget, right = bar.nextElementSibling?.getBoundingClientRect().right ?? window.innerWidth;
@@ -171,27 +165,6 @@ export default function Studio() {
       bar.removeEventListener("pointerup", up);
       document.body.classList.remove("resizing");
       if (width) remember(key, String(width));
-    };
-    bar.addEventListener("pointermove", move);
-    bar.addEventListener("pointerup", up);
-  };
-  /** 工具栏开着时，对话在需求内容下面；0 是各占一半 */
-  const [chatHeight, setChatHeight] = useState(() => Number(remembered("studio.chatHeight", "0")) || 0);
-  const dragHeight = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const bar = e.currentTarget, column = bar.parentElement!.getBoundingClientRect();
-    bar.setPointerCapture(e.pointerId);
-    document.body.classList.add("resizing");
-    let height = 0;
-    const move = (ev: PointerEvent) => {
-      height = Math.round(Math.min(Math.max(column.bottom - ev.clientY, 240), column.height - 160));
-      setChatHeight(height);
-    };
-    const up = () => {
-      bar.removeEventListener("pointermove", move);
-      bar.removeEventListener("pointerup", up);
-      document.body.classList.remove("resizing");
-      if (height) remember("studio.chatHeight", String(height));
     };
     bar.addEventListener("pointermove", move);
     bar.addEventListener("pointerup", up);
@@ -212,7 +185,7 @@ export default function Studio() {
   const [leftOpen, setLeftOpen] = useState(() => remembered("crewforge.side", "1") !== "0");
   const [rightOpen, setRightOpen] = useState(() => remembered("crewforge.panel", "1") !== "0");
 
-  const leftShown = leftOpen && !leftTucked;
+  const leftShown = leftOpen;
   const terminalUsed = useRef(false);
   /** 手上这份文档清单属于哪个项目 */
   const docsOf = useRef("");
@@ -308,13 +281,14 @@ export default function Studio() {
 
   const [browserTurn, setBrowserTurn] = useState(0);
   const [phoneFocus, setPhoneFocus] = useState({ who: MINE, turn: 0 });
-  const openTools = () => { setPage(""); setToolsOpen(true); if (window.innerWidth < NARROW) setLeftTucked(true); };
-  const closeTools = () => { setToolsOpen(false); setLeftTucked(false); };
-  const openTool = (next: Tool) => { openTools(); setToolTabs((old) => old.includes(next) ? old : [...old, next]); setTool(next); };
-  const closeTool = (gone: Tool) => { const left = toolTabs.filter((t) => t !== gone); setToolTabs(left); if (tool === gone) setTool(left[left.length - 1] ?? ""); };
-  // 快捷键：正看着就收起，否则打开
+  const openTool = (next: Tool) => { setPage(""); setPanelOpen(true); setToolTabs((old) => old.includes(next) ? old : [...old, next]); setTool(next); };
+  const closeTool = (gone: Tool) => { const left = toolTabs.filter((t) => t !== gone); setToolTabs(left); if (tool === gone) setTool(left[left.length - 1] ?? "content"); };
+  /** 在左边点了要看的东西：右边转到“内容” */
+  const reveal = () => { setPanelOpen(true); setTool("content"); };
+  useEffect(() => { remember("studio.panel", panelOpen ? "1" : "0"); }, [panelOpen]);
+  // 快捷键：正看着就回到内容，否则打开
   const byKey = useRef<(tool: Tool) => void>(() => undefined);
-  byKey.current = (next) => { if (!project || project.importing) return; if (toolsOpen && !page && tool === next) closeTools(); else openTool(next); };
+  byKey.current = (next) => { if (!project || project.importing) return; if (panelOpen && !page && tool === next) setTool("content"); else openTool(next); };
   useEffect(() => {
     const press = (e: KeyboardEvent) => { const hit = TOOLS.find((t) => t.match(e)); if (hit) { e.preventDefault(); byKey.current(hit.tool); } };
     window.addEventListener("keydown", press);
@@ -343,7 +317,7 @@ export default function Studio() {
     { page, projectId, requirement, shown },
     (l) => l.page || `${l.projectId}/${l.requirement}/${l.shown}`,
     (l) => {
-      setPage(l.page); setInbox(false); setError("");
+      setPage(l.page); setInbox(false); setError(""); reveal();
       if (l.projectId !== selection.current.projectId) forget();
       setProjectId(l.projectId); setRequirement(l.requirement); setShown(l.shown);
     },
@@ -364,7 +338,7 @@ export default function Studio() {
     const last = remembered(`studio.project.${id}`, "");
     openProject(own.find((p) => p.id === last)?.id ?? own[0]?.id ?? "");
   };
-  const show = (next: string) => { setPage(""); setError(""); if (next !== shown) { setContent(null); setShown(next); } };
+  const show = (next: string) => { setPage(""); setError(""); reveal(); if (next !== shown) { setContent(null); setShown(next); } };
   const openRequirement = (id: string) => {
     setComposing(false); setMode("spec"); show("req");
     if (id !== requirement) { setDetail(null); setRequirement(id); }
@@ -384,8 +358,8 @@ export default function Studio() {
     setPage("");
     if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(SES) || shown.startsWith(CAS))) setShown("req");
     if (next === "测试" && !shown.startsWith(CAS)) setShown(CAS);
-    if (next === tab) { setLeftOpen(!leftShown); setLeftTucked(false); }
-    else { setTab(next); setLeftOpen(true); setLeftTucked(false); }
+    if (next === tab) setLeftOpen(!leftShown);
+    else { setTab(next); setLeftOpen(true); reveal(); }
   };
 
   /** 返回有没有做成；没做成的原因显示在顶上 */
@@ -459,7 +433,7 @@ export default function Studio() {
   const [archPrefill, setArchPrefill] = useState({ key: 0, text: "" });
   const goArch = (text: string) => { setArchPrefill((old) => ({ key: old.key + 1, text })); setTab("总体设计"); setPage(""); setRightOpen(true); };
   const acceptArch = () => act(() => api.archAccept(project!.id));
-  /** 右边的对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
+  /** 对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
   const archChat = tab === "总体设计";
   const scaffold = requirements.find((r) => r.level === "架构");
   const createScaffold = () => act(async () => { const made = await api.createScaffold(project!.id); setTab("需求"); openRequirement(made.id); });
@@ -486,7 +460,11 @@ export default function Studio() {
     </div>
   );
   const chatShown = rightOpen && project && !project.importing && !page;
-  const toolsShown = toolsOpen && project && !project.importing && !page;
+  /** 在项目里：右边的面板带标签；别的整页（模型、设置、导入……）只有内容 */
+  const inProject = loaded && !!project && !project.importing && !page;
+  // 对话收起时面板一定要在，不然什么都不剩
+  const panelShown = !inProject || panelOpen || !chatShown;
+  const showing = inProject ? tool : "content";
   if (toolTabs.includes("terminal")) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
   const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
@@ -511,7 +489,7 @@ export default function Studio() {
     <RunInTerminal.Provider value={project ? (command: string) => { setPage(""); openTool("terminal"); setTermRun((old) => ({ key: old.key + 1, command })); } : null}>
     <div className="app">
       <header className="topbar">
-        <button className={`icon-btn ${leftShown ? "on" : ""}`} onClick={() => { setLeftOpen(!leftShown); setLeftTucked(false); }} title={leftShown ? "收起左栏" : "展开左栏"} aria-label="左栏"><Icon name="left" /></button>
+        <button className={`icon-btn ${leftShown ? "on" : ""}`} onClick={() => setLeftOpen(!leftShown)} title={leftShown ? "收起左栏" : "展开左栏"} aria-label="左栏"><Icon name="left" /></button>
         <div className="brand"><img src="/logo.png" alt="" /><b>Crewforge</b></div>
         <div className="navbtns">
           <button className="icon-btn" disabled={!nav.canBack} onClick={nav.back} title="后退（鼠标后退键 / Cmd+[）" aria-label="后退"><Icon name="back" /></button>
@@ -530,7 +508,7 @@ export default function Studio() {
             <Icon name="bell" />{waiting > 0 && <span className="count">{waiting}</span>}
           </button>
           <button className={`icon-btn ${rightOpen ? "on" : ""}`} onClick={() => setRightOpen((v) => !v)} title={rightOpen ? "收起对话窗口" : "打开对话窗口"} aria-label="对话窗口"><Icon name="right" /></button>
-          <button className={`icon-btn ${toolsShown ? "on" : ""}`} disabled={!project || project.importing} onClick={() => { if (toolsShown) closeTools(); else openTools(); }} title={toolsShown ? "收起工具栏" : "工具：变更、浏览器、终端、模拟器"} aria-label="工具"><Icon name="more" /></button>
+          <button className={`icon-btn ${inProject && panelShown ? "on" : ""}`} disabled={!inProject || !chatShown} onClick={() => setPanelOpen(!panelShown)} title={panelShown ? "收起右侧面板" : "右侧面板：内容、变更、浏览器、终端、模拟器"} aria-label="右侧面板"><Icon name="more" /></button>
         </div>
         {inbox && (
           <div className="inbox">
@@ -555,7 +533,7 @@ export default function Studio() {
         )}
       </header>
       {error && <div className="banner"><span style={{ whiteSpace: "pre-wrap" }}>{error}</span><button onClick={() => setError("")} title="关闭" aria-label="关闭"><StateIcon name="x" /></button></div>}
-      <div className={`shell ${toolsShown ? "body-tools" : ""}`}>
+      <div className="shell">
         <nav className="rail" aria-label="视图">
           {TABS.map((t) => (
             <button key={t.tab} className={!page && leftShown && tab === t.tab ? "on" : ""} onClick={() => pickTab(t.tab)} aria-pressed={tab === t.tab}>
@@ -690,81 +668,19 @@ export default function Studio() {
             </div>
           </aside>
         )}
-        {/* 工具栏开着时需求内容和对话上下排，收起时照旧左右排（这层不占位置） */}
-        <div className="middle">
-        <main className="center">
-          {!chatShown && approvals}
-          {!chatShown && questions}
-          {page === "models" ? <ModelsView onError={setError} />
-            : page === "usage" ? <UsageView onError={setError} />
-            : page === "settings" ? <SettingsView onError={setError} />
-            : !loaded ? <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>
-            : !project ? (
-              <div className="placeholder">
-                <img src="/logo.png" alt="" />
-                <h2>{!company ? "先创建一家公司" : ownProjects.length === 0 ? `${company.name} 还没有项目` : "选一个项目"}</h2>
-                <div className="hint">项目内容放在它自己仓库的 Markdown 里。</div>
-                {/* 公司和项目的管理只在“公司和项目”弹窗里 */}
-                {(!company || ownProjects.length === 0) && <button className="btn primary" onClick={() => setCompanyMenu(true)} title="打开“公司和项目”" aria-label="打开公司和项目"><StateIcon name="plus" /> {!company ? "新公司" : "新项目"}</button>}
-              </div>
-            ) : project.importing ? (importing
-              ? <ImportPage key={`${project.id}/${importing.view.state.step}/${importing.view.state.base}`} detail={importing} live={lives[`${project.id}/${IMPORT}`] ?? QUIET}
-                  onConfirm={(c) => act(() => api.importConfirm(project.id, c))}
-                  onSurvey={(comment) => act(() => api.importSurvey(project.id, comment))}
-                  onBaseline={() => act(() => api.importBaseline(project.id))}
-                  onAdopt={(comment) => act(() => api.importAdopt(project.id, comment))}
-                  onAccept={() => act(() => api.importAccept(project.id))}
-                  onStop={() => act(() => api.stop(project.id, IMPORT))}
-                  onAbandon={() => { void ifConfirmed(`放弃导入“${project.name}”？\n\n删掉这次建的工作区、import 分支（包括起草好还没合并的文档）、调查报告和基线，仓库里的文件不动。`, () => act(async () => { await api.deleteProject(project.id); forget(); setProjectId(""); })); }} />
-              : <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>)
-            : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
-            : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
-            : tab === "会话" ? <SessionPage key={`${project.id}/${session?.id ?? ""}`} session={session} entries={sesLog.id === session?.id ? sesLog.entries : null}
-                live={(session?.active && lives[`${project.id}/${session.kind === "对话" ? CHAT : session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession} />
-            : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
-            : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
-            : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onOpenChat={openChat} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onReopen={(id) => act(() => api.bugReopen(project.id, id))} onClose={(id) => act(() => api.bugClose(project.id, id))} />
-            : shown === UNIT_PAGE ? (units ? <UnitTests key={project.id} detail={units} workspace={unitPlace} onWorkspace={(w) => { setUnits(null); setUnitPlace(w); }}
-                suite={{ command: cases?.unit_command ?? "", last: cases?.unit_last ?? null, running: casesRunning?.layer === "unit", blocked: casesRunning?.layer === "ai" ? "AI 正在测业务用例，等它结束" : "" }}
-                onRunAll={() => runCasesLayer("unit", () => api.runAllCases(project.id))}
-                onStopAll={() => stop(UNIT_TEST)}
-                onRun={(pick) => act(() => api.unitRun(project.id, { ...pick, workspace: unitPlace }))}
-                onStop={() => stop(UNIT_PICK)}
-                onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
-                onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
-            : casPicked !== null ? cases && <CasesPage key={project.id} onBrowser={openInBrowser} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} onPreview={(scope, left) => api.aiPreview(project.id, scope, left)} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first))}
-              onDraft={(comment) => act(() => api.integrationDraft(project.id, comment))} onEnable={() => act(() => api.integrationEnable(project.id))} onAccept={(id) => act(() => api.caseAccept(project.id, id))}
-              onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
-            : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
-            : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} projectId={project.id} onGatesApplied={openChat} onGoScaffold={() => { setTab("总体设计"); setPage(""); setRightOpen(true); }} onError={fail} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
-            : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
-              : filePicked ? (
-                <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
-              ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onOpenUnit={() => { if (unitPlace !== detail.view.summary.id) { setUnits(null); setUnitPlace(detail.view.summary.id); } setTab("测试"); show(UNIT_PAGE); }} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} />
-              : requirements.length === 0 && (
-                <div className="placeholder">
-                  <h2>还没有需求</h2>
-                  <div className="hint">在右边说一句要做什么；小改动用 Vibe。</div>
-                  <button className="btn primary" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button>
-                </div>
-              )}
-        </main>
-        {chatShown && (toolsShown
-          ? <div className="splitter across" onPointerDown={dragHeight} onDoubleClick={() => { setChatHeight(0); remember("studio.chatHeight", "0"); }} title="拖动调整对话窗口的高度，双击恢复默认" role="separator" aria-orientation="horizontal" aria-label="调整对话窗口高度" />
-          : <div className="splitter" onPointerDown={dragger("studio.chatWidth", setChatWidth)} onDoubleClick={() => { setChatWidth(0); remember("studio.chatWidth", "0"); }} title="拖动调整右侧窗口的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整右侧窗口宽度" />)}
         {chatShown && (
-          <aside className="chat" style={toolsShown ? (chatHeight ? { height: chatHeight } : undefined) : (chatWidth ? { width: chatWidth } : undefined)}>
+          <aside className="chat">
             <div className="chat-head">
               {archChat ? (
                 <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? <StateIcon name="spinner" label="执行中" spin /> : "基础设施和总体架构"}</span></div>
               ) : <>
-              <div className="seg wide-seg" role="tablist" aria-label="对话方式">
-                <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")} title="Spec：围绕一个需求，逐步推进" aria-label="Spec"><StateIcon name="spec" /></button>
-                <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")} title={`Vibe：小改动，直接对话${running(CHAT) ? "（执行中）" : ""}`} aria-label="Vibe"><StateIcon name={running(CHAT) ? "spinner" : "bolt"} spin={running(CHAT)} /></button>
-              </div>
               <div className="chat-subject">
-                {mode === "vibe" ? <span className="hint"><StateIcon name="bolt" label="小改动直接说" /></span>
-                  : composing || !detail ? <span className="hint"><StateIcon name="plus" label="新需求" /></span>
+                  <div className="seg" role="tablist" aria-label="对话方式">
+                    <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")} title="Spec：围绕一个需求，逐步推进" aria-label="Spec"><StateIcon name="spec" /></button>
+                    <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")} title={`Vibe：小改动，直接对话${running(CHAT) ? "（执行中）" : ""}`} aria-label="Vibe"><StateIcon name={running(CHAT) ? "spinner" : "bolt"} spin={running(CHAT)} /></button>
+                  </div>
+                {mode === "vibe" ? <span className="scope-name hint">小改动直接说</span>
+                  : composing || !detail ? <span className="scope-name hint">新需求</span>
                   : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button></>}
                 {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)} title={`返回 ${detail.view.summary.id}`} aria-label={`返回 ${detail.view.summary.id}`}><StateIcon name="prev" /></button>}
               </div>
@@ -841,18 +757,73 @@ export default function Studio() {
           {questions}
           </aside>
         )}
-        </div>
+        {chatShown && panelShown && <div className="splitter" onPointerDown={dragger("studio.toolsWidth", setToolsWidth)} onDoubleClick={() => { setToolsWidth(0); remember("studio.toolsWidth", "0"); }} title="拖动调整右侧面板的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整右侧面板宽度" />}
         {/* 收起时只是隐藏：终端里的进程、打开的标签都留着 */}
-        {project && !project.importing && (toolsShown || terminalUsed.current) && <>
-          {toolsShown && <div className="splitter" onPointerDown={dragger("studio.toolsWidth", setToolsWidth)} onDoubleClick={() => { setToolsWidth(0); remember("studio.toolsWidth", "0"); }} title="拖动调整工具栏的宽度，双击恢复默认" role="separator" aria-orientation="vertical" aria-label="调整工具栏宽度" />}
-          <div className="tools-slot" hidden={!toolsShown}>
-            <ToolsPanel tabs={toolTabs} active={tool} onOpen={openTool} onPick={setTool} onCloseTab={closeTool} onClose={closeTools} width={toolsWidth}>
-              {toolsShown && tool === "changes" && <ChangesPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} />}
-              {toolsShown && tool === "browser" && <BrowserPage key={project.id} projectId={project.id} workspace={browserWorkspace} label={toolLabel} turn={browserTurn} onDraft={draftService} />}
-              {toolsShown && tool === "simulator" && <SimulatorPage key={project.id} projectId={project.id} workspace={browserWorkspace} focus={phoneFocus} onDraft={draftMobile} />}
-              {terminalUsed.current && (
+        <div className={`tools-slot ${chatShown ? "" : "solo"}`} hidden={!panelShown}>
+          <ToolsPanel bare={!inProject} tabs={toolTabs} active={showing} onOpen={openTool} onPick={setTool} onCloseTab={closeTool} onClose={chatShown ? () => setPanelOpen(false) : undefined} width={chatShown ? toolsWidth : 0}>
+            {!chatShown && approvals}
+            {!chatShown && questions}
+            <main className="center" hidden={showing !== "content"}>
+              {page === "models" ? <ModelsView onError={setError} />
+                : page === "usage" ? <UsageView onError={setError} />
+                : page === "settings" ? <SettingsView onError={setError} />
+                : !loaded ? <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>
+                : !project ? (
+                  <div className="placeholder">
+                    <img src="/logo.png" alt="" />
+                    <h2>{!company ? "先创建一家公司" : ownProjects.length === 0 ? `${company.name} 还没有项目` : "选一个项目"}</h2>
+                    <div className="hint">项目内容放在它自己仓库的 Markdown 里。</div>
+                    {/* 公司和项目的管理只在“公司和项目”弹窗里 */}
+                    {(!company || ownProjects.length === 0) && <button className="btn primary" onClick={() => setCompanyMenu(true)} title="打开“公司和项目”" aria-label="打开公司和项目"><StateIcon name="plus" /> {!company ? "新公司" : "新项目"}</button>}
+                  </div>
+                ) : project.importing ? (importing
+                  ? <ImportPage key={`${project.id}/${importing.view.state.step}/${importing.view.state.base}`} detail={importing} live={lives[`${project.id}/${IMPORT}`] ?? QUIET}
+                      onConfirm={(c) => act(() => api.importConfirm(project.id, c))}
+                      onSurvey={(comment) => act(() => api.importSurvey(project.id, comment))}
+                      onBaseline={() => act(() => api.importBaseline(project.id))}
+                      onAdopt={(comment) => act(() => api.importAdopt(project.id, comment))}
+                      onAccept={() => act(() => api.importAccept(project.id))}
+                      onStop={() => act(() => api.stop(project.id, IMPORT))}
+                      onAbandon={() => { void ifConfirmed(`放弃导入“${project.name}”？\n\n删掉这次建的工作区、import 分支（包括起草好还没合并的文档）、调查报告和基线，仓库里的文件不动。`, () => act(async () => { await api.deleteProject(project.id); forget(); setProjectId(""); })); }} />
+                  : <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>)
+                : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
+                : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
+                : tab === "会话" ? <SessionPage key={`${project.id}/${session?.id ?? ""}`} session={session} entries={sesLog.id === session?.id ? sesLog.entries : null}
+                    live={(session?.active && lives[`${project.id}/${session.kind === "对话" ? CHAT : session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession} />
+                : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
+                : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
+                : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onOpenChat={openChat} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onReopen={(id) => act(() => api.bugReopen(project.id, id))} onClose={(id) => act(() => api.bugClose(project.id, id))} />
+                : shown === UNIT_PAGE ? (units ? <UnitTests key={project.id} detail={units} workspace={unitPlace} onWorkspace={(w) => { setUnits(null); setUnitPlace(w); }}
+                    suite={{ command: cases?.unit_command ?? "", last: cases?.unit_last ?? null, running: casesRunning?.layer === "unit", blocked: casesRunning?.layer === "ai" ? "AI 正在测业务用例，等它结束" : "" }}
+                    onRunAll={() => runCasesLayer("unit", () => api.runAllCases(project.id))}
+                    onStopAll={() => stop(UNIT_TEST)}
+                    onRun={(pick) => act(() => api.unitRun(project.id, { ...pick, workspace: unitPlace }))}
+                    onStop={() => stop(UNIT_PICK)}
+                    onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
+                    onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
+                : casPicked !== null ? cases && <CasesPage key={project.id} onBrowser={openInBrowser} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} onPreview={(scope, left) => api.aiPreview(project.id, scope, left)} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first))}
+                  onDraft={(comment) => act(() => api.integrationDraft(project.id, comment))} onEnable={() => act(() => api.integrationEnable(project.id))} onAccept={(id) => act(() => api.caseAccept(project.id, id))}
+                  onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
+                : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
+                : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} projectId={project.id} onGatesApplied={openChat} onGoScaffold={() => { setTab("总体设计"); setPage(""); setRightOpen(true); }} onError={fail} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />
+                : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
+                  : filePicked ? (
+                    <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
+                  ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onOpenUnit={() => { if (unitPlace !== detail.view.summary.id) { setUnits(null); setUnitPlace(detail.view.summary.id); } setTab("测试"); show(UNIT_PAGE); }} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} />
+                  : requirements.length === 0 && (
+                    <div className="placeholder">
+                      <h2>还没有需求</h2>
+                      <div className="hint">在左边说一句要做什么；小改动用 Vibe。</div>
+                      <button className="btn primary" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button>
+                    </div>
+                  )}
+            </main>
+              {panelShown && showing === "changes" && project && <ChangesPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} />}
+              {panelShown && showing === "browser" && project && <BrowserPage key={project.id} projectId={project.id} workspace={browserWorkspace} label={toolLabel} turn={browserTurn} onDraft={draftService} />}
+              {panelShown && showing === "simulator" && project && <SimulatorPage key={project.id} projectId={project.id} workspace={browserWorkspace} focus={phoneFocus} onDraft={draftMobile} />}
+              {terminalUsed.current && project && !project.importing && (
                 <TerminalPanel
-                  visible={!!toolsShown && tool === "terminal"}
+                  visible={panelShown && showing === "terminal"}
                   projectId={project.id}
                   workspace={terminalWorkspace}
                   label={terminalWorkspace ? `${terminalWorkspace.startsWith("v") ? "对话" : `需求 ${terminalWorkspace}`} 的工作区` : "项目主目录"}
@@ -861,9 +832,8 @@ export default function Studio() {
                   onError={setError}
                 />
               )}
-            </ToolsPanel>
-          </div>
-        </>}
+          </ToolsPanel>
+        </div>
       </div>
       {/* 放在最外层：放进左侧图标栏会套上图标栏的按钮样式（图标在上、居中、悬停高亮） */}
       {companyMenu && (

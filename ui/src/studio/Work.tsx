@@ -1,4 +1,4 @@
-// 中间看需求的内容；右边是对话窗口：Spec（围绕一个需求）和 Vibe（小改动）。
+// 右边面板看需求的内容；中间是对话窗口：Spec（围绕一个需求）和 Vibe（小改动）。
 import { ifConfirmed } from "../confirm";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -52,14 +52,22 @@ export function stepOf(status: string, level: string) {
 function Progress({ status, level }: { status: string; level: string }) {
   const { steps, step } = stepOf(status, level);
   const label = (s: string, i: number) => STEP_LABEL[i === step && (status === "待审" || status === "待确认拆分" || status === "待确认前置" || status === "等前置" || status === "待确认架构" || status === "待你决定" || status === "核对有问题") ? status : s];
+  const [open, setOpen] = useState(false);
+  const all = status === "完成";
+  const at = all ? steps.length - 1 : Math.max(step, 0);
   return (
-    <ol className="progress" aria-label="进度">
-      {steps.map((s, i) => (
-        <li key={s} className={i < step || status === "完成" ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
-          <i aria-hidden="true" />{label(s, i)}
-        </li>
-      ))}
-    </ol>
+    <>
+      <button className={`progress-line ${all ? "done" : ""}`} aria-expanded={open} onClick={() => setOpen(!open)} title={open ? "收起步骤" : "看全部步骤"}>
+        <i aria-hidden="true" />{step < 0 && !all ? status : label(steps[at], at)}<span className="hint">{all ? steps.length : at + 1}/{steps.length}</span>
+      </button>
+      {open && <ol className="progress" aria-label="进度">
+        {steps.map((s, i) => (
+          <li key={s} className={i < step || all ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
+            <i aria-hidden="true" />{label(s, i)}
+          </li>
+        ))}
+      </ol>}
+    </>
   );
 }
 
@@ -112,7 +120,7 @@ export function RequirementView({ detail, item, onPick, onOpenUnit, onImplementT
           return open && (
             <div className="studio-actions">
               <button className="btn primary" disabled={detail.running || waiting.length > 0} title={waiting.length ? `先做完依赖：${waiting.join("、")}` : "只执行这个任务"} aria-label="只执行这个任务" onClick={() => onImplementTask(task.id)}><StateIcon name="play" /> 只执行这个任务</button>
-              <span className="hint">也可以在右边“执行全部任务”，一次做完。</span>
+              <span className="hint">也可以在左边“执行全部任务”，一次做完。</span>
             </div>
           );
         })()}
@@ -251,7 +259,7 @@ const baseName = (p: string) => p.split("/").pop() || p;
 /** 输入框：Enter 发送，Option+Enter（或 Shift+Enter）换行；输入法选字时按的 Enter 不算。内容多了自动加高，到上限后滚动。
  *  文件可以粘贴、拖进来或点回形针选，显示成文字上方的卡片（图片带缩略图），发送时把路径附在后面。
  *  有路径的（Finder 复制或拖进来的）直接用；截图等只有内容的先存进应用数据目录。 */
-function Composer({ draft, placeholder, onSubmit, children, disabled = false }: { draft: Draft; placeholder: string; onSubmit: () => void; children: ReactNode; /** 现在不能输入：灰掉，不抢焦点 */ disabled?: boolean }) {
+function Composer({ draft, placeholder, onSubmit, children, extra, disabled = false }: { draft: Draft; placeholder: string; onSubmit: () => void; children: ReactNode; /** 按钮那一行上面的东西 */ extra?: ReactNode; /** 现在不能输入：灰掉，不抢焦点 */ disabled?: boolean }) {
   const area = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(0);
@@ -332,6 +340,7 @@ function Composer({ draft, placeholder, onSubmit, children, disabled = false }: 
           });
         }} />
       {(saving > 0 || error) && <div className={error ? "note bad" : "hint"}>{error || "正在保存附件…"}</div>}
+      {extra}
       <div className="composer-row">
         <button className="link" disabled={disabled} title="添加文件（也可以粘贴或拖进来）" aria-label="添加文件"
           onClick={async () => { const picked = await open({ multiple: true }); addPaths(picked === null ? [] : Array.isArray(picked) ? picked : [picked]); }}>
@@ -819,8 +828,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
           <div className="hint">转成需求后走设计、用例、拆任务、核对，每步点继续；这里改过的代码不带过去。</div>
         </div>
       )}
-      {!locked && <ModelPicker view={view} disabled={running} onPick={onPick} />}
-      <Composer draft={draft} onSubmit={send} disabled={locked} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
+      <Composer draft={draft} onSubmit={send} disabled={locked} extra={!locked && <ModelPicker view={view} disabled={running} onPick={onPick} />} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
         {view.id && <button className="link" disabled={running} onClick={onClose} title={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"} aria-label={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}><StateIcon name="x" /></button>}
         <span className="spacer" />
         <button className="btn primary" disabled={locked || running || escalated || draft.empty} onClick={send} title="发给开发" aria-label="发给开发"><StateIcon name="send" /></button>

@@ -84,7 +84,7 @@ export function GatesAdvice({ projectId, pending, unitReady, onGoScaffold, onApp
               <button className="btn primary" disabled={chosen.length === 0} onClick={() => void whileBusy(() => api.gatesApply(projectId, chosen).then(onApplied).catch(onError))} title="交给开发在对话里改 quality-gates.json；改了检查配置会停下给你看" aria-label="交给开发改">
                 <StateIcon name="check" /> 交给开发改（{chosen.length}）
               </button>
-              <span className="hint">开发在右边的对话里改，改了检查配置会停下给你看，确认后合并。</span>
+              <span className="hint">开发在左边的对话里改，改了检查配置会停下给你看，确认后合并。</span>
             </div>
           )}
         </>}
