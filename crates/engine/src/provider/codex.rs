@@ -106,11 +106,13 @@ pub struct CodexSpec {
     pub counted: Totals,
     /// Crewforge 自己的调试工具（见 debug::mcp）：地址和凭证
     pub debugging: Option<(String, String)>,
+    /// 要求按这个 JSON Schema 文件交报告
+    pub schema: Option<PathBuf>,
 }
 
 impl CodexSpec {
     pub fn new(session_id: String, resume: bool, persona: String, cwd: PathBuf) -> Self {
-        Self { session_id, resume, persona, cwd, program: default_program(), model: None, read_only: false, writable: Vec::new(), domains: Vec::new(), counted: Totals::default(), debugging: None }
+        Self { session_id, resume, persona, cwd, program: default_program(), model: None, read_only: false, writable: Vec::new(), domains: Vec::new(), counted: Totals::default(), debugging: None, schema: None }
     }
 
     /// 启动参数；提示词从标准输入给。
@@ -164,6 +166,10 @@ impl CodexSpec {
             a.push("--model".into());
             a.push(m.into());
         }
+        if let Some(schema) = &self.schema {
+            a.push("--output-schema".into());
+            a.push(schema.to_string_lossy().into_owned());
+        }
         if self.resume {
             a.push(self.session_id.clone());
         }
@@ -180,13 +186,22 @@ pub struct CodexParser {
     counted: Totals,
     last_text: String,
     last_error: String,
+    /// 要求按格式交报告
+    reporting: bool,
+    report: Option<Value>,
     /// Codex 的条目编号每次执行都从 item_0 开始，加前缀免得和以前的记录撞
     prefix: String,
 }
 
 impl CodexParser {
     pub fn new(model: Option<String>, counted: Totals) -> Self {
-        Self { session_id: String::new(), started: false, model, counted, last_text: String::new(), last_error: String::new(), prefix: uuid::Uuid::new_v4().to_string() }
+        Self { session_id: String::new(), started: false, model, counted, last_text: String::new(), last_error: String::new(), reporting: false, report: None, prefix: uuid::Uuid::new_v4().to_string() }
+    }
+
+    /// 要求了格式的，回复是 JSON 报告，不当成说的话。
+    pub fn reporting(mut self, on: bool) -> Self {
+        self.reporting = on;
+        self
     }
 
     pub fn feed(&mut self, line: &str) -> Vec<AgentEvent> {
@@ -209,6 +224,7 @@ impl CodexParser {
                 out.push(AgentEvent::Result(TurnResult {
                     subtype: "success".into(),
                     text: self.last_text.clone(),
+                    structured: self.report.take(),
                     input_tokens: Some(total.input.saturating_sub(self.counted.input)),
                     output_tokens: Some(total.output.saturating_sub(self.counted.output)),
                     cache_read_tokens: Some(total.cache_read.saturating_sub(self.counted.cache_read)),
@@ -257,9 +273,14 @@ impl CodexParser {
                 }
                 if kind == "reasoning" {
                     out.push(AgentEvent::Thinking(text.into()));
-                } else {
-                    self.last_text = text.into();
-                    out.push(AgentEvent::Text(text.into()));
+                    return;
+                }
+                self.last_text = text.into();
+                // 交过之后又说了别的，以最后一条为准
+                self.report = if self.reporting { serde_json::from_str(text).ok().filter(Value::is_object) } else { None };
+                match &self.report {
+                    Some(report) => out.extend(super::report_events(report)),
+                    None => out.push(AgentEvent::Text(text.into())),
                 }
             }
             // 它把几次调用写在一段脚本里执行，里面的每一次另有记录
@@ -333,7 +354,7 @@ impl CodexProcess {
             // 写不进去说明进程已经退出，原因会从 stdout 结束和 stderr 里看到
             let _ = stdin.write_all(prompt.as_bytes()).await;
         });
-        Ok(Self { child, _registered: registered, stdout, pending: VecDeque::new(), parser: CodexParser::new(spec.model.clone(), spec.counted), stderr })
+        Ok(Self { child, _registered: registered, stdout, pending: VecDeque::new(), parser: CodexParser::new(spec.model.clone(), spec.counted).reporting(spec.schema.is_some()), stderr })
     }
 
     pub async fn next_event(&mut self) -> Result<Option<AgentEvent>> {
@@ -447,6 +468,27 @@ mod tests {
         assert!(has(&a, r#"mcp_servers.crewforge.url="http://127.0.0.1:1/mcp""#) && has(&a, r#"mcp_servers.crewforge.default_tools_approval_mode="approve""#));
         assert!(!a.iter().any(|x| x.contains("秘密")), "命令行谁都看得到");
         assert_eq!(a[a.len() - 2..], ["sid", "-"]);
+    }
+
+    #[test]
+    fn a_report_in_the_asked_format_is_not_shown_as_words() {
+        let mut s = spec(true);
+        s.schema = Some("/格式.json".into());
+        let a = s.args();
+        assert_eq!(a[a.len() - 4..], ["--output-schema", "/格式.json", "sid", "-"]);
+        let said = |text: &str| json!({"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": text}}).to_string();
+        let done = r#"{"type":"turn.completed","usage":{}}"#;
+        let mut p = CodexParser::new(None, Totals::default()).reporting(true);
+        assert_eq!(p.feed(&said("先打开页面")), [AgentEvent::Text("先打开页面".into())]);
+        let events = p.feed(&said(r#"{"cases":[]}"#));
+        assert!(matches!(&events[..], [AgentEvent::ToolUse { name, input, .. }, AgentEvent::ToolResult { is_error: false, .. }] if name == "StructuredOutput" && *input == json!({"cases": []})), "{events:?}");
+        let AgentEvent::Result(r) = &p.feed(done)[0] else { panic!() };
+        assert_eq!(r.structured, Some(json!({"cases": []})));
+        // 没要求格式的，碰巧回了 JSON 也还是文字
+        let mut p = CodexParser::new(None, Totals::default());
+        assert_eq!(p.feed(&said("{}")), [AgentEvent::Text("{}".into())]);
+        let AgentEvent::Result(r) = &p.feed(done)[0] else { panic!() };
+        assert_eq!(r.structured, None);
     }
 
     #[test]

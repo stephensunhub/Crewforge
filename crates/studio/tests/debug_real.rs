@@ -24,7 +24,7 @@ impl Approver for Deny {
 fn pick_engine(root: &Path) {
     let engine = std::env::var("CREWFORGE_TEST_ENGINE").unwrap_or_else(|_| "claude".into());
     let model = std::env::var("CREWFORGE_TEST_MODEL").unwrap_or_else(|_| if engine == "claude" { "claude-sonnet-5-5".into() } else { String::new() });
-    std::fs::write(root.join("roles.toml"), format!("[developer]\nengine = \"{engine}\"\nmodel = \"{model}\"\n")).unwrap();
+    std::fs::write(root.join("roles.toml"), ["developer", "tester"].map(|role| format!("[{role}]\nengine = \"{engine}\"\nmodel = \"{model}\"\n")).concat()).unwrap();
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -222,7 +222,7 @@ async fn real_integration_cases_on_a_copy_of_a_project() {
     let mut app = AppData::open(&root).unwrap();
     std::fs::create_dir_all(root.join("tools")).unwrap();
     std::os::unix::fs::symlink(std::env::var("CREWFORGE_TEST_CHROME").expect("设置 CREWFORGE_TEST_CHROME"), root.join("tools/chrome-for-testing")).unwrap();
-    std::fs::write(root.join("roles.toml"), "[tester]\nmodel = \"claude-sonnet-5-5\"\n").unwrap();
+    pick_engine(&root);
     let company = app.create_company("示例公司", "").unwrap();
     let project = app.register_project(None, &company.id, Basics { name: "副本", description: "", scope: "" }, Path::new(&copy), false, "").unwrap();
     for id in wanted.split(',') {
@@ -243,5 +243,5 @@ async fn real_integration_cases_on_a_copy_of_a_project() {
         }
     }
     println!("{used:#?}");
-    std::fs::copy(find(&root.join("transcripts"), "aitest"), std::env::temp_dir().join("crewforge-aitest.jsonl")).unwrap();
+    std::fs::copy(find(&root.join("transcripts"), "aitest"), std::env::temp_dir().join(format!("crewforge-aitest-{}.jsonl", std::process::id()))).unwrap();
 }

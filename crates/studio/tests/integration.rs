@@ -205,6 +205,7 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     assert_eq!(asked.len(), 4);
     assert!(asked[0].contains("照做，测完这一条马上恢复") && !asked[0].contains("判断不了"), "只让它报告看到什么，不让它下结论");
     assert!(asked[0].contains("browser_read") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在本地产品里注册"));
+    assert!(asked[0].contains("要新账户就退出它再注册"), "登录会留到下一批，要说清哪些能退出");
     assert!(asked[2].contains("http://admin.localhost:8088/") && asked[2].contains("提出人已经在这个浏览器里登录好"));
     assert!(asked[3].contains("后端接口：") && !asked[3].contains("browser_read"));
     let args = std::fs::read_to_string(f.tmp.path().join("args")).unwrap();
@@ -474,4 +475,86 @@ async fn an_address_is_ready_when_something_answers() {
     assert!(integration::not_ready(here, &env("/bad", port)).await.unwrap()[0].contains("返回 503"));
     let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     assert!(integration::not_ready(here, &env("/", closed)).await.unwrap()[0].contains("连不上"));
+}
+
+impl Fixture {
+    /// 测试角色换成别的引擎；假 CLI 按它自己的事件格式交报告，提示里的用例全部报符合。
+    fn tester(&self, engine: &str) {
+        let script = r##"#!/usr/bin/env python3
+import json, os, re, sys
+args = sys.argv[1:]
+open('TMP/args', 'a').write(' '.join(args) + '\n=====\n')
+say = lambda v: print(json.dumps(v))
+codex = 'ENGINE' == 'codex'
+asked = sys.stdin.read() if codex else next(a for a in args if a.startswith('--print='))
+schema = json.load(open(args[args.index('--output-schema') + 1])) if codex else json.loads(args[args.index('--json-schema') + 1])
+def strict(s):
+    assert s.get('type'), s
+    if s['type'] == 'object':
+        assert s['additionalProperties'] is False and sorted(s['required']) == sorted(s['properties']), s
+        for p in s['properties'].values(): strict(p)
+    if s['type'] == 'array': strict(s['items'])
+strict(schema)
+report = {'cases': [{'id': i, 'checks': [{'expect': '预期', 'saw': '看到', 'result': '符合'}]} for i in re.findall(r'^## (C-\S+)', asked, re.M)], 'unavailable': ''}
+text = json.dumps(report, ensure_ascii=False)
+if codex:
+    say({'type': 'thread.started', 'thread_id': 't-1'})
+    say({'type': 'item.completed', 'item': {'id': 'item_0', 'type': 'agent_message', 'text': text}})
+    say({'type': 'turn.completed', 'usage': {'input_tokens': 10, 'output_tokens': 2}})
+else:
+    say({'event': 'init', 'conversation_id': 'c-1'})
+    say({'event': 'step_update', 'step_update': {'step_index': 1, 'state': 'DONE', 'step_type': 'agent_response', 'text_delta': text}})
+    say({'event': 'result', 'result': {'status': 'SUCCESS', 'response': text, 'structured_output': report}})
+"##;
+        let path = self.tmp.path().join(format!("fake-{engine}"));
+        std::fs::write(&path, script.replace("TMP", &self.tmp.path().display().to_string()).replace("ENGINE", engine)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(self.app.root().join("roles.toml"), format!("[tester]\nengine = \"{engine}\"\nprogram = \"{}\"\n", path.display())).unwrap();
+    }
+
+    /// 执行记录里的一种内容。
+    fn said(&self, kind: &str) -> Vec<Value> {
+        let dir = self.app.root().join("transcripts").join(&self.project.id);
+        let text = std::fs::read_to_string(dir.join("aitest.jsonl")).unwrap();
+        text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|e| e["kind"] == kind).map(|e| e["data"].clone()).collect()
+    }
+}
+
+/// Codex 当测试：网页和接口都测；沙箱开着，只多给临时目录；报告记成逐项核对，不是一段 JSON 文字。
+#[tokio::test]
+async fn codex_can_be_the_tester() {
+    let mut f = fixture();
+    f.up("up");
+    f.tester("codex");
+    f.test(all()).await.unwrap();
+    assert_eq!((f.last().summary.as_str(), f.last().cost_usd), ("通过 24，失败 0，判断不了 0", None));
+    let args = std::fs::read_to_string(f.tmp.path().join("args")).unwrap();
+    let runs: Vec<&str> = args.split("\n=====\n").filter(|a| !a.is_empty()).collect();
+    assert_eq!(runs.iter().map(|a| a.contains("mcp_servers.crewforge.url")).collect::<Vec<_>>(), [true, true, true, false], "只有测网页才带浏览器");
+    let scratch = crewforge_studio::session::ai_test_scratch(f.app.root(), &f.project.id);
+    assert!(runs.iter().all(|a| a.contains(r#"sandbox_mode="workspace-write""#) && a.contains(&scratch.display().to_string())), "{args}");
+    let tools = f.said("tool");
+    assert!(tools.len() == 4 && tools.iter().all(|t| t["name"] == "StructuredOutput" && t["input"]["cases"].is_array()), "{tools:?}");
+    assert!(f.said("text").is_empty());
+}
+
+/// Antigravity 当测试：网页照测；它的沙箱访问不了本机端口，接口用例开测前就说明，不花钱。
+#[tokio::test]
+async fn antigravity_tests_web_pages_and_says_why_not_interfaces() {
+    let mut f = fixture();
+    f.up("up");
+    f.tester("antigravity");
+    let preview = integration::preview(&f.app, &f.project, &all()).await.unwrap();
+    assert!(preview.batches.iter().all(|b| b.feature != "对账"), "{:?}", preview.batches);
+    assert!(preview.blocked.iter().any(|b| b.count == 1 && b.reason.contains("开放接口") && b.reason.contains("Claude 或 Codex")), "{:?}", preview.blocked);
+    f.test(all()).await.unwrap();
+    assert_eq!(f.last().summary, "通过 23，失败 0，判断不了 0");
+    assert_eq!(f.result("C-对账-001"), "");
+    let args = std::fs::read_to_string(f.tmp.path().join("args")).unwrap();
+    assert!(args.contains("--sandbox") && args.contains("mcp(crewforge_test/*)"));
+    assert_eq!((f.said("tool").len(), f.said("text").len()), (3, 0));
+    // Copilot 不会测：说明换谁，不开始
+    f.tester("copilot");
+    let error = f.test(all()).await.unwrap_err().to_string();
+    assert!(error.contains("Copilot") && error.contains("Codex"), "{error}");
 }

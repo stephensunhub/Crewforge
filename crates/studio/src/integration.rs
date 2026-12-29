@@ -5,6 +5,7 @@ pub mod manifest;
 
 use crate::cases::{self, Scope};
 use crate::flow::Observer;
+use crate::role::Role;
 use crate::session::Approver;
 use crate::twin::{self, Compared};
 use anyhow::{Context, Result, bail};
@@ -133,6 +134,10 @@ pub async fn preview(app: &AppData, project: &Project, ask: &Ask) -> Result<Prev
 pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> Result<Plan> {
     let manifest = manifest::load(root)?.context("还没有集成测试清单：先在“业务用例”页让架构师和测试整理一份，写明产品有哪些端、怎么算启动好了")?;
     let guides = manifest::guides(&manifest, root)?;
+    let engine = crate::role::load_config(app.root(), Role::Tester)?.engine;
+    if engine == "copilot" {
+        bail!("Copilot 不能做集成测试（没有浏览器工具，也不能按格式交报告）：请在“模型”页把测试角色换成 Claude、Codex 或 Antigravity");
+    }
     let results = if ask.left { crate::ai_test::events_of(app, project)? } else { Vec::new() };
     let mut batches: Vec<Batch> = Vec::new();
     let mut blocked: Vec<Blocked> = Vec::new();
@@ -164,6 +169,11 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
             if let Some(s) = on.iter().find(|s| !SUPPORTED.contains(&s.kind.as_str())) {
                 let kind = manifest::KINDS.iter().find(|k| k.0 == s.kind).map_or("", |k| k.1);
                 block(format!("“{}”是{kind}，AI 现在还不会测，要你自己测", s.name), None);
+                continue;
+            }
+            // 它的沙箱不让命令访问本机端口，也没有单独放开的设置；浏览器工具不受影响
+            if let Some(s) = on.iter().find(|s| engine == "antigravity" && s.kind == "api") {
+                block(format!("“{}”要直接向本机发请求，Antigravity 的沙箱不允许：把测试角色换成 Claude 或 Codex 再测", s.name), None);
                 continue;
             }
             let mut down = None;

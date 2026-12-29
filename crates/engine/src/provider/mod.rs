@@ -59,6 +59,15 @@ impl StderrTail {
     }
 }
 
+/// 按固定格式交的报告，记成和 Claude 一样的 `StructuredOutput` 工具调用：执行记录里按这个名字显示成逐项核对。
+pub(crate) fn report_events(report: &serde_json::Value) -> [AgentEvent; 2] {
+    let id = uuid::Uuid::new_v4().to_string();
+    [
+        AgentEvent::ToolUse { id: id.clone(), name: "StructuredOutput".into(), input: report.clone() },
+        AgentEvent::ToolResult { id, content: String::new(), is_error: false },
+    ]
+}
+
 /// 正在运行的员工进程。
 pub enum AgentProcess {
     Claude(ClaudeProcess),

@@ -434,8 +434,10 @@ async fn execute<A: Approver>(
 ) -> Result<TurnResult> {
     let model = Some(config.model.clone()).filter(|m| !m.is_empty());
     let read_only = mode == Mode::ReadOnly;
-    if matches!(mode, Mode::Test { .. }) && config.engine != "claude" {
-        bail!("集成测试（AI 驱动）目前只支持 Claude（要用浏览器操作工具）：请在“模型”页把测试角色换成 Claude");
+    // 集成测试的临时目录：截图、脚本写在这里
+    let scratch = matches!(mode, Mode::Test { .. }).then(|| ai_test_scratch(app.root(), project_id));
+    if let Some(dir) = &scratch {
+        std::fs::create_dir_all(dir)?;
     }
     // 拿着它，凭证在这次执行里一直有效；函数结束时失效
     let debugging = match mode {
@@ -462,6 +464,12 @@ async fn execute<A: Approver>(
         if resume {
             spec.counted = counted_usage(app, session_id)?;
         }
+        if let Some(dir) = scratch {
+            let schema = dir.join("report-format.json");
+            std::fs::write(&schema, crate::ai_test::schema())?;
+            spec.schema = Some(schema);
+            spec.writable.push(dir);
+        }
         spec.debugging = debugging.as_ref().map(|access| (access.url(), access.token().to_string()));
         (AgentProcess::Codex(CodexProcess::spawn(&spec, message).await?), Policy::new(worktree))
     } else if config.engine == "antigravity" {
@@ -473,6 +481,10 @@ async fn execute<A: Approver>(
         spec.read_only = read_only;
         spec.writable = sandbox_writable_dirs(worktree);
         spec.domains = unattended_domains(settings);
+        if let Some(dir) = scratch {
+            spec.schema = Some(crate::ai_test::schema());
+            spec.writable.push(dir);
+        }
         spec.debugging = debugging.as_ref().map(|access| Debugging { kind: access.kind(), url: access.url(), token: access.token().to_string() });
         (AgentProcess::Antigravity(AntigravityProcess::spawn(&spec, message).await?), Policy::new(worktree))
     } else {
@@ -484,10 +496,8 @@ async fn execute<A: Approver>(
         if resume {
             spec.counted = spent::counted(&app.events()?.events, session_id);
         }
-        let policy = if let Mode::Test { .. } = mode {
+        let policy = if let Some(scratch) = scratch {
             // 集成测试：自动模式，不开沙箱、不问人；网页用测试专用的内置浏览器（docs/决策记录/集成测试改用内置浏览器.md）
-            let scratch = ai_test_scratch(app.root(), project_id);
-            std::fs::create_dir_all(&scratch)?;
             spec.mcp_config = debugging.as_ref().map(|access| access.claude_config());
             spec.schema = Some(crate::ai_test::schema());
             // auto 模式：由 Claude Code 自带的检查判断操作安不安全，大多数命令不再问人（docs/决策记录/让AI测试改用auto模式.md）

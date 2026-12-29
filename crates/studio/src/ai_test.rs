@@ -4,8 +4,8 @@
 //! - 测哪些、分几批、产品起没起来由 [`crate::integration`] 先定好，不调用模型。
 //! - 一批一个新会话，测完马上记 `ai_case_results`（同一次的 `run` 相同）、提 bug，再开始下一批；停下不丢已经测完的。
 //! - 在专用工作区（分支 `aitest`）里测：每批先重置到主分支，测完把改动撤掉，不碰人的主目录。
-//! - 测试角色用自动模式（`Mode::Test`，和 Claude Code 的 auto 一样不问人）：不开沙箱，危险操作直接拦下；要测网页的批次才带浏览器工具。
-//! - AI 只逐项报告“预期、实际看到、符不符合”，按固定格式交（CLI 的 `--json-schema`）；通过、失败、判断不了由 [`conclude`] 算。
+//! - 测试角色不问人（`Mode::Test`）：Claude 用 auto 模式，危险操作直接拦下；Codex 和 Antigravity 在各自的系统沙箱里。要测网页的批次才带浏览器工具。
+//! - AI 只逐项报告“预期、实际看到、符不符合”，按固定格式交（CLI 的 `--json-schema`、`--output-schema`）；通过、失败、判断不了由 [`conclude`] 算。
 //!   不让 AI 自己下结论，也不从文字里猜它的意思：见 docs/决策记录/集成测试的结论由系统算.md。
 //! - 产品没换过，上次通过、这次不符合的，先记“判断不了”等核实，再测还不符合才提 bug（[`passed_on`]）。
 //! - 产品中途坏了，报告里写 `unavailable`，后面的批次不再开始。
@@ -67,25 +67,28 @@ struct Report {
     unavailable: String,
 }
 
-/// 报告的格式，交给 CLI 检查。
+/// 报告的格式，交给 CLI 检查。Codex 要求每个对象都写 `additionalProperties: false`、每个字段都写类型。
 pub(crate) fn schema() -> String {
     let text = |what: &str| json!({"type": "string", "description": what});
     json!({
         "type": "object",
+        "additionalProperties": false,
         "required": ["cases", "unavailable"],
         "properties": {
             "cases": {"type": "array", "items": {
                 "type": "object",
+                "additionalProperties": false,
                 "required": ["id", "checks"],
                 "properties": {
                     "id": text("用例编号，如 C-下单-001"),
                     "checks": {"type": "array", "minItems": 1, "description": "把这条用例的预期拆开，一项一条", "items": {
                         "type": "object",
+                        "additionalProperties": false,
                         "required": ["expect", "saw", "result"],
                         "properties": {
                             "expect": text("预期里的这一项"),
                             "saw": text("实际看到的数字和文字；没看到的写原因"),
-                            "result": {"enum": ["符合", "不符合", "没看到"]}
+                            "result": {"type": "string", "enum": ["符合", "不符合", "没看到"]}
                         }
                     }}
                 }
@@ -299,7 +302,7 @@ async fn reset(worktree: &Path, base: &str) -> Result<()> {
 
 const WEB: &str = "网页：像用户一样在浏览器里操作。用 browser_ 开头的工具打开页面、点击、输入、看结果，以你亲眼看到的为准；不要用别的浏览器或项目的 e2e 脚本代替，也不要用直接发请求代替操作。\
 文字和数字用 browser_read 读，不从截图认；看布局、颜色、图表才截图。等页面加载完、数字不再变了再读。不要从页面里取令牌。\
-这是测试专用的浏览器，提出人随时能看到，登录状态会留到下次：测完关掉你新开的标签页，不要退出提出人登录好的账号。";
+这是测试专用的浏览器，提出人随时能看到，登录状态会留到下次：测完关掉你新开的标签页。下面“账号”里写明由提出人登录的不要退出；别的都是以前测试时注册的，能接着用就用，要新账户就退出它再注册。";
 const API: &str = "后端接口：它的用户就是调用它的程序，所以用真实的请求来测。向正在运行的服务发请求（curl 等），核对返回的状态和内容；用例要看账目、记录的，再查数据库或消息，只查不改。\
 要验证被拒绝的情况，就照用例发不合规则的请求。每条都写清楚发了什么、返回了什么。不要用单元测试、直接调用内部代码代替。";
 
@@ -317,7 +320,7 @@ fn instruction(manifest: &Manifest, guides: &str, batch: &Batch, scratch: &Path)
         .filter(|a| surfaces.iter().any(|s| s.accounts.contains(&a.name)))
         .map(|a| {
             let how = match a.how.as_str() {
-                "register" => "你自己在本地产品里注册测试账户，密码现生成，不写进回复",
+                "register" => "你自己在本地产品里注册测试账户，密码现生成，不写进回复；浏览器里已经登录着的这种账户是以前测试留下的，可以接着用，也可以退出",
                 "login" => "提出人已经在这个浏览器里登录好，直接用；发现没登录，要用它的那几项写“没看到”，原因写没登录，接着测不用它的；不要找密码、不要自己登录；备注和这里说的不一样时，以这里为准",
                 _ => "还不能给你，要用它的那几项写“没看到”",
             };
