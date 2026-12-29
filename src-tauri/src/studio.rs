@@ -667,6 +667,34 @@ pub async fn studio_reopen_design(handle: AppHandle, studio: State<'_, Studio>, 
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
+/// 提出人改需求：任务已经拆了也能改，退回设计接着走。
+#[tauri::command]
+pub async fn studio_change_requirement(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, change: String) -> Result<()> {
+    let key = (project_id.clone(), requirement.clone());
+    if studio.0.lock().unwrap().running.contains(&key) {
+        return Err("正在执行中，先停下或等它结束".into());
+    }
+    if held(&handle, &key) {
+        return Err(HELD.into());
+    }
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    flow::change_requirement(&mut app, &target, &requirement, &change).await.map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
+}
+
+/// 接着之前的某个对话聊。
+#[tauri::command]
+pub async fn studio_chat_reopen(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String) -> Result<()> {
+    chat_idle(studio.inner(), &project_id)?;
+    if held(&handle, &(project_id.clone(), CHAT.to_string())) {
+        return Err(HELD.into());
+    }
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    vibe::reopen(&mut app, &target, &chat).map_err(text)
+}
+
 /// 按总体设计建骨架需求（架构师做需求和任务），建完就开始写设计。只能从“总体设计”里建。
 #[tauri::command]
 pub async fn studio_create_scaffold(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<Summary> {

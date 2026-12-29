@@ -745,6 +745,8 @@ export default function Studio() {
                   onResumeTaskArch={() => act(() => api.taskArchResume(project.id, detail.view.summary.id))}
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
+                  onChange={(change) => act(() => api.changeRequirement(project.id, detail.view.summary.id, change))}
+                  onFollowUp={() => { const { id, name } = detail.view.summary; draftRequirement(`${name}调整`, `在需求 ${id}「${name}」的基础上改（先看它的需求、设计和已经合进主分支的代码）：\n`); }}
                   onDecide={(answers, defaults) => act(() => api.decide(project.id, detail.view.summary.id, answers, defaults))}
                   onRetest={() => act(() => api.retest(project.id, detail.view.summary.id))}
                   onDiscardLeftover={() => act(() => api.discardLeftover(project.id, detail.view.summary.id))}
@@ -791,7 +793,8 @@ export default function Studio() {
                 : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
                 : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
                 : tab === "会话" ? <SessionPage key={`${project.id}/${session?.id ?? ""}`} session={session} entries={sesLog.id === session?.id ? sesLog.entries : null}
-                    live={(session?.active && lives[`${project.id}/${session.kind === "对话" ? CHAT : session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession} />
+                    live={(session?.active && lives[`${project.id}/${session.kind === "对话" ? CHAT : session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession}
+                onResume={(chat) => act(async () => { await api.chatReopen(project.id, chat); setTab("需求"); openChat(); })} />
                 : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
                 : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
                 : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onOpenChat={openChat} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onReopen={(id) => act(() => api.bugReopen(project.id, id))} onClose={(id) => act(() => api.bugClose(project.id, id))} />

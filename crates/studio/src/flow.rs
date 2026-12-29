@@ -1029,6 +1029,27 @@ pub async fn reopen_design(app: &mut AppData, project: &Project, id: &str) -> Re
     }) else {
         bail!("没有阻塞的任务，不用退回设计");
     };
+    back_to_design(app, project, &work, &requirement, id, json!({"task": task, "reason": reason})).await
+}
+
+/// 提出人改了需求：任务已经拆了、还没做完时随时可以退回设计（拆任务之前直接让架构师改，见 `revise`）。
+/// 和上面的退回一样：去掉批准、删掉任务清单，分支上已有的实现保留。
+pub async fn change_requirement(app: &mut AppData, project: &Project, id: &str, change: &str) -> Result<()> {
+    if change.trim().is_empty() {
+        bail!("请写下需求要改成什么");
+    }
+    let work = crate::implement::Work::open(app, project, id).await?;
+    let requirement = work.requirement()?;
+    if finished(&requirement.status) {
+        bail!("这个需求{}，不能再改；在它的基础上开新需求", if requirement.status == DONE { "已经完成" } else { "不会再往下走" });
+    }
+    if Repo::open(&work.worktree)?.tasks(id)?.is_empty() {
+        bail!("任务还没拆，直接在对话里说要改什么");
+    }
+    back_to_design(app, project, &work, &requirement, id, json!({"task": "", "reason": change.trim(), "by": "人"})).await
+}
+
+async fn back_to_design(app: &mut AppData, project: &Project, work: &crate::implement::Work<'_>, requirement: &Requirement, id: &str, mut record: serde_json::Value) -> Result<()> {
     ensure_clean(&work.worktree).await?;
     let text = std::fs::read_to_string(&requirement.path)?;
     let unapproved: String = text.split_inclusive('\n').filter(|l| !l.starts_with("批准：")).collect();
@@ -1041,7 +1062,9 @@ pub async fn reopen_design(app: &mut AppData, project: &Project, id: &str) -> Re
         commit_file(&work.worktree, &tasks, &format!("需求 {id}：退回设计，任务清单作废")).await?;
     }
     let commit = git(&work.worktree, &["rev-parse", "HEAD"]).await?;
-    app.append_event("design_reopened", Some(&project.id), json!({"requirement": id, "task": task, "reason": reason, "commit": commit}))?;
+    record["requirement"] = json!(id);
+    record["commit"] = json!(commit);
+    app.append_event("design_reopened", Some(&project.id), record)?;
     set_status(&work.worktree, id, DESIGN).await
 }
 
@@ -1639,7 +1662,14 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             }
             let declined = app.events()?.events.iter().any(|e| e.kind == "split_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
             let arch_declined = app.events()?.events.iter().any(|e| e.kind == "arch_declined" && e.project_id.as_deref() == Some(project.id.as_str()) && e.data["requirement"] == id);
-            let reopened = reopened(app, project, id)?;
+            let back = last_reopened(app, project, id)?;
+            // 人改的需求可能要改架构，照常判断；评估退回的是人已经选了不改架构
+            let changed = back.as_ref().is_some_and(|data| data["by"] == "人");
+            let reopened = back.filter(|_| !changed).map(|data| data["reason"].as_str().unwrap_or_default().to_string());
+            if changed {
+                let what = self::reopened(app, project, id)?.unwrap_or_default();
+                instruction.push_str(&format!("\n\n提出人改了需求，内容如下，以它为准：\n{what}\n按它更新需求文件（目标、不做、停止条件）和设计 {design}，写清楚改了什么。分支上已经有改之前的一部分实现（看代码），能用的保留。"));
+            }
             if let Some(reason) = &reopened {
                 instruction.push_str(&format!("\n\n这个需求在实施时退回了设计，原因（架构师的评估）：\n{reason}\n按现有的总体设计修改设计 {design}，写清楚改了什么。分支上已经有退回前的一部分实现（看代码），能用的保留，设计按需要改。"));
             }
@@ -1725,7 +1755,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             // 退回过设计：分支上已经有实现，测试现在通过也算合格
             let reopened = reopened(app, project, id)?.is_some();
             if reopened {
-                instruction.push_str("\n\n这个需求在实施时退回过设计，设计改了。分支上已经有一部分实现，按改后的设计修改用例和测试；测试现在就通过也可以，不用为了失败而写。");
+                instruction.push_str("\n\n这个需求退回过设计，设计改了。分支上已经有一部分实现，按改后的设计修改用例和测试；测试现在就通过也可以，不用为了失败而写。");
             }
             let found = decisions::parse(&design_text(&worktree, &requirement)?.1).0;
             if !found.told().is_empty() {
@@ -1834,7 +1864,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
                     _ => format!("设计、用例和测试已经通过。把需求拆成任务，写到 docs/任务/{file}。格式是：标题行下每个任务一行 `- [ ] {id}-1 标题（C-功能-001、C-功能-002） 依赖：{id}-2`，括号里是这个任务要让哪些用例通过（没有用例的需求，括号不写），没有依赖就不写“依赖”；最后加一节 `## 进度`（留空）。每个用例至少被一个任务覆盖。不要改设计、用例和测试。"),
                 };
                 let mut instruction = if reopened(app, project, id)?.is_some() {
-                    format!("{instruction}\n\n这个需求在实施时退回过设计，分支上已经有退回前的一部分实现（看代码）。按改后的设计，只列还要做或要改的任务；已经做好、不用改的不要再列，但它的用例仍要写进某个任务的括号里（实现时确认它通过）。")
+                    format!("{instruction}\n\n这个需求退回过设计，分支上已经有退回前的一部分实现（看代码）。按改后的设计，只列还要做或要改的任务；已经做好、不用改的不要再列，但它的用例仍要写进某个任务的括号里（实现时确认它通过）。")
                 } else {
                     instruction
                 };

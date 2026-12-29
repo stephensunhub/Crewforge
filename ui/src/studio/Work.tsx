@@ -427,7 +427,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onRetest, onDecide, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onChange, onFollowUp, onRetest, onDecide, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -453,6 +453,10 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onDeclineTaskArch: () => void;
   /** 改设计：退回设计重走（去掉批准、任务清单作废，已有实现保留） */
   onReopenDesign: () => void;
+  /** 任务拆了以后改需求：退回设计 */
+  onChange: (change: string) => Promise<boolean>;
+  /** 完成的需求在它的基础上开新需求 */
+  onFollowUp: () => void;
   /** 阻塞的任务其实做完了：什么都不改，重跑测试 */
   onRetest: () => void;
   /** 逐条定完，带着决定接着做 */
@@ -503,6 +507,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     return null;
   };
   const sayable = !running && (writing || next() !== null);
+  /** 任务拆了、还没做完：改需求要退回设计（拆之前直接让架构师改就行） */
+  const changeable = !running && !finished(status) && view.tasks.length > 0;
+  const change = () => { void ifConfirmed(`按这段话改需求？\n\n${comment}\n\n会取消批准、作废任务清单，设计、用例和任务按新要求重走；已经写好的代码保留。`, () => sending.submit(() => onChange(comment))); };
   const goal = section(view.requirement.content, "目标");
 
   const act = (label: string, run: () => void) => <button className="btn primary" onClick={run} title={label} aria-label={label}><StateIcon name={label.includes("合并") ? "merge" : label.startsWith("去架构") ? "arch" : "play"} /> {label}</button>;
@@ -600,7 +607,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       ], recommended === "改用例" && newRules(assessment!.text) ? <div className="note warn"><b>改用例就是改业务规则，先看新规则再确认：</b><Md text={newRules(assessment!.text)} compact /></div> : null), reassess] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、批准、拆任务、核对；也可以在下面写意见交给开发或测试。`,
         act("退回设计", onReopenDesign)]
       : [decision(<>任务 {blocked.id} 阻塞了：<Md text={blocked.blocked} compact />怎么解开？</>, fixChoices), reassess]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
-    : status === "完成" ? ["全部任务已实现并合进主分支。", null]
+    : status === "完成" ? ["全部任务已实现并合进主分支。要接着改：小改动用 Vibe，大一点的在它的基础上开新需求。", act("在此基础上改", onFollowUp)]
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
 
   const send = async () => {
@@ -680,13 +687,14 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       )}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
       <Composer draft={draft} onSubmit={send}
-        placeholder={blocked ? "写下你的决定和意见" : writing && status === "待你决定" ? "在上面逐条定；选项本身不对，可以在这里写意见让架构师重写" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : status === "已撤掉" ? "这个需求已经撤掉" : "拆任务之后不能再改设计和用例"}>
+        placeholder={blocked ? "写下你的决定和意见" : writing && status === "待你决定" ? "在上面逐条定；选项本身不对，可以在这里写意见让架构师重写" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : status === "已撤掉" ? "这个需求已经撤掉" : changeable ? "要改需求：写下改成什么，点“改需求”" : "拆任务之后不能再改设计和用例"}>
         <label className="hint">给
           <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
             {(blocked ? ["开发", "测试"] : view.summary.level === "架构" ? ["架构师"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
           </select>
         </label>
         <span className="spacer" />
+        {changeable && <button className="btn" disabled={!comment.trim()} onClick={change} title="需求变了：按输入框里写的改，退回设计重走，代码保留"><StateIcon name="pencil" /> 改需求</button>}
         <button className="btn" disabled={!sayable || !comment.trim()} onClick={send} title={command(comment) ? "继续" : blocked ? "交给它处理" : "让它修改"} aria-label={command(comment) ? "继续" : blocked ? "交给它处理" : "让它修改"}><StateIcon name={command(comment) ? "play" : "send"} /></button>
       </Composer>
     </>

@@ -84,8 +84,10 @@ pub(crate) fn open(app: &AppData, project: &Project) -> Result<Option<String>> {
 
 /// 还没结束的对话编号。
 fn current(events: &[Event]) -> Option<String> {
-    let last = events.iter().rev().find(|e| e.kind == "vibe_message")?.data["chat"].as_str()?;
-    let closed = events.iter().any(|e| e.kind == "vibe_closed" && e.data["chat"] == last);
+    let at = events.iter().rposition(|e| e.kind == "vibe_message" || e.kind == "vibe_reopened")?;
+    let last = events[at].data["chat"].as_str()?;
+    // 结束过又接着聊的，看最后一次说话或接回来之后有没有再结束
+    let closed = events[at..].iter().any(|e| e.kind == "vibe_closed" && e.data["chat"] == last);
     (!closed).then(|| last.to_string())
 }
 
@@ -409,6 +411,18 @@ pub async fn accept(app: &mut AppData, project: &Project, observer: &dyn Observe
     }
     .await;
     flow::record(app, project, &chat, result, observer)
+}
+
+/// 接着之前的某个对话聊：它变回当前对话，下一句话带着它原来的上下文。现在这个放到一边，不结束。
+pub fn reopen(app: &mut AppData, project: &Project, chat: &str) -> Result<()> {
+    let events = events_of(app, project)?;
+    if !events.iter().any(|e| e.kind == "vibe_message" && e.data["chat"] == chat) {
+        bail!("没有这个对话：{chat}");
+    }
+    if current(&events).as_deref() != Some(chat) {
+        app.append_event("vibe_reopened", Some(&project.id), json!({"chat": chat}))?;
+    }
+    Ok(())
 }
 
 /// 结束当前对话。没合并的改动留在分支 `vibe/<n>` 上，不进主分支。

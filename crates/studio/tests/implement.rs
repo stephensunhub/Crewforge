@@ -542,6 +542,21 @@ async fn a_task_blocked_for_architecture_before_the_record_existed_is_not_stuck(
 }
 
 #[tokio::test]
+async fn changing_the_requirement_after_the_tasks_are_split_goes_back_to_design_and_keeps_the_code() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    assert!(flow::change_requirement(&mut f.app, &f.project, "001", "  ").await.is_err(), "要写改什么");
+    flow::change_requirement(&mut f.app, &f.project, "001", "退款时限改成 14 天").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "设计", "{}", view.error);
+    assert!(view.tasks.is_empty(), "任务清单作废");
+    assert!(!view.requirement.content.contains("批准："));
+    let event = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "design_reopened").unwrap();
+    assert_eq!((event.data["by"].as_str(), event.data["reason"].as_str()), (Some("人"), Some("退款时限改成 14 天")));
+    assert!(flow::change_requirement(&mut f.app, &f.project, "001", "再改").await.is_err(), "任务还没拆：直接在对话里说");
+}
+
+#[tokio::test]
 async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_approval_again() {
     let mut f = fixture("M", true).await;
     // 开发写了实现但说要改架构；架构师评估说改设计，人选了改设计

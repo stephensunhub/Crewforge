@@ -49,7 +49,7 @@ export function SessionList({ sessions, picked, onPick }: { sessions: AgentSessi
 }
 
 /** 中间：选中的会话说过的话；会话号、每一轮执行这些收在上面，点开看。entries 是 null 表示还在读。 */
-export function SessionPage({ session, entries, live, onJump }: { session: AgentSession | undefined; entries: Entry[] | null; live: Live; onJump: (s: AgentSession) => void }) {
+export function SessionPage({ session, entries, live, onJump, onResume }: { session: AgentSession | undefined; entries: Entry[] | null; live: Live; onJump: (s: AgentSession) => void; /** 接着某个对话聊 */ onResume: (chat: string) => void }) {
   // 打开时停在最新的一句；正在执行时，人没往上翻就跟着往下走
   const body = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -57,13 +57,13 @@ export function SessionPage({ session, entries, live, onJump }: { session: Agent
     if (follow.current && body.current) body.current.scrollTop = body.current.scrollHeight;
   }, [entries?.length, live.text.length, live.thinking.length]);
   if (!session) return <div className="placeholder"><h2>选一个会话</h2><div className="hint">左边是项目里所有 agent 会话，活跃的在最上面。</div></div>;
-  const jump = session.kind === "架构" ? "去总体设计" : session.kind === "对话" ? "去 Vibe 对话" : session.kind === "准备" ? "" : `去需求 ${session.requirement}`;
+  const jump = session.kind === "架构" ? "去总体设计" : session.kind === "对话" ? "继续这个对话" : session.kind === "准备" ? "" : `去需求 ${session.requirement}`;
   const runs = [...session.runs].reverse();
   return (
     <>
       <div className="center-head">
         <div className="center-title"><b>{session.role_name} · {sessionTitle(session)}</b><span className="hint">{session.active ? "正在执行" : `最近活动 ${ago(session.last_at)}`}</span></div>
-        {jump && <div className="studio-actions"><button className="btn primary" onClick={() => onJump(session)} title={jump} aria-label={jump}><StateIcon name="next" /> {jump}</button></div>}
+        {jump && <div className="studio-actions"><button className="btn primary" onClick={() => (session.kind === "对话" ? onResume(session.target) : onJump(session))} title={jump} aria-label={jump}><StateIcon name="next" /> {jump}</button></div>}
       </div>
       <div className="center-body" ref={body} onScroll={(e) => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
         <details className="chat-fold">

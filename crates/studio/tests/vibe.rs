@@ -152,6 +152,31 @@ async fn small_change_is_checked_and_merged_and_the_chat_continues() {
 }
 
 #[tokio::test]
+async fn an_ended_chat_can_be_picked_up_again() {
+    let mut f = fixture(true);
+    f.send("第一件事").await.unwrap();
+    let first = f.view().id;
+    vibe::close(&mut f.app, &f.project).await.unwrap();
+    assert_eq!(f.view().id, "");
+    f.send("第二件事").await.unwrap();
+    let second = f.view().id;
+    assert_ne!(first, second);
+
+    vibe::reopen(&mut f.app, &f.project, &first).unwrap();
+    assert_eq!(f.view().id, first);
+    f.send("接着第一件事").await.unwrap();
+    assert_eq!(f.view().id, first, "下一句话进接回来的对话");
+    assert!(f.view().messages.iter().any(|m| m.text == "第一件事"));
+
+    // 放到一边的那个没有结束，切得回去；再结束就真的结束
+    vibe::reopen(&mut f.app, &f.project, &second).unwrap();
+    assert_eq!(f.view().id, second);
+    vibe::close(&mut f.app, &f.project).await.unwrap();
+    assert_eq!(f.view().id, "");
+    assert!(vibe::reopen(&mut f.app, &f.project, "v99").is_err());
+}
+
+#[tokio::test]
 async fn merged_waivers_are_not_listed_again() {
     let mut f = fixture(true);
     f.fake(CHANGE, "文档无需更新（代码）：测试夹具里的第一条");
