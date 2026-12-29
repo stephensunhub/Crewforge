@@ -4,7 +4,8 @@ use super::*;
 use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 
-const SERVE: &str = "exec python3 -u -m http.server {port} --bind 127.0.0.1";
+/// 和 `python3 -m http.server` 一样，只是开始监听前不反查本机域名：GitHub 的 Mac 上那一步要三十多秒，会等不到服务起来。
+const SERVE: &str = "exec python3 -u -c \"import http.server as h, socketserver as s; s.TCPServer.allow_reuse_address = True; s.ThreadingTCPServer(('127.0.0.1', {port}), h.SimpleHTTPRequestHandler).serve_forever()\"";
 
 struct Fixture {
     tmp: tempfile::TempDir,
@@ -185,8 +186,9 @@ async fn a_service_that_does_not_come_up_reports_why_and_leaves_nothing_behind()
 async fn a_service_moved_to_the_background_is_refused() {
     let f = Fixture::new();
     // 换了会话的进程不在我们那一组里，以后停不掉
-    let away = "python3 -c \"import os,subprocess;p=subprocess.Popen(['python3','-m','http.server',os.environ['PORT'],'--bind','127.0.0.1'],start_new_session=True);open('pid','w').write(str(p.pid))\"; sleep 60";
+    let away = "python3 -c \"import os,subprocess;p=subprocess.Popen(['python3','serve.py'],start_new_session=True);open('pid','w').write(str(p.pid))\"; sleep 60";
     let dir = f.space("001", away, 20);
+    std::fs::write(dir.join("serve.py"), "import http.server as h, os, socketserver as s\ns.TCPServer.allow_reuse_address = True\ns.ThreadingTCPServer(('127.0.0.1', int(os.environ['PORT'])), h.SimpleHTTPRequestHandler).serve_forever()\n").unwrap();
     let e = f.host.start_service(&dir).await.unwrap_err().to_string();
     let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().parse().unwrap();
     unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -220,7 +222,7 @@ async fn stopping_while_it_is_still_starting_does_not_wait() {
 async fn a_service_that_dies_later_is_noticed() {
     let f = Fixture::new();
     f.install(FAKE_CHROME);
-    let dir = f.space("001", "python3 -m http.server {port} --bind 127.0.0.1 & echo $! > pid; wait; exit 7", 30);
+    let dir = f.space("001", &format!("{} & echo $! > pid; wait; exit 7", SERVE.trim_start_matches("exec ")), 30);
     f.host.start_service(&dir).await.unwrap();
     let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
     unsafe { libc::kill(pid, libc::SIGKILL) };

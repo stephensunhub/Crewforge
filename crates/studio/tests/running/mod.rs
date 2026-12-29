@@ -15,7 +15,8 @@ pub async fn start(root: &Path, repo: &Path, name: &str, port: u16) -> Running {
     let records = serde_json::json!({"ports": {format!("{project}/{name}"): port}});
     std::fs::write(root.join("debug.json"), records.to_string()).unwrap();
     std::fs::create_dir_all(&worktree).unwrap();
-    let command = "exec python3 -m http.server {port} --bind 127.0.0.1";
+    // 不用 `-m http.server`：它开始监听前要反查本机域名，GitHub 的 Mac 上要三十多秒
+    let command = "exec python3 -c \"import http.server as h, socketserver as s; s.TCPServer.allow_reuse_address = True; s.ThreadingTCPServer(('127.0.0.1', {port}), h.SimpleHTTPRequestHandler).serve_forever()\"";
     std::fs::write(worktree.join(debug::FILE), serde_json::json!({"command": command, "url": "http://127.0.0.1:{port}/"}).to_string()).unwrap();
     let host = debug::host(root).unwrap();
     host.confirm_shown(&worktree, command).unwrap();
