@@ -25,6 +25,12 @@ export function sessionTitle(s: AgentSession): string {
   return s.kind === "任务" ? `任务 ${s.target}${name}` : `需求 ${s.requirement}${name}`;
 }
 
+/** 这个会话是哪种模式：对话是 Vibe，需求和任务是 Spec；架构会话和旧的另算 */
+function ModeTag({ kind }: { kind: string }) {
+  const [icon, name] = kind === "对话" ? ["bolt", "Vibe"] : kind === "架构" ? ["arch", "架构"] : kind === "需求" || kind === "任务" || kind === "整理" ? ["spec", "Spec"] : ["doc", "其他"];
+  return <span className={`badge mode-tag mode-${name === "Vibe" ? "vibe" : name === "Spec" ? "spec" : "other"}`}><StateIcon name={icon} /> {name}</span>;
+}
+
 /** 左边的列表。 */
 export function SessionList({ sessions, picked, onPick }: { sessions: AgentSession[]; picked: string; onPick: (id: string) => void }) {
   if (sessions.length === 0) return <div className="hint nav-empty">还没有会话。角色第一次执行时会出现在这里。</div>;
@@ -33,7 +39,7 @@ export function SessionList({ sessions, picked, onPick }: { sessions: AgentSessi
       <span className={`ses-dot ${s.active ? "live" : ""}`} aria-label={s.active ? "活跃" : "空闲"} />
       <span className="ses-main">
         <span className="scope-name"><b className={`who ${s.role}`}>{s.role_name}</b> {sessionTitle(s)}</span>
-        <span className="hint">{purposes(s)}</span>
+        <span className="hint"><ModeTag kind={s.kind} /> {purposes(s)}</span>
         <span className="hint">{s.active ? <StateIcon name="spinner" label="执行中" spin /> : ago(s.last_at)}{s.changed.length > 0 ? <> · <StateIcon name="pencil" label={`改了 ${s.changed.length} 个文件`} />{s.changed.length}</> : s.read_only ? <> · <StateIcon name="lock" label="只读" /></> : ""}{money(s.cost_usd) && ` · ${money(s.cost_usd)}`}</span>
       </span>
     </button>
@@ -62,7 +68,7 @@ export function SessionPage({ session, entries, live, onJump, onResume }: { sess
   return (
     <>
       <div className="center-head">
-        <div className="center-title"><b>{session.role_name} · {sessionTitle(session)}</b><span className="hint">{session.active ? "正在执行" : `最近活动 ${ago(session.last_at)}`}</span></div>
+        <div className="center-title"><b><ModeTag kind={session.kind} /> {session.role_name} · {sessionTitle(session)}</b><span className="hint">{session.active ? "正在执行" : `最近活动 ${ago(session.last_at)}`}</span></div>
         {jump && <div className="studio-actions"><button className="btn primary" onClick={() => (session.kind === "对话" ? onResume(session.target) : onJump(session))} title={jump} aria-label={jump}><StateIcon name="next" /> {jump}</button></div>}
       </div>
       <div className="center-body" ref={body} onScroll={(e) => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
