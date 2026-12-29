@@ -145,6 +145,8 @@ button[aria-busy="true"]::before { content: ""; display: inline-block; width: 12
 .tab.on { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
 .center-body { flex: 1; min-height: 0; overflow: auto; padding: 18px 24px 24px; overflow-wrap: anywhere; }
 .center-body > * { max-width: 820px; margin-left: auto; margin-right: auto; }
+/* 自带上下外边距的块（比如筛选按钮）也要居中，不能被它自己的 margin 简写顶到左边 */
+.center > .center-body > :not(.mind) { margin-left: auto; margin-right: auto; }
 .center-body > .mind { max-width: none; }
 .center-body > .diff { max-width: 1100px; }
 .center-body > .hint { margin-top: 10px; }
@@ -726,3 +728,11 @@ button.u-cell:hover { background: var(--panel-2); }
 .unit-row { display: flex; align-items: flex-start; gap: 10px; padding: 4px 4px 4px 32px; }
 .unit-page > section > .unit-row { padding-left: 4px; }
 .unit-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* 面板比正文栏宽时，标题、步骤和标签跟正文左边对齐 */
+.center { --column: 820px; }
+.center:has(> .wide-body, > .flow-guide) { --column: 1100px; }
+.center > .center-head { padding-inline: max(24px, (100% - var(--column)) / 2); }
+.center > .progress { padding-inline: max(24px, (100% - var(--column)) / 2); }
+.center > .progress-line { margin-inline: max(24px, (100% - var(--column)) / 2); }
+.center > .tabbar { padding-inline: max(18px, (100% - var(--column)) / 2 - 6px); }
