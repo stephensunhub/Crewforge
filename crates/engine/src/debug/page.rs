@@ -1,6 +1,6 @@
 //! 在页面上读和操作。模型主要看文字清单，按清单里的编号操作；截图用来看样式。
 
-use super::chrome::{Chrome, Refs, SIZE_CSS, origin_of};
+use super::chrome::{Chrome, Refs, origin_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -457,9 +457,9 @@ impl Chrome {
         self.ensure_no_dialog()?;
         let (x, y) = match number {
             Some(n) => self.center(self.target(n).await?.0).await?,
-            None => (SIZE_CSS.0 / 2.0, SIZE_CSS.1 / 2.0),
+            None => (self.size().0 / 2.0, self.size().1 / 2.0),
         };
-        let distance = SIZE_CSS.1 * 0.8 * if down { 1.0 } else { -1.0 };
+        let distance = self.size().1 * 0.8 * if down { 1.0 } else { -1.0 };
         self.act("Input.dispatchMouseEvent", json!({"type": "mouseWheel", "x": x, "y": y, "deltaX": 0, "deltaY": distance})).await?;
         self.settle().await
     }
@@ -467,7 +467,13 @@ impl Chrome {
     /// 截图，JPEG 的 base64。
     pub async fn screenshot(&self) -> Result<String> {
         self.ensure_no_dialog()?;
-        let got = self.send("Page.captureScreenshot", json!({"format": "jpeg", "quality": 85})).await?;
+        // 按一倍给模型：两倍的图花掉几倍的额度，看样式用不着。clip 按整个文档算，要带上滚动位置
+        let view = self.send("Page.getLayoutMetrics", json!({})).await?["cssVisualViewport"].clone();
+        let at = |name: &str| view[name].as_f64().unwrap_or(0.0);
+        let ratio = self.send("Runtime.evaluate", json!({"expression": "devicePixelRatio", "returnByValue": true})).await?["result"]["value"].as_f64().unwrap_or(1.0);
+        let (width, height) = self.size();
+        let clip = json!({"x": at("pageX"), "y": at("pageY"), "width": width, "height": height, "scale": 1.0 / ratio});
+        let got = self.send("Page.captureScreenshot", json!({"format": "jpeg", "quality": 85, "clip": clip})).await?;
         Ok(got["data"].as_str().context("没有截到图")?.to_string())
     }
 }

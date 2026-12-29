@@ -713,11 +713,11 @@ async fn real_chrome_shows_pictures_and_takes_a_persons_input() {
     let page = async || f.host.overview(&dir).await.unwrap().page.unwrap();
     assert_eq!(page().await.title, "首页");
 
-    let (first, data) = f.host.frame(&dir, 0).await.unwrap().expect("刚开始看就要有画面");
+    let (first, data, _) = f.host.frame(&dir, 0).await.unwrap().expect("刚开始看就要有画面");
     assert!(data.starts_with("/9j/"));
     // 可能还有一两帧没画完的，之后没有变化就没有新画面
     let mut last = first;
-    while let Some((n, _)) = f.host.frame(&dir, last).await.unwrap() { last = n; }
+    while let Some((n, ..)) = f.host.frame(&dir, last).await.unwrap() { last = n; }
     f.host.input(&dir, &click_at(100.0, 20.0)).await.unwrap();
     let spot = f.host.pointer(&dir).unwrap().expect("点过就知道点在哪");
     assert!(spot.n >= 1 && (spot.x, spot.y) == (100.0, 20.0), "{spot:?}");
@@ -729,18 +729,18 @@ async fn real_chrome_shows_pictures_and_takes_a_persons_input() {
     assert_eq!(f.host.copy(&dir, false).await.unwrap(), "你好a", "中文、普通按键、全选、复制");
     let began = Instant::now();
     f.host.input(&dir, &click_at(100.0, 120.0)).await.unwrap();
-    let (next, _) = f.host.frame(&dir, last).await.unwrap().expect("点了要有新画面");
+    let (next, ..) = f.host.frame(&dir, last).await.unwrap().expect("点了要有新画面");
     println!("点击到新画面 {:?}", began.elapsed());
     assert!(next > last);
     assert_eq!(page().await.title, "你好a");
-    let (again, _) = f.host.frame(&dir, 0).await.unwrap().expect("重新打开这一页，没有变化也要马上有画面");
+    let (again, ..) = f.host.frame(&dir, 0).await.unwrap().expect("重新打开这一页，没有变化也要马上有画面");
     assert!(again > next);
 
     // 页面一直在动时画面要流畅，而且真的在动
     f.host.with_chrome(&dir, async |c| c.eval("(() => { const d = document.createElement('div'); d.id = 'm'; d.style = 'position:fixed;top:400px;width:80px;height:80px;background:blue'; document.body.append(d); d.animate([{ left: '0px' }, { left: '900px' }], { duration: 3000, iterations: Infinity }); })()").await).await.unwrap();
     let (began, mut count, mut pictures) = (Instant::now(), 0, std::collections::HashSet::new());
     while began.elapsed() < Duration::from_secs(1) {
-        if let Some((n, data)) = f.host.frame(&dir, last.max(again)).await.unwrap() { last = n; count += 1; pictures.insert(data); }
+        if let Some((n, data, _)) = f.host.frame(&dir, last.max(again)).await.unwrap() { last = n; count += 1; pictures.insert(data); }
     }
     println!("一秒 {count} 帧，不同的画面 {} 张", pictures.len());
     assert!(count >= 20 && pictures.len() >= 20);
@@ -772,11 +772,20 @@ async fn real_chrome_shows_pictures_and_takes_a_persons_input() {
     f.host.resize_browser(&me, 700, 1100).await.unwrap();
     let inside = async || f.host.with_chrome(&me, async |c| c.eval("innerWidth + 'x' + innerHeight").await).await.unwrap();
     assert_eq!(inside().await, "700x1100");
-    let (_, data) = f.host.frame(&me, 0).await.unwrap().expect("改了大小要有画面");
+    let (_, data, _) = f.host.frame(&me, 0).await.unwrap().expect("改了大小要有画面");
     let size = format!("(async () => {{ const i = new Image(); i.src = 'data:image/jpeg;base64,{data}'; await i.decode(); return i.width + 'x' + i.height; }})()");
-    assert_eq!(f.host.with_chrome(&me, async |c| c.eval(&size).await).await.unwrap(), "700x1100", "超过浏览器窗口也要整页画出来");
+    assert_eq!(f.host.with_chrome(&me, async |c| c.eval(&size).await).await.unwrap(), "1400x2200", "两倍像素，超过浏览器窗口也要整页画出来");
     f.host.resize_browser(&dir, 700, 1100).await.unwrap();
-    assert_eq!(f.host.with_chrome(&dir, async |c| c.eval("innerWidth").await).await.unwrap(), 1280);
+    let theirs = async || f.host.with_chrome(&dir, async |c| c.eval("innerWidth + 'x' + innerHeight").await).await.unwrap();
+    assert_eq!(theirs().await, "1280x1600", "AI 的宽度不变，高度跟面板的比例，有上限");
+    let shot = f.host.with_chrome(&dir, async |c| {
+        c.eval("document.body.style.height = '5000px'; document.body.insertAdjacentHTML('beforeend', '<div style=\"position:absolute;left:0;top:900px;width:200px;height:200px;background:#f00\"></div>'); scrollTo(0, 900)").await?;
+        c.screenshot().await
+    }).await.unwrap();
+    let measure = format!("(async () => {{ const i = new Image(); i.src = 'data:image/jpeg;base64,{shot}'; await i.decode(); const c = new OffscreenCanvas(i.width, i.height).getContext('2d'); c.drawImage(i, 0, 0); const [r, g] = c.getImageData(50, 50, 1, 1).data; return i.width + 'x' + i.height + (r > 200 && g < 60 ? ' 红' : ''); }})()");
+    assert_eq!(f.host.with_chrome(&dir, async |c| c.eval(&measure).await).await.unwrap(), "1280x1600 红", "给模型的截图是一倍的，截的是滚到的这一屏");
+    f.host.resize_browser(&dir, 1600, 500).await.unwrap();
+    assert_eq!(theirs().await, "1280x800");
     release(f.tmp.path(), &dir).await.unwrap();
 }
 

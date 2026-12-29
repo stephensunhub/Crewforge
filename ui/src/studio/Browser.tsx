@@ -10,7 +10,7 @@ import type { BrowserGo, BrowserInput, BrowserView } from "./types";
 
 /** 我自己的标签页归在这个名下（和 debug/chrome.rs 的 PERSON 一致） */
 export const MINE = "me";
-/** AI 的标签页固定的大小（和 debug/chrome.rs 的 SIZE 一致），按比例缩放显示；我自己的跟着面板 */
+/** 第一帧到之前按这个大小占位（和 debug/chrome.rs 的 SIZE 一致） */
 const WIDTH = 1280, HEIGHT = 800;
 const BUTTONS = ["left", "middle", "right"];
 /** 转给页面的 Cmd 快捷键；别的留给 Crewforge 自己。复制、剪切、粘贴另外处理 */
@@ -227,13 +227,16 @@ function PageDialog({ kind, message, onAnswer }: { kind: string; message: string
   );
 }
 
-/** `fill`：页面跟着这块地方的大小变，铺满不留边 */
+/** `fill`：页面跟着这块地方的大小变，铺满不留边；不是的话（AI 的）宽度固定、只跟比例，整个缩放显示 */
 function Screen({ projectId, workspace, fill, onError }: { projectId: string; workspace: string; fill: boolean; onError: (message: string) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   /** 看不见的输入框：接住键盘和输入法，放在点的位置，候选词窗口才会出现在旁边 */
   const typing = useRef<HTMLTextAreaElement>(null);
   const [ready, setReady] = useState(false);
+  /** 画面对应的页面大小（CSS 像素）；画面本身是它的两倍 */
+  const [[width, height], setSize] = useState([WIDTH, HEIGHT]);
+  const page = useRef([WIDTH, HEIGHT]);
 
   useEffect(() => {
     let gone = false;
@@ -247,6 +250,8 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
           const picture = new Image();
           picture.src = `data:image/jpeg;base64,${frame[1]}`;
           await picture.decode();
+          const [w, h] = frame[2];
+          if (w && h && (page.current[0] !== w || page.current[1] !== h)) { page.current = [w, h]; setSize([w, h]); }
           const sheet = canvas.current;
           if (!sheet) return;
           // 页面大小变了，画布跟着画面走；鼠标位置也按它换算
@@ -265,8 +270,9 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
 
   // 面板拖动时停一下再改，免得页面跟着一路重排
   useEffect(() => {
-    const at = box.current;
-    if (!fill || !at) return;
+    // AI 的画面自己按比例缩放，要量外面那块地方
+    const at = box.current?.parentElement;
+    if (!at) return;
     const send = () => {
       // 工具栏收起时是 0
       if (at.clientWidth && at.clientHeight) void api.browserResize(projectId, workspace, at.clientWidth, at.clientHeight).catch((e) => onError(String(e)));
@@ -277,7 +283,7 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
     // 浏览器重开过就回到默认大小，隔一会儿再报一次；没变化时后台什么都不做
     const again = window.setInterval(send, 2000);
     return () => { clearTimeout(timer); clearInterval(again); watch.disconnect(); };
-  }, [projectId, workspace, fill, onError]);
+  }, [projectId, workspace, onError]);
 
   // 一批一批按顺序送：前一批没送完就先攒着，连续的移动和滚动合成一个
   const queue = useRef<BrowserInput[]>([]);
@@ -296,7 +302,9 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
 
   const at = (e: { clientX: number; clientY: number }) => {
     const sheet = canvas.current!, shown = sheet.getBoundingClientRect();
-    return { x: Math.round((e.clientX - shown.left) / shown.width * sheet.width), y: Math.round((e.clientY - shown.top) / shown.height * sheet.height) };
+    // 画面按原比例靠左上放，面板刚变大小时四周可能有空
+    const [w, h] = page.current, ratio = Math.min(shown.width / sheet.width, shown.height / sheet.height);
+    return { x: Math.round((e.clientX - shown.left) / (sheet.width * ratio) * w), y: Math.round((e.clientY - shown.top) / (sheet.height * ratio) * h) };
   };
   const pressed = useRef<{ button: string; clicks: number } | null>(null);
   const down = (e: MouseEvent) => {
@@ -351,7 +359,7 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
   };
 
   return (
-    <div ref={box} className={`browser-screen ${fill ? "fill" : ""}`}>
+    <div ref={box} className={`browser-screen ${fill ? "fill" : ""}`} style={fill ? undefined : { aspectRatio: `${width} / ${height}`, width: `min(100cqw, ${100 * width / height}cqh)` }}>
       <canvas ref={canvas} width={WIDTH} height={HEIGHT} onMouseDown={down} onContextMenu={(e) => e.preventDefault()}
         onMouseMove={(e) => { if (!pressed.current) void send({ kind: "mouse", phase: "move", ...at(e), button: "none", buttons: 0, clicks: 0, modifiers: modifiers(e) }); }} />
       <textarea ref={typing} className="browser-typing" aria-label="在页面里输入" autoCapitalize="off" autoCorrect="off" spellCheck={false}
@@ -367,7 +375,7 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
         }}
         onPaste={(e) => { e.preventDefault(); const text = e.clipboardData.getData("text/plain"); if (text) void send({ kind: "insert", text }); }} />
       {/* 我自己的页面有真的鼠标指着；AI 的要另外画 */}
-      {!fill && <Pointer kind="mouse" width={WIDTH} height={HEIGHT} read={() => api.browserPointer(projectId, workspace)} />}
+      {!fill && <Pointer kind="mouse" width={width} height={height} read={() => api.browserPointer(projectId, workspace)} />}
       {!ready && <div className="browser-loading"><StateIcon name="spinner" label="等画面" spin /></div>}
     </div>
   );

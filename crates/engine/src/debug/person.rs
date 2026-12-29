@@ -209,17 +209,14 @@ impl Host {
         .await
     }
 
-    /// 画面跟着面板的大小。只改提出人自己的标签页，AI 的固定不变。
+    /// 画面跟着面板的大小。AI 的标签页宽度不变，只跟比例。
     pub async fn resize_browser(&self, worktree: &Path, width: u32, height: u32) -> Result<()> {
         let (_, chrome) = self.browser(worktree)?;
-        if !chrome.is_person() {
-            return Ok(());
-        }
         chrome.resize(width, height).await
     }
 
     /// 比 `after` 新的一帧画面；暂时没有变化返回 None。
-    pub async fn frame(&self, worktree: &Path, after: u64) -> Result<Option<(u64, Arc<str>)>> {
+    pub async fn frame(&self, worktree: &Path, after: u64) -> Result<Option<(u64, Arc<str>, (u32, u32))>> {
         let (space, chrome) = self.browser(worktree)?;
         space.watch();
         chrome.frame(after).await

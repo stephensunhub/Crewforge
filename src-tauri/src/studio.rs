@@ -1749,11 +1749,11 @@ pub async fn studio_browser_resize(project_id: String, workspace: String, width:
     host.resize_browser(&dir, width, height).await.map_err(text)
 }
 
-/// 比 `after` 新的一帧：（编号，JPEG 的 base64）；暂时没有变化是 null。
+/// 比 `after` 新的一帧：（编号，JPEG 的 base64，页面的 CSS 大小）；暂时没有变化是 null。
 #[tauri::command]
-pub async fn studio_browser_frame(project_id: String, workspace: String, after: u64) -> Result<Option<(u64, String)>> {
+pub async fn studio_browser_frame(project_id: String, workspace: String, after: u64) -> Result<Option<(u64, String, (u32, u32))>> {
     let (host, dir) = debugging(&project_id, &workspace)?;
-    Ok(host.frame(&dir, after).await.map_err(text)?.map(|(number, data)| (number, data.to_string())))
+    Ok(host.frame(&dir, after).await.map_err(text)?.map(|(number, data, size)| (number, data.to_string(), size)))
 }
 
 #[tauri::command]

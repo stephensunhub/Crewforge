@@ -26,10 +26,13 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::unix::pipe;
 use tokio::sync::{broadcast, oneshot, watch};
 
-/// AI 的标签页固定这个大小：人拖一下面板宽度，模型看到的布局不能跟着变。
-/// 提出人自己的标签页跟着面板（`Chrome::resize`），画面才能铺满
+/// AI 的标签页宽度固定：人拖一下面板宽度，模型看到的布局不能跟着变。
+/// 提出人自己的标签页宽高都跟着面板（`Chrome::resize`），画面才能铺满
 const SIZE: (u32, u32) = (1280, 800);
-pub(super) const SIZE_CSS: (f64, f64) = (SIZE.0 as f64, SIZE.1 as f64);
+/// 看 AI 的标签页时高度跟着面板的比例，最高到这里；宽度不变，响应式布局不会切换
+const TALLEST: u32 = 1600;
+/// 页面按两倍像素画，高分屏上才清楚；给模型的截图仍是一倍
+const SCALE: u32 = 2;
 /// 页面的报错最多记几条
 const PROBLEMS: usize = 50;
 /// 接口请求最多记几条
@@ -77,6 +80,8 @@ struct Frame {
     session: String,
     ticket: i64,
     data: Arc<str>,
+    /// 这一帧对应的页面大小（CSS 像素），鼠标位置按它换算
+    size: (u32, u32),
 }
 
 /// Chrome 主动发来的消息（只有页面一类的）。
@@ -377,7 +382,9 @@ impl Link {
             "Page.screencastFrame" => {
                 static NUMBER: AtomicU64 = AtomicU64::new(1);
                 let (ticket, data) = (params["sessionId"].as_i64().unwrap_or(0), params["data"].as_str().unwrap_or_default().into());
-                self.frame.send_replace(Frame { number: NUMBER.fetch_add(1, Ordering::Relaxed), session, ticket, data });
+                let side = |name: &str| params["metadata"][name].as_f64().unwrap_or(0.0).round() as u32;
+                let size = (side("deviceWidth"), side("deviceHeight"));
+                self.frame.send_replace(Frame { number: NUMBER.fetch_add(1, Ordering::Relaxed), session, ticket, data, size });
                 return;
             }
             "Page.javascriptDialogOpening" => {
@@ -449,7 +456,7 @@ impl Link {
     }
 
     async fn measure(&self, session: &str, (width, height): (u32, u32)) -> Result<Value> {
-        self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false})).await
+        self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": SCALE, "mobile": false})).await
     }
 
     /// 新标签页：先装好拦截和窗口大小，再让它开始加载。
@@ -587,6 +594,8 @@ impl Browser {
             // 不用系统钥匙串，免得弹窗要密码
             .args(["--use-mock-keychain", "--password-store=basic"])
             .arg(format!("--window-size={},{}", SIZE.0, SIZE.1))
+            // 只靠页面模拟，传过来的画面还是一倍的
+            .arg(format!("--force-device-scale-factor={SCALE}"))
             .arg(format!("--user-data-dir={}", profile.display()))
             .arg("about:blank")
             .stdin(Stdio::null())
@@ -928,9 +937,21 @@ impl Chrome {
         Ok((tabs.last().context("没有打开着的标签页")?.session.clone(), tabs.len()))
     }
 
+    /// 页面现在的大小（CSS 像素）。
+    pub(super) fn size(&self) -> (f64, f64) {
+        let (width, height) = *self.link.size.lock().unwrap();
+        (width.into(), height.into())
+    }
+
     /// 改页面大小，已经开着的和以后开的标签页都用它。
+    /// AI 的标签页只取面板的比例。
     pub async fn resize(&self, width: u32, height: u32) -> Result<()> {
-        let size = (width.clamp(320, 2560), height.clamp(240, 1600));
+        let size = if self.is_person() {
+            (width.clamp(320, 2560), height.clamp(240, TALLEST))
+        } else {
+            let height = u64::from(SIZE.0) * u64::from(height) / u64::from(width.max(1));
+            (SIZE.0, height.clamp(SIZE.1.into(), TALLEST.into()) as u32)
+        };
         if std::mem::replace(&mut *self.link.size.lock().unwrap(), size) == size {
             return Ok(());
         }
@@ -944,7 +965,7 @@ impl Chrome {
 
     /// 比 `after` 新的一帧；画面几秒没变化返回 None。`after` 是 0 表示刚开始看，马上给现在的画面。
     /// 取走一帧才让 Chrome 画下一帧：没人看就不画，看得慢也不积压。
-    pub async fn frame(&self, after: u64) -> Result<Option<(u64, Arc<str>)>> {
+    pub async fn frame(&self, after: u64) -> Result<Option<(u64, Arc<str>, (u32, u32))>> {
         let (session, _) = self.tab()?;
         let mut frames = self.link.frame.subscribe();
         let mut after = after;
@@ -957,7 +978,7 @@ impl Chrome {
                     // 那个标签页可能已经关了，不用管
                     let _ = self.link.send(Some(&casting.0), "Page.stopScreencast", json!({})).await;
                 }
-                self.link.send(Some(&session), "Page.startScreencast", json!({"format": "jpeg", "quality": 80, "maxWidth": size.0, "maxHeight": size.1})).await?;
+                self.link.send(Some(&session), "Page.startScreencast", json!({"format": "jpeg", "quality": 80, "maxWidth": size.0 * SCALE, "maxHeight": size.1 * SCALE})).await?;
                 *casting = (session.clone(), size);
             }
         }
@@ -971,7 +992,7 @@ impl Chrome {
             // 标签页关了就不用回了
             let _ = link.send(Some(&frame.session), "Page.screencastFrameAck", json!({"sessionId": frame.ticket})).await;
         });
-        Ok(Some((frame.number, frame.data)))
+        Ok(Some((frame.number, frame.data, frame.size)))
     }
 
     /// 网址和标题；不经过页面，页面卡住或弹着框时也能看。

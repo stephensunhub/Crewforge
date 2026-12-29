@@ -167,7 +167,7 @@ export const api = {
   browserShow: (projectId: string, workspace: string) => invoke<void>("studio_browser_show", { projectId, workspace }),
   /** 比 after 新的一帧：编号和 JPEG 的 base64；几秒没变化是 null */
   browserResize: (projectId: string, workspace: string, width: number, height: number) => invoke<void>("studio_browser_resize", { projectId, workspace, width, height }),
-  browserFrame: (projectId: string, workspace: string, after: number) => invoke<[number, string] | null>("studio_browser_frame", { projectId, workspace, after }),
+  browserFrame: (projectId: string, workspace: string, after: number) => invoke<[number, string, [number, number]] | null>("studio_browser_frame", { projectId, workspace, after }),
   browserPointer: (projectId: string, workspace: string) => invoke<Spot | null>("studio_browser_pointer", { projectId, workspace }),
   phonePointer: (projectId: string, workspace: string) => invoke<Spot | null>("studio_phone_pointer", { projectId, workspace }),
   browserInput: (projectId: string, workspace: string, events: BrowserInput[]) => invoke<void>("studio_browser_input", { projectId, workspace, events }),
