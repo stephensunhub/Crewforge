@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 500" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15">
+<rect width="960" height="500" fill="#ffffff"/>
+<defs><marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0 0L9 4.5L0 9z" fill="#5b6472"/></marker></defs>
+<rect x="20" y="130" width="920" height="200" rx="10" fill="#f7f8fa" stroke="#98a2b3" stroke-width="1.5"/>
+<rect x="36" y="172" width="658" height="140" rx="8" fill="#e8eefc" stroke="#4a6fd0" stroke-width="1.5"/>
+<rect x="718" y="172" width="206" height="140" rx="8" fill="#fdf3dc" stroke="#8a5a00" stroke-width="1.5"/>
+<g fill="#ffffff" stroke="#4a6fd0" stroke-width="1.5"><rect x="30" y="24" width="190" height="52" rx="8"/><rect x="270" y="24" width="190" height="52" rx="8"/><rect x="510" y="24" width="190" height="52" rx="8"/><rect x="726" y="24" width="190" height="52" rx="8"/><rect x="50" y="194" width="150" height="50" rx="6"/><rect x="290" y="194" width="150" height="50" rx="6"/><rect x="530" y="194" width="150" height="50" rx="6"/></g>
+<rect x="746" y="194" width="150" height="50" rx="6" fill="#ffffff" stroke="#8a5a00" stroke-width="1.5"/>
+<g fill="#eef0f3" stroke="#667085" stroke-width="1.5"><rect x="30" y="388" width="190" height="60" rx="8"/><rect x="270" y="388" width="190" height="60" rx="8"/><rect x="510" y="388" width="190" height="60" rx="8"/><rect x="726" y="388" width="190" height="60" rx="8"/></g>
+<g stroke="#5b6472" stroke-width="1.5" marker-end="url(#a)"><path d="M125 76V192"/><path d="M365 76V192"/><path d="M605 76V192"/><path d="M821 76V192"/><path d="M125 244V386"/><path d="M365 244V386"/><path d="M605 244V386"/><path d="M821 244V386"/></g>
+<g text-anchor="middle" fill="#1d2939">
+<text x="125" y="55">你</text><text x="365" y="55">AI（需求 013）</text><text x="605" y="55">AI（需求 014）</text><text x="821" y="55">AI 集成测试</text>
+<text x="245" y="157" font-weight="600">项目的浏览器（一个 Chrome）</text>
+<text x="125" y="224">你的标签页</text><text x="365" y="224">它的标签页</text><text x="605" y="224">它的标签页</text><text x="821" y="224">无痕标签页</text>
+<text x="245" y="276" font-weight="600">共用一份数据</text><text x="245" y="297" font-size="13">登录、Cookie、网页存储</text>
+<text x="769" y="286" font-size="13">数据单独</text><text x="873" y="286" font-size="13">用完就没</text>
+<text x="125" y="423">任何网址</text><text x="365" y="413">013 的产品服务</text><text x="365" y="434" font-size="13">自己的代码和端口</text><text x="605" y="413">014 的产品服务</text><text x="605" y="434" font-size="13">自己的代码和端口</text><text x="821" y="423">部署好的产品</text></g>
+<text x="30" y="480" fill="#475467" font-size="13">从上到下：谁在操作、用哪个标签页、打开哪里。AI 只看得到自己的标签页，只能打开自己要测的地址；你不受限制，也能看和接手 AI 的。</text>
+</svg>
