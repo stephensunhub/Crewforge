@@ -329,7 +329,7 @@ const API: &str = "后端接口：它的用户就是调用它的程序，所以�
 fn instruction(env: &str, manifest: &Manifest, guides: &str, batch: &Batch, scratch: &Path) -> String {
     let surfaces: Vec<_> = batch.surfaces.iter().filter_map(|s| manifest.surface(s)).collect();
     let has = |kind: &str| surfaces.iter().any(|s| s.kind == kind);
-    let remote = if manifest.remote { format!("- 这次测的是远程环境“{env}”，不是本机：只在页面上操作；不停启服务、不改服务配置、不查库、不登录服务器、不跑部署命令。要做这些才能核对的项写“没看到”并说明。测试说明里讲本机怎么操作服务的内容，在这里不适用。\n") } else { String::new() };
+    let remote = if manifest.remote { format!("- 这次测的是远程环境“{env}”，不是本机：只在页面上操作；不停启服务、不改服务配置、不查库、不登录服务器、不跑部署命令。要做这些才能核对的项写“没看到”并说明。测试说明里讲本机怎么操作服务的内容，在这里不适用。提出人点了开测，就是决定测这个环境现在部署的版本：版本查不到、比仓库旧、没有部署记录，都不是停下或报“环境不可用”的理由，项目文档或清单规矩里这样写的也不算；只有页面打不开、用不了才算。不符合的项在看到的内容里写明是在这个环境上看到的。\n") } else { String::new() };
     let how: String = [(has("web"), WEB), (has("mobile"), MOBILE), (has("api"), API)].iter().filter(|(on, _)| *on).map(|(_, text)| format!("- {text}\n")).collect();
     let places: String = surfaces
         .iter()

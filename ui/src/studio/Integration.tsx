@@ -109,6 +109,7 @@ export function StartDialog({ what, scope, view, env, onEnv, onPreview, onConfir
     <Modal title={`让 AI 测${what}`} onClose={onClose} width={620}>
       <div className="ai-start">
       {view.targets.length > 0 && <fieldset><legend>测哪个环境</legend>{choices.map((c) => <label key={c.name} style={{ display: "flex", gap: 6 }}><input type="radio" name="env" checked={env === c.name} onChange={() => onEnv(c.name)} /> {c.label} <span className="hint">{c.urls.join("　")}</span></label>)}</fieldset>}
+      {env && <div className="note">测的是“{env}”上<b>现在部署的版本</b>。系统查不到它的版本，也不会部署；版本旧的话，失败不一定说明当前代码有问题。</div>}
       {!scope.case && <label className="hint" style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" checked={left} onChange={(e) => setLeft(e.target.checked)} /> 只测没测过的和没通过的</label>}
       {!found && !error && <div className="note"><StateIcon name="spinner" label="正在检查" spin /> 正在检查产品起没起来，不花钱。</div>}
       {error && <div className="note warn" style={{ whiteSpace: "pre-wrap" }}>{error}</div>}

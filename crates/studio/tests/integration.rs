@@ -539,7 +539,8 @@ async fn another_environment_is_asked_about_confirmed_and_kept_apart() {
     assert!(f.test(there.clone()).await.unwrap_err().to_string().contains("还没确认过"));
     integration::confirm(&mut f.app, &f.project, "测试服务器").unwrap();
     let preview = integration::preview(&f.app, &f.project, &there).await.unwrap();
-    assert!(preview.unconfirmed.is_empty() && preview.blocked.iter().any(|b| b.reason.contains("要查库")), "{:?}", preview.blocked);
+    let skipped: Vec<_> = preview.blocked.iter().filter(|b| b.reason.starts_with("这个环境不测")).collect();
+    assert!(preview.unconfirmed.is_empty() && skipped.len() == 1 && skipped[0].count > 1 && skipped[0].reason.contains("后台 ") && skipped[0].reason.contains("对账 "), "不测的合成一条：{:?}", preview.blocked);
 
     // 本机通过的、提过的 bug，和这个环境互不影响
     ai_test::accept(&mut f.app, &f.project, "", "C-下单-001").unwrap();

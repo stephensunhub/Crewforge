@@ -226,6 +226,8 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
         None => blocked.push(Blocked { count: 1, reason, start: env.map(|e| e.start.clone()).unwrap_or_default(), note: env.map(|e| e.start_note.clone()).unwrap_or_default() }),
     };
     let mut checked: Vec<(String, Vec<String>)> = Vec::new();
+    // 清单写了不测的：业务功能 → 条数。几十条原因各占一行会把别的淹掉
+    let mut skipped: Vec<(String, usize)> = Vec::new();
     let mut any = false;
     let mut features = cases::by_feature(root)?;
     // 有的要先测（单点坏了，链条没法测），按清单写的顺序；没写到的排在后面
@@ -236,8 +238,11 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
             if ask.left && crate::ai_test::latest(&results, &case.id).result == crate::ai_test::PASSED {
                 continue;
             }
-            if let Some(why) = manifest.skip.get(&case.id).or_else(|| manifest.skip.get(&feature)) {
-                block(format!("这个环境不测“{feature}”的一些用例：{why}"), None);
+            if manifest.skip.contains_key(&case.id) || manifest.skip.contains_key(&feature) {
+                match skipped.iter_mut().find(|(f, _)| *f == feature) {
+                    Some((_, n)) => *n += 1,
+                    None => skipped.push((feature.clone(), 1)),
+                }
                 continue;
             }
             let surfaces = manifest.places(&feature, &case.id, &case.surfaces);
@@ -284,6 +289,11 @@ pub async fn plan(app: &AppData, project: &Project, root: &Path, ask: &Ask) -> R
             batch.surfaces.extend(surfaces.iter().filter(|s| !batch.surfaces.contains(s)).cloned().collect::<Vec<_>>());
             batch.cases.push(case);
         }
+    }
+    if !skipped.is_empty() {
+        let count = skipped.iter().map(|s| s.1).sum();
+        let of = skipped.iter().map(|(f, n)| format!("{f} {n}")).collect::<Vec<_>>().join("、");
+        blocked.push(Blocked { count, reason: format!("这个环境不测（{of}），每条原因在 {} 的 skip 里", manifest::file(&ask.env)), start: Vec::new(), note: String::new() });
     }
     if !any {
         bail!("主分支上没有要让 AI 测的“集成”用例");
@@ -426,7 +436,8 @@ fn brief(app: &AppData, project: &Project, env: &str, comment: &str, history: bo
              另外的字段：\n\
              - remote：地址不在本机时写 true。这时只支持 web 端；url 和 ready 的 http 要是 https；ready 只能用 http，不写 command 和 version；账号只用 register、login。\n\
              - skip：对象，这个环境上不测的业务功能名或用例编号 → 原因。远程环境上需要停启服务、改配置、查库、登录服务器的，或会影响同一台机器上别的东西的，都写进来；每个业务功能要么在 cases 里，要么在 skip 里。\n\
-             - rules：写明这个环境上不许做什么。\n\
+             - rules：写测试过程中不许做什么。不要写“满足什么条件才开测”：提出人点开测就是决定测这个环境现在部署的版本，版本新旧、有没有部署记录都不是条件。\n\
+             - 系统和测试员不会部署、不会登录服务器。提出人的回答要求先做这类事时，不要写进清单，在代码块前面说明要他自己安排。\n\
              - missing：见上。\n\n"
         )
     };
