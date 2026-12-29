@@ -277,9 +277,7 @@ export type ServiceState =
 export interface BrowserView {
   service: ServiceState;
   log: string;
-  page: { url: string; title: string; /** 编号、标题、无痕的名字（普通的是 null），最后一个是当前的 */ tabs: [number, string, string | null][]; /** 种类和文字 */ dialog: [string, string] | null; blocked: string | null } | null;
-  /** 人正在操作，模型在等 */
-  person: boolean;
+  page: { url: string; title: string; /** 编号、标题、无痕的名字（普通的是 null），最后一个是当前的 */ tabs: [number, string, string | null][]; /** 种类和文字 */ dialog: [string, string] | null; blocked: string | null; /** 页面在等文件：能不能多选 */ chooser: boolean | null; downloads: string[]; device: string; scheme: string } | null;
   /** 集成测试：打开的是部署好的产品，没有自己的服务 */
   testing: boolean;
   /** 同一个浏览器里 AI 开着的页面。workspace 是需求号、对话号或 aitest */
@@ -290,6 +288,8 @@ export type BrowserInput =
   | { kind: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
   | { kind: "key"; down: boolean; key: string; code: string; virtual_key: number; modifiers: number; text: string }
   | { kind: "compose" | "insert"; text: string };
+export type BrowserChoices = { options: string[]; selected: number };
+export type BrowserElement = { x: number; y: number; width: number; height: number; tag: string; text: string; selector: string };
 export type BrowserGo = { kind: "back" | "forward" | "reload" } | { kind: "close_tab"; /** 不写是当前的 */ number?: number } | { kind: "new_tab"; /** 只能在自己的标签页里新开；空是空白页 */ url: string; /** 无痕的 */ private?: boolean } | { kind: "open"; url: string } | { kind: "switch_tab"; number: number } | { kind: "dialog"; accept: boolean; text: string };
 
 /** 一个改过的文件（crates/studio/src/files.rs 的 Change） */
@@ -300,8 +300,6 @@ export interface PhoneView {
   state: { kind: "not_set" | "off" | "running" } | { kind: "unconfirmed"; command: string } | { kind: "working"; step: string } | { kind: "failed"; why: string };
   /** 编译输出 */
   log: string;
-  /** 人正在操作，模型在等 */
-  person: boolean;
   /** AI 正在用、或用完还开着的。workspace 是需求号、对话号或 aitest */
   others: { workspace: string; title: string; working: boolean }[];
 }

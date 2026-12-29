@@ -1,4 +1,4 @@
-// 工具栏里的浏览器页：一个项目一个浏览器，数据和登录共用。前面是我自己的标签页，后面是 AI 正开着的，点进去就能看、能接手。
+// 工具栏里的浏览器页：一个项目一个浏览器，数据和登录共用。前面是我自己的标签页，后面是 AI 正开着的，点进去就能看、能直接点，AI 不停下来等。
 // 当前需求或对话自己的产品服务单独一行，和浏览器是两回事（docs/design-shared-browser.md 第 5 节）。
 // 画面是后台 Chrome 传来的图片，鼠标、键盘、输入法都要自己转过去（docs/design-workspace-debug.md 第 8 节）。
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -6,7 +6,7 @@ import type { KeyboardEvent, MouseEvent } from "react";
 import { StateIcon } from "../common";
 import { api } from "./api";
 import { Pointer } from "./Pointer";
-import type { BrowserGo, BrowserInput, BrowserView } from "./types";
+import type { BrowserChoices, BrowserElement, BrowserGo, BrowserInput, BrowserView } from "./types";
 
 /** 我自己的标签页归在这个名下（和 debug/chrome.rs 的 PERSON 一致） */
 export const MINE = "me";
@@ -39,7 +39,7 @@ function useView(projectId: string, workspace: string) {
   return { view: mine?.view ?? null, reason: mine?.reason ?? "", refresh };
 }
 
-export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
+export function BrowserPage({ projectId, workspace, label, turn, onDraft, onComment }: {
   projectId: string;
   /** 现在看的需求号或对话号，它的产品服务单独一行；空是没有 */
   workspace: string;
@@ -48,6 +48,8 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
   turn: number;
   /** 让开发在对话里写启动命令 */
   onDraft: () => void;
+  /** 把页面评论发给对话 */
+  onComment: (message: string) => Promise<void>;
 }) {
   /** 正在看谁的标签页 */
   const [who, setWho] = useState(MINE);
@@ -55,6 +57,7 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
   const other = useView(projectId, who === MINE ? "" : who);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [commenting, setCommenting] = useState(false);
   const view = who === MINE ? mine.view : other.view;
   const page = view?.page;
 
@@ -105,7 +108,8 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
           </span>
         ))}
       </div>
-      <Bar key={who} view={view} fixed={who !== MINE} onGo={go} />
+      <Bar key={who} view={view} onGo={go} commenting={commenting} onCommenting={setCommenting}
+        onView={(device, scheme) => act("go", () => api.browserView(projectId, who, device, scheme))} />
       {theirs.length > 1 && (
         <div className="browser-tabs browser-theirs" role="tablist" aria-label={`${nameOf(who)}的标签页`}>
           {[...theirs].sort((a, b) => a[0] - b[0]).map(([number, name, secret]) => {
@@ -117,8 +121,10 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
       {error && <div className="note bad browser-note">{error}</div>}
       {page?.blocked && <div className="note warn browser-note">AI 的标签页只能打开它要测的产品，已经拦下：{page.blocked}</div>}
       {page?.dialog && <PageDialog kind={page.dialog[0]} message={page.dialog[1]} onAnswer={(accept, text) => go({ kind: "dialog", accept, text })} />}
+      {page && page.chooser !== null && <FileAsk multiple={page.chooser} onFiles={(files) => act("go", async () => api.browserFiles(projectId, who, await Promise.all(files.map(api.saveAttachment))))} />}
+      {page && <Downloads key={who} files={page.downloads} />}
       <div className="browser-body">
-        {page && !(who === MINE && isBlank(page.url)) ? <Screen key={`${projectId}/${who}`} projectId={projectId} workspace={who} fill={who === MINE} onError={setError} />
+        {page && !(who === MINE && isBlank(page.url)) ? <Screen key={`${projectId}/${who}`} projectId={projectId} workspace={who} fill={who === MINE && page.device === "auto"} mine={who === MINE} url={page.url} commenting={commenting} onComment={async (message) => { await onComment(message); setCommenting(false); }} onError={setError} />
           : (
             <div className="placeholder">
               {who !== MINE || page ? null : busy === "show" || (!mine.view && !mine.reason) ? <StateIcon name="spinner" label="正在打开浏览器" spin />
@@ -134,15 +140,14 @@ export function BrowserPage({ projectId, workspace, label, turn, onDraft }: {
               </>}
             </div>
           )}
-        {who !== MINE && view?.person && <div className="browser-person"><StateIcon name="person" /> 你在操作，{nameOf(who)} 先等着</div>}
       </div>
       {workspace && <Service key={workspace} projectId={projectId} workspace={workspace} label={label} onOpen={openMine} onDraft={onDraft} />}
     </section>
   );
 }
 
-/** 后退、前进、刷新、地址。`fixed`：AI 的标签页，只能开它要测的产品 */
-function Bar({ view, fixed, onGo }: { view: BrowserView | null; fixed: boolean; onGo: (go: BrowserGo) => void }) {
+/** 后退、前进、刷新、地址，视口、深浅色、评论 */
+function Bar({ view, onGo, onView, commenting, onCommenting }: { view: BrowserView | null; onGo: (go: BrowserGo) => void; onView: (device: string | null, scheme: string | null) => void; commenting: boolean; onCommenting: (on: boolean) => void }) {
   const page = view?.page;
   const [typed, setTyped] = useState<string | null>(null);
   const button = (name: string, title: string, to: BrowserGo) => <button className="link" onClick={() => onGo(to)} disabled={!page} title={title} aria-label={title}><StateIcon name={name} /></button>;
@@ -154,7 +159,18 @@ function Bar({ view, fixed, onGo }: { view: BrowserView | null; fixed: boolean; 
       <input className="browser-url" aria-label="地址" placeholder="写网址，回车打开" title={page?.title} disabled={!page} value={typed ?? (isBlank(page?.url ?? "") ? "" : page!.url)} spellCheck={false}
         onChange={(e) => setTyped(e.target.value)} onFocus={(e) => e.target.select()} onBlur={() => setTyped(null)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && e.currentTarget.value.trim()) { onGo({ kind: "open", url: e.currentTarget.value.trim() }); e.currentTarget.blur(); } }} />
-      {fixed && <span className="hint">AI 的标签页，你一操作它就先等着</span>}
+      <select className="browser-device" aria-label="视口大小" title="视口大小" disabled={!page} value={page?.device ?? "auto"} onChange={(e) => onView(e.target.value, null)}>
+        <option value="auto">自适应</option>
+        <option value="desktop">桌面 1280×800</option>
+        <option value="tablet">平板 768×1024</option>
+        <option value="mobile">手机 390×844</option>
+      </select>
+      <select className="browser-device" aria-label="深浅色" title="页面的深浅色" disabled={!page} value={page?.scheme ?? "auto"} onChange={(e) => onView(null, e.target.value)}>
+        <option value="auto">默认颜色</option>
+        <option value="light">浅色</option>
+        <option value="dark">深色</option>
+      </select>
+      <button className={`link ${commenting ? "on" : ""}`} aria-pressed={commenting} disabled={!page} title="点页面上的元素写评论，发给对话" onClick={() => onCommenting(!commenting)}>评论</button>
     </div>
   );
 }
@@ -208,6 +224,33 @@ function Service({ projectId, workspace, label, onOpen, onDraft }: { projectId: 
   </>;
 }
 
+/** 页面要选文件：无界面的浏览器弹不出框，在这里选 */
+function FileAsk({ multiple, onFiles }: { multiple: boolean; onFiles: (files: File[]) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div className="note warn browser-note browser-dialog">
+      <span>页面要上传文件</span>
+      <input ref={input} type="file" hidden multiple={multiple} onChange={(e) => onFiles([...e.target.files ?? []])} />
+      <button className="btn primary" onClick={() => input.current?.click()}>选文件</button>
+      <button className="btn" onClick={() => onFiles([])}>取消</button>
+    </div>
+  );
+}
+
+/** 打开这个页面以后新下载的文件 */
+function Downloads({ files }: { files: string[] }) {
+  const [seen, setSeen] = useState(files.length);
+  const last = files[files.length - 1];
+  if (files.length <= seen) return null;
+  return (
+    <div className="note browser-note browser-dialog">
+      <span title={last}>已下载 {last.split("/").pop()}</span>
+      <button className="btn" onClick={() => void api.browserReveal(last)}>在访达中显示</button>
+      <button className="link" onClick={() => setSeen(files.length)} aria-label="知道了" title="知道了"><StateIcon name="x" /></button>
+    </div>
+  );
+}
+
 export function Log({ text }: { text: string }) {
   const box = useRef<HTMLPreElement>(null);
   useEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [text]);
@@ -228,7 +271,15 @@ function PageDialog({ kind, message, onAnswer }: { kind: string; message: string
 }
 
 /** `fill`：页面跟着这块地方的大小变，铺满不留边；不是的话（AI 的）宽度固定、只跟比例，整个缩放显示 */
-function Screen({ projectId, workspace, fill, onError }: { projectId: string; workspace: string; fill: boolean; onError: (message: string) => void }) {
+function Screen({ projectId, workspace, fill, mine, url, commenting, onComment, onError }: { projectId: string; workspace: string; fill: boolean; mine: boolean; url: string; commenting: boolean; onComment: (message: string) => Promise<void>; onError: (message: string) => void }) {
+  /** 下拉框的选项，和列在哪（百分比） */
+  const [choices, setChoices] = useState<(BrowserChoices & { left: string; top: string }) | null>(null);
+  /** 评论时指着的元素；`pinned` 是点中了，正在写 */
+  const [pointed, setPointed] = useState<BrowserElement | null>(null);
+  const [pinned, setPinned] = useState(false);
+  const [note, setNote] = useState("");
+  const [sending, setSending] = useState(false);
+  const looking = useRef(false);
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   /** 看不见的输入框：接住键盘和输入法，放在点的位置，候选词窗口才会出现在旁边 */
@@ -287,17 +338,17 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
 
   // 一批一批按顺序送：前一批没送完就先攒着，连续的移动和滚动合成一个
   const queue = useRef<BrowserInput[]>([]);
-  const sending = useRef(false);
+  const sending_ = useRef(false);
   const send = useCallback(async (event: BrowserInput) => {
     const waiting = queue.current, last = waiting[waiting.length - 1];
     if (event.kind === "mouse" && event.phase === "move" && last?.kind === "mouse" && last.phase === "move" && last.buttons === event.buttons) waiting[waiting.length - 1] = event;
     else if (event.kind === "wheel" && last?.kind === "wheel") waiting[waiting.length - 1] = { ...event, dx: last.dx + event.dx, dy: last.dy + event.dy };
     else waiting.push(event);
-    if (sending.current) return;
-    sending.current = true;
+    if (sending_.current) return;
+    sending_.current = true;
     try { while (queue.current.length > 0) await api.browserInput(projectId, workspace, queue.current.splice(0)); }
     catch (e) { queue.current = []; onError(String(e)); }
-    finally { sending.current = false; }
+    finally { sending_.current = false; }
   }, [projectId, workspace, onError]);
 
   const at = (e: { clientX: number; clientY: number }) => {
@@ -306,11 +357,45 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
     const [w, h] = page.current, ratio = Math.min(shown.width / sheet.width, shown.height / sheet.height);
     return { x: Math.round((e.clientX - shown.left) / (sheet.width * ratio) * w), y: Math.round((e.clientY - shown.top) / (sheet.height * ratio) * h) };
   };
+  useEffect(() => { setPointed(null); setPinned(false); setNote(""); }, [commenting, url]);
+  const look = async (e: { clientX: number; clientY: number }) => {
+    if (looking.current) return;
+    looking.current = true;
+    try { setPointed(await api.browserElement(projectId, workspace, at(e).x, at(e).y)); }
+    catch (err) { onError(String(err)); }
+    finally { looking.current = false; }
+  };
+  const comment = async () => {
+    const sheet = canvas.current;
+    if (!pointed || !sheet || !note.trim()) return;
+    setSending(true);
+    try {
+      // 整张画面加一个框，角色一眼能看出指的是哪里
+      const shot = document.createElement("canvas");
+      shot.width = sheet.width;
+      shot.height = sheet.height;
+      const pen = shot.getContext("2d")!, ratio = sheet.width / width;
+      pen.drawImage(sheet, 0, 0);
+      pen.strokeStyle = "#ff3b30";
+      pen.lineWidth = 3 * ratio;
+      pen.strokeRect(pointed.x * ratio, pointed.y * ratio, pointed.width * ratio, pointed.height * ratio);
+      const picture = await new Promise<Blob>((done, fail) => shot.toBlob((b) => b ? done(b) : fail(new Error("截图没有生成")), "image/png"));
+      const path = await api.saveAttachment(new File([picture], "页面评论.png", { type: "image/png" }));
+      await onComment(`对页面上一个元素的评论：${note.trim()}\n\n页面：${url}\n视口：${width}×${height}\n元素：<${pointed.tag}>${pointed.text ? ` “${pointed.text}”` : ""}\n选择器：${pointed.selector}\n\n附件（用 Read 查看）：\n- ${path}`);
+    } catch (err) { onError(String(err)); }
+    finally { setSending(false); }
+  };
+
   const pressed = useRef<{ button: string; clicks: number } | null>(null);
   const down = (e: MouseEvent) => {
     // 侧键是 Crewforge 自己的前进后退
     if (e.button > 2) return;
     e.preventDefault();
+    setChoices(null);
+    if (commenting) {
+      void look(e).then(() => setPinned(true));
+      return;
+    }
     const box = canvas.current!.getBoundingClientRect();
     if (typing.current) {
       typing.current.style.left = `${e.clientX - box.left}px`;
@@ -327,7 +412,13 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
     };
     const up = (e: globalThis.MouseEvent) => {
       if (!pressed.current) return;
-      void send({ kind: "mouse", phase: "up", ...at(e), ...pressed.current, buttons: e.buttons, modifiers: modifiers(e) });
+      const where = at(e), [w, h] = page.current;
+      void send({ kind: "mouse", phase: "up", ...where, ...pressed.current, buttons: e.buttons, modifiers: modifiers(e) }).then(async () => {
+        // 等这批送到了再问是不是点中了下拉框
+        while (sending_.current) await wait(20);
+        const found = await api.browserChoices(projectId, workspace).catch(() => null);
+        setChoices(found && { ...found, left: `${where.x / w * 100}%`, top: `${where.y / h * 100}%` });
+      });
       pressed.current = null;
     };
     const wheel = (e: WheelEvent) => {
@@ -361,7 +452,7 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
   return (
     <div ref={box} className={`browser-screen ${fill ? "fill" : ""}`} style={fill ? undefined : { aspectRatio: `${width} / ${height}`, width: `min(100cqw, ${100 * width / height}cqh)` }}>
       <canvas ref={canvas} width={WIDTH} height={HEIGHT} onMouseDown={down} onContextMenu={(e) => e.preventDefault()}
-        onMouseMove={(e) => { if (!pressed.current) void send({ kind: "mouse", phase: "move", ...at(e), button: "none", buttons: 0, clicks: 0, modifiers: modifiers(e) }); }} />
+        onMouseMove={(e) => { if (commenting) { if (!pinned) void look(e); return; } if (!pressed.current) void send({ kind: "mouse", phase: "move", ...at(e), button: "none", buttons: 0, clicks: 0, modifiers: modifiers(e) }); }} />
       <textarea ref={typing} className="browser-typing" aria-label="在页面里输入" autoCapitalize="off" autoCorrect="off" spellCheck={false}
         onKeyDown={(e) => key(e, true)} onKeyUp={(e) => key(e, false)}
         onCompositionUpdate={(e) => void send({ kind: "compose", text: e.data })}
@@ -375,7 +466,28 @@ function Screen({ projectId, workspace, fill, onError }: { projectId: string; wo
         }}
         onPaste={(e) => { e.preventDefault(); const text = e.clipboardData.getData("text/plain"); if (text) void send({ kind: "insert", text }); }} />
       {/* 我自己的页面有真的鼠标指着；AI 的要另外画 */}
-      {!fill && <Pointer kind="mouse" width={width} height={height} read={() => api.browserPointer(projectId, workspace)} />}
+      {!mine && <Pointer kind="mouse" width={width} height={height} read={() => api.browserPointer(projectId, workspace)} />}
+      {commenting && pointed && <>
+        <div className="browser-pointed" style={{ left: `${pointed.x / width * 100}%`, top: `${pointed.y / height * 100}%`, width: `${pointed.width / width * 100}%`, height: `${pointed.height / height * 100}%` }} />
+        {pinned && (
+          <form className="browser-comment" onSubmit={(e) => { e.preventDefault(); void comment(); }}>
+            <div className="hint">&lt;{pointed.tag}&gt; {pointed.text}</div>
+            <textarea autoFocus rows={3} aria-label="评论" placeholder="哪里不对、想改成什么" value={note} onChange={(e) => setNote(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void comment(); } if (e.key === "Escape") setPinned(false); }} />
+            <div className="btns">
+              <button className="btn primary" disabled={sending || !note.trim()}>发给对话</button>
+              <button type="button" className="btn" onClick={() => { setPinned(false); setNote(""); }}>取消</button>
+            </div>
+          </form>
+        )}
+      </>}
+      {choices && (
+        <ul className="browser-choices" role="listbox" style={{ left: choices.left, top: choices.top }}>
+          {choices.options.map((label, i) => (
+            <li key={i}><button role="option" aria-selected={i === choices.selected} onClick={() => { setChoices(null); void api.browserChoose(projectId, workspace, i).catch((e) => onError(String(e))); }}>{label || "（空）"}</button></li>
+          ))}
+        </ul>
+      )}
       {!ready && <div className="browser-loading"><StateIcon name="spinner" label="等画面" spin /></div>}
     </div>
   );

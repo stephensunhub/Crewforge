@@ -68,8 +68,6 @@ pub(super) struct Refs {
     pub document: String,
     /// (元素, 给人看的那一行)
     pub lines: Vec<(i64, String)>,
-    /// 人操作过，编号作废了
-    pub touched: bool,
 }
 
 /// 页面画面的一帧，JPEG 的 base64。
@@ -134,6 +132,8 @@ struct Wire {
     one: tokio::sync::Mutex<()>,
     /// 下一个标签页的编号，整个浏览器里不重复
     numbers: AtomicU64,
+    /// 页面下载的文件放这里
+    downloads: PathBuf,
 }
 
 /// 能打开哪里。
@@ -162,6 +162,12 @@ struct Link {
     reach: RwLock<Reach>,
     /// 页面多大
     size: Mutex<(u32, u32)>,
+    /// 选定的视口和深浅色；没选跟着面板、跟着系统
+    view: Mutex<View>,
+    /// 页面要选文件：(标签页, 那个输入框, 能不能多选)
+    chooser: Mutex<Option<(String, i64, bool)>>,
+    /// 这一份里最近下载完的文件
+    downloads: Mutex<Vec<String>>,
     /// 鼠标最近在哪
     spot: Mutex<Option<Spot>>,
     /// 最近一次被拦下的地址
@@ -197,6 +203,14 @@ pub struct Chrome {
 }
 
 impl Wire {
+    fn allow_downloads(&self, context: Option<&str>) -> Value {
+        let mut params = json!({"behavior": "allow", "downloadPath": self.downloads});
+        if let Some(id) = context {
+            params["browserContextId"] = json!(id);
+        }
+        params
+    }
+
     async fn send(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut message = json!({"id": id, "method": method, "params": params});
@@ -323,7 +337,29 @@ impl Wire {
     }
 }
 
+/// 固定的视口：(名字, 宽, 高, 按手机排版)
+const DEVICES: [(&str, u32, u32, bool); 3] = [("desktop", 1280, 800, false), ("tablet", 768, 1024, true), ("mobile", 390, 844, true)];
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct View {
+    /// DEVICES 里的名字
+    pub device: Option<&'static str>,
+    /// "light"、"dark"
+    pub scheme: Option<&'static str>,
+}
+
 impl Link {
+    fn effective(&self) -> (u32, u32, bool) {
+        let device = self.view.lock().unwrap().device;
+        match device.and_then(|d| DEVICES.iter().find(|(name, ..)| *name == d)) {
+            Some(&(_, width, height, mobile)) => (width, height, mobile),
+            None => {
+                let (width, height) = *self.size.lock().unwrap();
+                (width, height, false)
+            }
+        }
+    }
+
     fn new(wire: &Arc<Wire>, owner: &str, sites: &[String]) -> Arc<Self> {
         let link = Arc::new(Self {
             wire: wire.clone(),
@@ -333,6 +369,9 @@ impl Link {
             privates: Mutex::default(),
             reach: RwLock::new(Reach::new(sites)),
             size: Mutex::new(SIZE),
+            view: Mutex::default(),
+            chooser: Mutex::default(),
+            downloads: Mutex::default(),
             spot: Mutex::default(),
             blocked: Mutex::new(None),
             dialogs: watch::channel(Vec::new()).0,
@@ -386,6 +425,23 @@ impl Link {
                 let size = (side("deviceWidth"), side("deviceHeight"));
                 self.frame.send_replace(Frame { number: NUMBER.fetch_add(1, Ordering::Relaxed), session, ticket, data, size });
                 return;
+            }
+            "Page.fileChooserOpened" => {
+                if let Some(node) = params["backendNodeId"].as_i64() {
+                    *self.chooser.lock().unwrap() = Some((session.clone(), node, params["mode"] == "selectMultiple"));
+                }
+            }
+            "Page.downloadWillBegin" => {
+                if let (Some(guid), Some(name)) = (params["guid"].as_str(), params["suggestedFilename"].as_str()) {
+                    self.requests.lock().unwrap().insert(format!("download:{guid}"), name.into());
+                }
+            }
+            "Page.downloadProgress" if params["state"] == "completed" => {
+                let guid = params["guid"].as_str().unwrap_or_default();
+                if let Some(name) = self.requests.lock().unwrap().remove(&format!("download:{guid}")) {
+                    let path = self.wire.downloads.join(name).display().to_string();
+                    self.downloads.lock().unwrap().push(path);
+                }
             }
             "Page.javascriptDialogOpening" => {
                 let text = |name: &str| params[name].as_str().unwrap_or_default().to_string();
@@ -455,8 +511,11 @@ impl Link {
         }
     }
 
-    async fn measure(&self, session: &str, (width, height): (u32, u32)) -> Result<Value> {
-        self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": SCALE, "mobile": false})).await
+    async fn measure(&self, session: &str) -> Result<Value> {
+        let (width, height, mobile) = self.effective();
+        let scheme = self.view.lock().unwrap().scheme.unwrap_or_default();
+        self.send(Some(session), "Emulation.setEmulatedMedia", json!({"features": [{"name": "prefers-color-scheme", "value": scheme}]})).await?;
+        self.send(Some(session), "Emulation.setDeviceMetricsOverride", json!({"width": width, "height": height, "deviceScaleFactor": SCALE, "mobile": mobile})).await
     }
 
     /// 新标签页：先装好拦截和窗口大小，再让它开始加载。
@@ -471,8 +530,9 @@ impl Link {
                 }
                 // 几个标签页都当作在前台，动画和定时器不会变慢
                 self.send(Some(session), "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
-                let size = *self.size.lock().unwrap();
-                self.measure(session, size).await
+                // 要选文件时无界面模式弹不出框，拦下来由界面或 AI 给
+                self.send(Some(session), "Page.setInterceptFileChooserDialog", json!({"enabled": true})).await?;
+                self.measure(session).await
             };
             // 页面自己点开的新标签页（target=_blank）放行之前不回应 Page.enable，等它回完再放行就互相等住了。
             // 放行失败说明标签页已经关了，不用管
@@ -525,7 +585,7 @@ impl Link {
         let made = self.send(None, "Target.createBrowserContext", json!({"disposeOnDetach": true})).await?;
         let id = made["browserContextId"].as_str().context("浏览器没有开出无痕标签页")?.to_string();
         self.privates.lock().unwrap().insert(name.into(), id.clone());
-        self.send(None, "Browser.setDownloadBehavior", json!({"behavior": "deny", "browserContextId": id})).await?;
+        self.send(None, "Browser.setDownloadBehavior", self.wire.allow_downloads(Some(&id))).await?;
         Ok(id)
     }
 
@@ -628,6 +688,7 @@ impl Browser {
             targets: Mutex::default(),
             opening: Mutex::new(None),
             one: Default::default(),
+            downloads: profile.join("downloads"),
             numbers: AtomicU64::new(1),
         });
         let person = Link::new(&wire, PERSON, &[]);
@@ -666,7 +727,7 @@ impl Browser {
     }
 
     async fn connect(&self) -> Result<()> {
-        self.wire.send(None, "Browser.setDownloadBehavior", json!({"behavior": "deny"})).await?;
+        self.wire.send(None, "Browser.setDownloadBehavior", self.wire.allow_downloads(None)).await?;
         // 新开的标签页先停住，装好拦截才加载；已经开着的这一个也会马上报过来
         self.wire.send(None, "Target.setAutoAttach", json!({"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true})).await?;
         let mut tabs = self.person.tabs.subscribe();
@@ -939,7 +1000,7 @@ impl Chrome {
 
     /// 页面现在的大小（CSS 像素）。
     pub(super) fn size(&self) -> (f64, f64) {
-        let (width, height) = *self.link.size.lock().unwrap();
+        let (width, height, _) = self.link.effective();
         (width.into(), height.into())
     }
 
@@ -952,15 +1013,57 @@ impl Chrome {
             let height = u64::from(SIZE.0) * u64::from(height) / u64::from(width.max(1));
             (SIZE.0, height.clamp(SIZE.1.into(), TALLEST.into()) as u32)
         };
-        if std::mem::replace(&mut *self.link.size.lock().unwrap(), size) == size {
+        if std::mem::replace(&mut *self.link.size.lock().unwrap(), size) == size || self.link.view.lock().unwrap().device.is_some() {
             return Ok(());
         }
+        self.measure_all().await
+    }
+
+    async fn measure_all(&self) -> Result<()> {
         let sessions: Vec<String> = self.link.tabs.borrow().iter().map(|t| t.session.clone()).collect();
         for session in sessions {
             // 标签页可能刚关掉，别的照样改
-            let _ = self.link.measure(&session, size).await;
+            let _ = self.link.measure(&session).await;
         }
         Ok(())
+    }
+
+    /// 换视口和深浅色；"auto" 或别的写法是跟着面板、跟着系统。
+    pub async fn set_view(&self, device: Option<&str>, scheme: Option<&str>) -> Result<()> {
+        {
+            let mut view = self.link.view.lock().unwrap();
+            if let Some(device) = device {
+                view.device = DEVICES.iter().find(|(name, ..)| *name == device).map(|d| d.0);
+            }
+            if let Some(scheme) = scheme {
+                view.scheme = ["light", "dark"].into_iter().find(|s| *s == scheme);
+            }
+        }
+        self.measure_all().await
+    }
+
+    pub(super) fn view(&self) -> (&'static str, &'static str) {
+        let view = self.link.view.lock().unwrap();
+        (view.device.unwrap_or("auto"), view.scheme.unwrap_or("auto"))
+    }
+
+    /// 页面是不是在等文件，能不能多选。
+    pub(super) fn chooser(&self) -> Option<bool> {
+        let chooser = self.link.chooser.lock().unwrap();
+        chooser.as_ref().filter(|c| Some(&c.0) == self.tab().ok().map(|t| t.0).as_ref()).map(|c| c.2)
+    }
+
+    /// 把文件交给等着的那个输入框；空的是不选了。
+    pub(super) async fn give_files(&self, files: &[String]) -> Result<()> {
+        let (session, node, _) = self.link.chooser.lock().unwrap().take().context("页面没有在等文件")?;
+        if !files.is_empty() {
+            self.link.send(Some(&session), "DOM.setFileInputFiles", json!({"files": files, "backendNodeId": node})).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn downloads(&self) -> Vec<String> {
+        self.link.downloads.lock().unwrap().clone()
     }
 
     /// 比 `after` 新的一帧；画面几秒没变化返回 None。`after` 是 0 表示刚开始看，马上给现在的画面。
@@ -971,7 +1074,8 @@ impl Chrome {
         let mut after = after;
         {
             let mut casting = self.casting.lock().await;
-            let size = *self.link.size.lock().unwrap();
+            let (width, height, _) = self.link.effective();
+            let size = (width, height);
             if after == 0 || casting.0 != session || casting.1 != size {
                 after = after.max(frames.borrow().number);
                 if !casting.0.is_empty() {

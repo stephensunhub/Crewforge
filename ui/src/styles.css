@@ -404,6 +404,14 @@ body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-scree
 .browser-log { max-height: 220px; overflow: auto; margin: 0; }
 .browser > .browser-log { flex: none; border-top: 1px solid var(--line); border-radius: 0; }
 .browser-screen { position: relative; margin: auto; }
+.browser-device { flex: none; max-width: 130px; font-size: 12px; }
+.browser-pointed { position: absolute; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); pointer-events: none; }
+.browser-comment, .browser-choices { position: absolute; z-index: 2; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: 0 6px 24px rgb(0 0 0 / .35); }
+.browser-comment { left: 12px; right: 12px; bottom: 12px; max-width: 520px; margin: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.browser-comment .hint { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.browser-choices { margin: 0; padding: 4px; list-style: none; min-width: 140px; max-width: 320px; max-height: 45%; overflow: auto; }
+.browser-choices button { display: block; width: 100%; text-align: left; padding: 5px 8px; border: 0; border-radius: 4px; background: none; color: inherit; cursor: pointer; }
+.browser-choices button:hover, .browser-choices button[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 25%, transparent); }
 .browser-screen canvas { display: block; width: 100%; height: 100%; background: #fff; cursor: default; }
 /* 页面按这块地方的大小排版（超出上下限时按比例缩进来） */
 .browser-screen.fill { position: absolute; inset: 0; width: auto; margin: 0; aspect-ratio: auto; overflow: hidden; }
@@ -426,7 +434,6 @@ body.resizing iframe, body.resizing .terminal-body, body.resizing .browser-scree
 .phone-sending { position: absolute; right: 12px; bottom: 12px; padding: 4px; border-radius: var(--radius); background: var(--panel-2); color: var(--accent); line-height: 0; pointer-events: none; }
 .browser-typing { position: absolute; width: 1px; height: 18px; padding: 0; border: 0; opacity: 0; resize: none; overflow: hidden; pointer-events: none; }
 .browser-loading { position: absolute; inset: 0; display: grid; place-items: center; background: var(--bg); }
-.browser-person { position: absolute; right: 12px; bottom: 12px; padding: 4px 10px; font-size: 12px; border-radius: var(--radius); background: var(--panel-2); color: var(--accent); pointer-events: none; }
 .terminal-body { flex: 1; min-height: 0; padding: 6px 0 0 12px; background: var(--bg); }
 .terminal-body .xterm { height: 100%; }
 .terminal-body .xterm-viewport { background: var(--bg) !important; }

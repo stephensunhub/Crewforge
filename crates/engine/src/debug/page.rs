@@ -12,7 +12,6 @@ const LINE_LIMIT: usize = 400;
 /// 操作后等页面反应
 const SETTLE: Duration = Duration::from_millis(300);
 const LOADING: Duration = Duration::from_secs(10);
-const TOUCHED: &str = "提出人刚操作过页面，先用 browser_read 重新读";
 const AGAIN: &str = "页面已经变了，编号不能用了，先用 browser_read 重新读页面";
 
 /// 自己就能说明内容的元素：名字里已经有里面的文字，不再往下读
@@ -244,7 +243,7 @@ impl Chrome {
             text.push_str("\n（页面上没有能读到的内容，可以截图看看，或用 browser_problems 看有没有报错）");
         }
         lines.truncate(shown);
-        *self.refs.lock().unwrap() = Refs { session, document, lines, touched: false };
+        *self.refs.lock().unwrap() = Refs { session, document, lines };
         Ok(text)
     }
 
@@ -259,6 +258,9 @@ impl Chrome {
         if tabs > 1 {
             let number = self.tabs().await.last().map_or(0, |t| t.number);
             text.push_str(&format!("\n开着 {tabs} 个标签页，现在是 {number} 号"));
+        }
+        if let Some(file) = self.downloads().last() {
+            text.push_str(&format!("\n最近下载的文件：{file}"));
         }
         if let Some(blocked) = self.take_blocked() {
             text.push_str(&format!("\n页面想去别的地址，已经拦下：{blocked}"));
@@ -291,7 +293,7 @@ impl Chrome {
         let (document, _) = self.document().await?;
         let refs = self.refs.lock().unwrap();
         if refs.lines.is_empty() {
-            bail!("{}", if refs.touched { TOUCHED } else { "还没有读过页面，先用 browser_read" });
+            bail!("还没有读过页面，先用 browser_read");
         }
         if refs.session != session || refs.document != document {
             bail!("{AGAIN}");
@@ -339,6 +341,13 @@ impl Chrome {
         self.mouse(x, y).await?;
         self.settle().await?;
         Ok(line)
+    }
+
+    /// 给上传文件的输入框选文件。
+    pub async fn upload(&self, number: usize, files: &[String]) -> Result<()> {
+        let (node, line) = self.target(number).await?;
+        self.send("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": node})).await.with_context(|| format!("“{line}”不是上传文件的输入框"))?;
+        self.settle().await
     }
 
     /// 按截图上的位置点：画布里的东西没有编号。

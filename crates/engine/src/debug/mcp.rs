@@ -214,6 +214,8 @@ fn tools() -> Vec<Value> {
         tool("browser_scroll", "滚动大半屏", json!({"direction": {"type": "string", "enum": ["down", "up"]}, "ref": {"type": "integer", "description": "要滚的是页面里带滚动条的区域时，写其中一项的编号"}}), &["direction"]),
         tool("browser_dialog", "处理页面弹出的提示框、确认框、输入框", json!({"accept": {"type": "boolean", "description": "true 是确定，false 是取消"}, "text": {"type": "string", "description": "输入框要填的内容"}}), &["accept"]),
         tool("browser_tabs", "标签页：list 列出，new 新开（可带 url），switch 换到某个，close 关掉某个", json!({"action": {"type": "string", "enum": ["list", "new", "switch", "close"]}, "tab": {"type": "integer", "description": "标签页编号，switch 和 close 要写"}, "url": {"type": "string", "description": "new 时打开的路径或地址"}, "private": {"type": "string", "description": "new 时写一个名字（如 A）就开成无痕的：同名的共用一份数据，和共享的登录、别的名字都不通"}}), &["action"]),
+        tool("browser_viewport", "换视口和深浅色，看不同屏幕上的样子；不写的不变", json!({"device": {"type": "string", "enum": ["auto", "desktop", "tablet", "mobile"], "description": "desktop 1280×800、tablet 768×1024、mobile 390×844，auto 恢复默认"}, "scheme": {"type": "string", "enum": ["auto", "light", "dark"]}}), &[]),
+        tool("browser_upload", "给上传文件的输入框选文件，只能用本工作区里的", json!({"ref": number, "files": {"type": "array", "items": {"type": "string"}, "description": "相对工作区的路径"}}), &["ref", "files"]),
         tool("browser_screenshot", "截当前看得见的画面，用来看布局、颜色和画布", json!({}), &[]),
         tool("browser_problems", "看上次查看以后的控制台报错和失败的请求", json!({}), &[]),
         tool("app_run", "编译手机应用，装进本工作区的虚拟 iPhone 并打开；已经开着就换成新编译的。没编译过时返回输出", json!({}), &[]),
@@ -249,11 +251,7 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
         }
     };
     let text = |name: &str| args[name].as_str().with_context(|| format!("要写 {name}"));
-    if name.starts_with("browser_") {
-        host.wait_for_person(worktree, PATIENCE).await?;
-    }
     if name.starts_with("app_") && !matches!(name, "app_run" | "app_logs") {
-        host.wait_for_hands(worktree, PATIENCE).await?;
         // 还在编译或开机就等一会，省得模型一遍遍来问；太久的由下面说明还在做什么
         let began = std::time::Instant::now();
         while matches!(host.phone_state(worktree)?, PhoneState::Working { .. }) && began.elapsed() < PATIENCE {
@@ -417,6 +415,30 @@ async fn call(host: &Arc<Host>, worktree: &Path, name: &str, args: &Value) -> Re
                 };
                 c.settle().await?;
                 done(c, what).await
+            })
+            .await
+        }
+        "browser_viewport" => host.with_chrome(worktree, async |c| {
+            c.set_view(args["device"].as_str(), args["scheme"].as_str()).await?;
+            c.settle().await?;
+            done(c, "换好了".into()).await
+        })
+        .await,
+        "browser_upload" => {
+            let n = number(true)?.unwrap_or_default();
+            let root = std::fs::canonicalize(worktree)?;
+            let mut files = Vec::new();
+            for file in args["files"].as_array().context("要写 files")? {
+                let path = root.join(file.as_str().context("files 里写路径")?);
+                let path = std::fs::canonicalize(&path).with_context(|| format!("没有这个文件：{}", path.display()))?;
+                // 页面会把内容传出去，工作区外面的不给
+                anyhow::ensure!(path.starts_with(&root), "只能用本工作区里的文件：{}", path.display());
+                files.push(path.display().to_string());
+            }
+            host.with_chrome(worktree, async |c| {
+                c.upload(n, &files).await?;
+                c.settle().await?;
+                done(c, format!("选好了 {} 个文件", files.len())).await
             })
             .await
         }

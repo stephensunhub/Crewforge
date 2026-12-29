@@ -824,7 +824,7 @@ export default function Studio() {
                   )}
             </main>
               {panelShown && showing === "changes" && project && <ChangesPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} />}
-              {panelShown && showing === "browser" && project && <BrowserPage key={project.id} projectId={project.id} workspace={browserWorkspace} label={toolLabel} turn={browserTurn} onDraft={draftService} />}
+              {panelShown && showing === "browser" && project && <BrowserPage key={project.id} projectId={project.id} workspace={browserWorkspace} label={toolLabel} turn={browserTurn} onDraft={draftService} onComment={async (message) => { openChat(); await api.chatSend(project.id, message); }} />}
               {panelShown && showing === "simulator" && project && <SimulatorPage key={project.id} projectId={project.id} workspace={browserWorkspace} focus={phoneFocus} onDraft={draftMobile} />}
               {terminalUsed.current && project && !project.importing && (
                 <TerminalPanel

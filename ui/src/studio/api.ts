@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Spot, PhonePicture, PhoneTouch, PhoneView, FileChange, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
+import type { Spot, PhonePicture, PhoneTouch, PhoneView, FileChange, BrowserChoices, BrowserElement, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -168,6 +168,12 @@ export const api = {
   /** 比 after 新的一帧：编号和 JPEG 的 base64；几秒没变化是 null */
   browserResize: (projectId: string, workspace: string, width: number, height: number) => invoke<void>("studio_browser_resize", { projectId, workspace, width, height }),
   browserFrame: (projectId: string, workspace: string, after: number) => invoke<[number, string, [number, number]] | null>("studio_browser_frame", { projectId, workspace, after }),
+  browserView: (projectId: string, workspace: string, device: string | null, scheme: string | null) => invoke<void>("studio_browser_view", { projectId, workspace, device, scheme }),
+  browserChoices: (projectId: string, workspace: string) => invoke<BrowserChoices | null>("studio_browser_choices", { projectId, workspace }),
+  browserChoose: (projectId: string, workspace: string, index: number) => invoke<void>("studio_browser_choose", { projectId, workspace, index }),
+  browserFiles: (projectId: string, workspace: string, files: string[]) => invoke<void>("studio_browser_files", { projectId, workspace, files }),
+  browserElement: (projectId: string, workspace: string, x: number, y: number) => invoke<BrowserElement | null>("studio_browser_element", { projectId, workspace, x, y }),
+  browserReveal: (path: string) => invoke<void>("studio_browser_reveal", { path }),
   browserPointer: (projectId: string, workspace: string) => invoke<Spot | null>("studio_browser_pointer", { projectId, workspace }),
   phonePointer: (projectId: string, workspace: string) => invoke<Spot | null>("studio_phone_pointer", { projectId, workspace }),
   browserInput: (projectId: string, workspace: string, events: BrowserInput[]) => invoke<void>("studio_browser_input", { projectId, workspace, events }),

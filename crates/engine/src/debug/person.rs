@@ -1,20 +1,55 @@
-//! 人这一边：用自己的标签页，也能看 AI 的、直接操作、接手。不排在模型的操作后面。
+//! 人这一边：用自己的标签页，也能看 AI 的、直接点。不排在模型的操作后面，模型也不停下来等：AI 主导。
 
 use super::Spot;
-use super::chrome::{Chrome, Dialog, Refs};
+use super::chrome::{Chrome, Dialog};
 use super::{Host, ServiceState, Space, is_person, key, owner_of, project_of};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 /// 提出人的无痕标签页共用一份数据，和普通浏览器一样
 const PRIVATE: &str = "无痕";
 /// 人停手多久后模型接着操作
-const HANDS_OFF: Duration = Duration::from_secs(3);
 const LOG_LINES: usize = 200;
+
+/// 找到真正聚焦着的下拉框（同源的内嵌页面和影子树里的也算）
+const FOCUSED_SELECT: &str = "let e = document.activeElement; for (;;) { const inner = e?.shadowRoot?.activeElement ?? e?.contentDocument?.activeElement; if (!inner) break; e = inner; } if (!e || e.tagName !== 'SELECT' || e.multiple || e.disabled) return null;";
+
+/// 无界面浏览器弹不出下拉框的选项，由界面自己列出来。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Choices {
+    pub options: Vec<String>,
+    pub selected: i64,
+}
+
+/// 评论时指着的那个元素，位置是 CSS 像素。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Element {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub tag: String,
+    pub text: String,
+    pub selector: String,
+}
+
+const ELEMENT_AT: &str = r#"((x, y) => {
+  let e = document.elementFromPoint(x, y);
+  while (e?.shadowRoot) { const inner = e.shadowRoot.elementFromPoint(x, y); if (!inner || inner === e) break; e = inner; }
+  if (!e) return null;
+  const parts = [];
+  for (let at = e; at && at.nodeType === 1 && parts.length < 5; at = at.parentElement) {
+    if (at.id) { parts.unshift('#' + CSS.escape(at.id)); break; }
+    const same = at.parentElement ? [...at.parentElement.children].filter((c) => c.tagName === at.tagName) : [];
+    parts.unshift(at.tagName.toLowerCase() + (same.length > 1 ? `:nth-of-type(${same.indexOf(at) + 1})` : ''));
+  }
+  const r = e.getBoundingClientRect();
+  const said = e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') || e.getAttribute('alt') || '';
+  return { x: r.x, y: r.y, width: r.width, height: r.height, tag: e.tagName.toLowerCase(), text: said.trim().replace(/\s+/g, ' ').slice(0, 80), selector: parts.join(' > ') };
+})"#;
 
 /// 浏览器页上要显示的。
 #[derive(Debug, Clone, Serialize)]
@@ -23,7 +58,6 @@ pub struct Overview {
     pub log: String,
     pub page: Option<PageState>,
     /// 人正在操作，模型在等
-    pub person: bool,
     /// 集成测试：打开的是部署好的产品，没有自己的服务
     pub testing: bool,
     /// 同一个浏览器里 AI 开着的标签页
@@ -50,6 +84,13 @@ pub struct PageState {
     pub dialog: Option<(String, String)>,
     /// 刚拦下的跳转
     pub blocked: Option<String>,
+    /// 页面在等文件：能不能多选
+    pub chooser: Option<bool>,
+    /// 下载好的文件
+    pub downloads: Vec<String>,
+    /// 视口和深浅色
+    pub device: &'static str,
+    pub scheme: &'static str,
 }
 
 /// 人在画面上做的一个动作。坐标是页面里的像素。
@@ -90,11 +131,6 @@ pub enum Go {
 }
 
 impl Input {
-    /// 只是移动鼠标不算接手。
-    fn takes_over(&self) -> bool {
-        !matches!(self, Input::Mouse { phase: Phase::Move, buttons: 0, .. })
-    }
-
     async fn send(&self, c: &Chrome) -> Result<()> {
         let (method, params) = match self {
             Input::Mouse { phase, x, y, button, buttons, clicks, modifiers } => {
@@ -139,19 +175,6 @@ impl Input {
     }
 }
 
-impl Space {
-    fn took_over(&self, c: &Chrome) {
-        *self.person.lock().unwrap() = Some(Instant::now());
-        self.touch();
-        // 页面可能已经不是模型读到的样子，让它重新读
-        *c.refs.lock().unwrap() = Refs { touched: true, ..Refs::default() };
-    }
-
-    fn person_is_busy(&self) -> bool {
-        self.person.lock().unwrap().is_some_and(|at| at.elapsed() < HANDS_OFF)
-    }
-}
-
 impl Host {
     /// 开着的浏览器；没开是 None。不等模型正在做的操作。
     fn open_browser(&self, worktree: &Path) -> Result<Option<(Arc<Space>, Arc<Chrome>)>> {
@@ -173,14 +196,12 @@ impl Host {
         if let Some(space) = space {
             space.watch();
         }
-        let mut person = false;
         let page = match self.open_browser(worktree)? {
-            Some((space, c)) => {
-                person = space.person_is_busy();
+            Some((_, c)) => {
                 // 正在关的时候会读不到，当作没开
                 let tabs = c.tabs().await;
                 match tabs.last().cloned() {
-                    Some(now) => Some(PageState { url: now.url, title: now.title, tabs: tabs.into_iter().map(|t| (t.number, t.title, t.private)).collect(), dialog: c.dialog().map(|Dialog { kind, message, .. }| (kind, message)), blocked: c.last_blocked() }),
+                    Some(now) => Some(PageState { url: now.url, title: now.title, tabs: tabs.into_iter().map(|t| (t.number, t.title, t.private)).collect(), dialog: c.dialog().map(|Dialog { kind, message, .. }| (kind, message)), blocked: c.last_blocked(), chooser: c.chooser(), downloads: c.downloads(), device: c.view().0, scheme: c.view().1 }),
                     _ => None,
                 }
             }
@@ -197,7 +218,7 @@ impl Host {
             }
         }
         others.sort_by(|a, b| a.workspace.cmp(&b.workspace));
-        Ok(Overview { service, log, page, person, testing: self.is_testing(worktree)?, others })
+        Ok(Overview { service, log, page, testing: self.is_testing(worktree)?, others })
     }
 
     /// 人要看画面：浏览器没开就开。AI 的标签页还是空白的就打开它的首页。
@@ -230,23 +251,52 @@ impl Host {
     /// 人的操作，按顺序送进页面。
     pub async fn input(&self, worktree: &Path, events: &[Input]) -> Result<()> {
         let (space, chrome) = self.browser(worktree)?;
+        space.touch();
         // 弹着框时页面收不到，画面上会提示先处理
         if chrome.dialog().is_some() {
             return Ok(());
         }
         for event in events {
-            if event.takes_over() {
-                space.took_over(&chrome);
-            }
             event.send(&chrome).await?;
         }
         Ok(())
     }
 
+    /// 换视口和深浅色，空着的不变。
+    pub async fn set_view(&self, worktree: &Path, device: Option<&str>, scheme: Option<&str>) -> Result<()> {
+        self.browser(worktree)?.1.set_view(device, scheme).await
+    }
+
+    /// 刚点的是下拉框就给出它的选项。
+    pub async fn choices(&self, worktree: &Path) -> Result<Option<Choices>> {
+        let (_, chrome) = self.browser(worktree)?;
+        if chrome.dialog().is_some() {
+            return Ok(None);
+        }
+        let got = chrome.eval(&format!("(() => {{ {FOCUSED_SELECT} return {{ options: [...e.options].map((o) => o.label), selected: e.selectedIndex }}; }})()")).await?;
+        Ok(serde_json::from_value(got).ok())
+    }
+
+    pub async fn choose(&self, worktree: &Path, index: u32) -> Result<()> {
+        let (_, chrome) = self.browser(worktree)?;
+        chrome.eval(&format!("(() => {{ {FOCUSED_SELECT} if (e.selectedIndex !== {index}) {{ e.selectedIndex = {index}; e.dispatchEvent(new Event('input', {{ bubbles: true }})); e.dispatchEvent(new Event('change', {{ bubbles: true }})); }} return true; }})()")).await?;
+        Ok(())
+    }
+
+    pub async fn give_files(&self, worktree: &Path, files: &[String]) -> Result<()> {
+        self.browser(worktree)?.1.give_files(files).await
+    }
+
+    pub async fn element_at(&self, worktree: &Path, x: f64, y: f64) -> Result<Option<Element>> {
+        let (_, chrome) = self.browser(worktree)?;
+        chrome.ensure_no_dialog()?;
+        let got = chrome.eval(&format!("{ELEMENT_AT}({x}, {y})")).await?;
+        Ok(serde_json::from_value(got).ok())
+    }
+
     /// 页面里选中的文字；`cut` 是剪切。密码框里的不给。
     pub async fn copy(&self, worktree: &Path, cut: bool) -> Result<String> {
-        let (space, chrome) = self.browser(worktree)?;
-        space.took_over(&chrome);
+        let (_, chrome) = self.browser(worktree)?;
         let text = chrome.eval("(() => { const e = document.activeElement; if (e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) return e.type === 'password' || e.selectionStart === null ? '' : e.value.slice(e.selectionStart, e.selectionEnd); return String(getSelection()); })()").await?;
         let text = text.as_str().unwrap_or_default().to_string();
         if cut && !text.is_empty() {
@@ -272,7 +322,7 @@ impl Host {
             }).await;
         }
         let (space, chrome) = self.browser(worktree)?;
-        space.took_over(&chrome);
+        space.touch();
         if let Go::Dialog { accept, text } = go {
             return chrome.answer_dialog(*accept, Some(text)).await.map(|_| ());
         }
@@ -297,18 +347,5 @@ impl Host {
             }
             Go::Dialog { .. } | Go::NewTab { .. } => Ok(()),
         }
-    }
-
-    /// 人正在操作时模型先等着；等太久就告诉它。
-    pub(super) async fn wait_for_person(&self, worktree: &Path, patience: Duration) -> Result<()> {
-        let Some(space) = self.spaces.lock().unwrap().get(&key(worktree)?).cloned() else { return Ok(()) };
-        let began = Instant::now();
-        while space.person_is_busy() {
-            if began.elapsed() >= patience {
-                bail!("提出人正在操作浏览器。先做别的，过一会再试；接着用之前要重新读页面");
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        Ok(())
     }
 }

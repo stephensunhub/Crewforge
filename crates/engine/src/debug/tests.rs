@@ -662,7 +662,7 @@ fn click_at(x: f64, y: f64) -> Vec<Input> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_model_waits_while_a_person_is_operating() {
+async fn a_person_clicking_does_not_stop_the_model() {
     let f = Fixture::new();
     f.install(FAKE_CHROME);
     let dir = f.space("001", SERVE, 30);
@@ -672,15 +672,10 @@ async fn the_model_waits_while_a_person_is_operating() {
     pid_of(&f, &dir).await;
     let access = f.host.grant(&dir).await.unwrap();
 
-    // 只是移动鼠标不算接手
-    f.host.input(&dir, &click_at(1.0, 1.0)[..1]).await.unwrap();
-    assert!(!f.host.overview(&dir).await.unwrap().person);
     f.host.input(&dir, &click_at(1.0, 1.0)).await.unwrap();
-    assert!(f.host.overview(&dir).await.unwrap().person);
-    assert!(f.host.wait_for_person(&dir, Duration::ZERO).await.unwrap_err().to_string().contains("提出人正在操作"));
     let began = Instant::now();
     tool(&access, "browser_problems", json!({})).await.unwrap();
-    assert!(began.elapsed() > Duration::from_secs(2), "等人停手才接着操作");
+    assert!(began.elapsed() < Duration::from_secs(2), "AI 主导：人点了也不停下来等");
     drop(access);
 
     // 有人看着的浏览器不算闲置
@@ -698,6 +693,64 @@ async fn a_failed_start_stays_visible_until_the_next_try() {
     assert!(matches!(&shown.service, ServiceState::Failed { why } if why.contains("退出码 3")) && shown.log.contains("缺依赖"));
     f.host.stop_service(&dir).await.unwrap();
     assert_eq!(f.host.service_state(&dir).await.unwrap(), ServiceState::Stopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "要本机有 Chrome for Testing"]
+async fn real_chrome_has_viewports_choices_files_and_elements() {
+    let f = Fixture::new();
+    f.real_chrome();
+    let me = f.me();
+    f.host.show_browser(&me).await.unwrap();
+    f.host.resize_browser(&me, 900, 700).await.unwrap();
+    let js = async |script: &str| f.host.with_chrome(&me, async |c| c.eval(script).await).await.unwrap();
+    js("document.head.innerHTML = '<meta name=viewport content=\"width=device-width,initial-scale=1\">'; document.body.style.margin = 0").await;
+    js("document.body.innerHTML = '<select id=s style=\"position:fixed;left:0;top:0;width:200px;height:40px\"><option>甲</option><option>乙</option></select><input id=f type=file style=\"position:fixed;left:0;top:60px;width:200px;height:40px\"><a id=d download=\"表.txt\" href=\"data:text/plain,hi\" style=\"position:fixed;left:0;top:120px\">下载</a>'").await;
+
+    // 视口和深浅色
+    f.host.set_view(&me, Some("mobile"), Some("dark")).await.unwrap();
+    let seen = "innerWidth + 'x' + innerHeight + ' ' + matchMedia('(prefers-color-scheme: dark)').matches";
+    assert_eq!(js(seen).await, "390x844 true");
+    f.host.resize_browser(&me, 800, 600).await.unwrap();
+    assert_eq!(js(seen).await, "390x844 true", "选了视口就不跟着面板");
+    f.host.set_view(&me, Some("auto"), Some("light")).await.unwrap();
+    assert_eq!(js(seen).await, "800x600 false");
+
+    // 下拉框
+    assert!(f.host.choices(&me).await.unwrap().is_none());
+    f.host.input(&me, &click_at(100.0, 20.0)).await.unwrap();
+    let found = f.host.choices(&me).await.unwrap().expect("点了下拉框");
+    assert_eq!((found.options, found.selected), (vec!["甲".to_string(), "乙".to_string()], 0));
+    js("window.changed = 0; document.getElementById('s').onchange = () => window.changed++").await;
+    f.host.choose(&me, 1).await.unwrap();
+    assert_eq!(js("document.getElementById('s').value + window.changed").await, "乙1");
+
+    // 指着的是哪个元素
+    let at = f.host.element_at(&me, 100.0, 20.0).await.unwrap().expect("有元素");
+    assert_eq!((at.tag.as_str(), at.selector.as_str(), at.width), ("select", "#s", 200.0));
+
+    // 上传：页面要文件时记下来，给了就进输入框
+    let waiting = async || f.host.overview(&me).await.unwrap().page.unwrap();
+    f.host.input(&me, &click_at(40.0, 80.0)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(waiting().await.chooser, Some(false));
+    let file = f.tmp.path().join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    f.host.give_files(&me, &[file.display().to_string()]).await.unwrap();
+    assert_eq!(js("document.getElementById('f').files[0].name").await, "a.txt");
+    assert_eq!(waiting().await.chooser, None);
+
+    // 下载
+    f.host.input(&me, &click_at(10.0, 128.0)).await.unwrap();
+    let mut got = Vec::new();
+    for _ in 0..30 {
+        got = waiting().await.downloads;
+        if !got.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(std::fs::read_to_string(got.first().expect("下载下来了")).unwrap(), "hi");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -895,7 +948,7 @@ async fn each_workspace_builds_and_runs_on_its_own_phone() {
     assert!(tool(&ta, "app_tap", json!({"x": 10, "y": 20.5})).await.is_ok() && tool(&ta, "app_tap", json!({})).await.is_err());
     assert_eq!(tool(&ta, "app_screenshot", json!({})).await.unwrap(), "/9j/x");
 
-    // 人接手：画面没变不重复传；动过手之后模型等着，旧编号作废
+    // 人直接点：画面没变不重复传；动过手之后旧编号作废，模型不用等
     let first = f.host.phone_picture(&a, "").await.unwrap().unwrap();
     assert!(f.host.phone_picture(&a, &first.mark).await.unwrap().is_none());
     let touch = |json: serde_json::Value| serde_json::from_value::<Touch>(json).unwrap();
@@ -903,11 +956,9 @@ async fn each_workspace_builds_and_runs_on_its_own_phone() {
     f.host.touch_phone(&a, &touch(json!({"kind": "swipe", "x": 10, "y": 500, "x2": 10, "y2": 100}))).await.unwrap();
     let spot = f.host.phone_pointer(&a).unwrap().expect("滑过就知道滑在哪");
     assert!(spot.n >= 1 && (spot.x, spot.y, spot.to) == (10.0, 500.0, Some((10.0, 100.0))), "{spot:?}");
-    assert!(f.host.phone_overview(&a).unwrap().person && !f.host.phone_overview(&b).unwrap().person);
-    assert!(f.host.wait_for_hands(&a, Duration::ZERO).await.unwrap_err().to_string().contains("提出人正在操作"));
     let began = Instant::now();
     assert!(tool(&ta, "app_tap", json!({"ref": 3})).await.unwrap_err().contains("提出人刚操作过手机"));
-    assert!(began.elapsed() > Duration::from_secs(3), "等人停手");
+    assert!(began.elapsed() < Duration::from_secs(3), "不停下来等人");
     assert!(tool(&ta, "app_read", json!({})).await.unwrap().contains("值“李四”"));
 
     // 代劳程序中途没了，下次用时自己起来

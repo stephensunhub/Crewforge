@@ -16,7 +16,7 @@ pub use chrome::{Chrome, Dialog, Event, PERSON};
 pub use config::{FILE, MOBILE_FILE, Manifest, Mobile};
 pub use mcp::{Access, NAME as MCP_NAME, TOOL_PREFIX};
 pub use phone::{PhoneOverview, PhoneState, Picture, Touch};
-pub use person::{Go, Input, Other, Overview, PageState};
+pub use person::{Choices, Element, Go, Input, Other, Overview, PageState};
 
 use anyhow::{Context, Result, bail};
 use chrome::Browser;
@@ -105,7 +105,6 @@ struct Space {
     failed: Mutex<Option<String>>,
     chrome: Mutex<Option<Arc<Chrome>>>,
     /// 人最近一次操作页面、最近一次看画面
-    person: Mutex<Option<Instant>>,
     watched: Mutex<Option<Instant>>,
     phone: phone::Phone,
     /// 每要求停一次加一：正在等服务启动的看到变化就放弃
@@ -628,7 +627,6 @@ impl Host {
                     service: Default::default(),
                     failed: Default::default(),
                     chrome: Default::default(),
-                    person: Default::default(),
                     watched: Default::default(),
                     phone: Default::default(),
                     stops: Default::default(),

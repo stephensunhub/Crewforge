@@ -1757,6 +1757,43 @@ pub async fn studio_browser_frame(project_id: String, workspace: String, after: 
 }
 
 #[tauri::command]
+pub async fn studio_browser_view(project_id: String, workspace: String, device: Option<String>, scheme: Option<String>) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.set_view(&dir, device.as_deref(), scheme.as_deref()).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_browser_choices(project_id: String, workspace: String) -> Result<Option<debug::Choices>> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.choices(&dir).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_browser_choose(project_id: String, workspace: String, index: u32) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.choose(&dir, index).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_browser_files(project_id: String, workspace: String, files: Vec<String>) -> Result<()> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.give_files(&dir, &files).await.map_err(text)
+}
+
+#[tauri::command]
+pub async fn studio_browser_element(project_id: String, workspace: String, x: f64, y: f64) -> Result<Option<debug::Element>> {
+    let (host, dir) = debugging(&project_id, &workspace)?;
+    host.element_at(&dir, x, y).await.map_err(text)
+}
+
+/// 在访达里指给人看页面下载的文件。
+#[tauri::command]
+pub async fn studio_browser_reveal(path: String) -> Result<()> {
+    tokio::process::Command::new("open").arg("-R").arg(path).status().await.map_err(|e| format!("无法打开访达：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn studio_browser_pointer(project_id: String, workspace: String) -> Result<Option<debug::Spot>> {
     let (host, dir) = debugging(&project_id, &workspace)?;
     host.pointer(&dir).map_err(text)

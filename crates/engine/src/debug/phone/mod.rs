@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// 同时开着几台：一台约占 3 GB 内存，还要留给编译
 const MAX_PHONES: usize = 2;
@@ -64,7 +64,6 @@ pub(super) struct Phone {
     seen: Mutex<Screen>,
     driver: Mutex<Option<Arc<Driver>>>,
     /// 人最近一次操作
-    person: Mutex<Option<Instant>>,
     /// 应用的编号和进程名
     app: Mutex<Option<(String, String)>>,
     stops: tokio::sync::watch::Sender<u64>,

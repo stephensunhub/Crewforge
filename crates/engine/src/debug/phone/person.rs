@@ -1,4 +1,4 @@
-//! 人这一边：看手机画面、直接操作、接手。和模型用的是同一台，不排在模型的操作后面。
+//! 人这一边：看手机画面、直接点。模型不停下来等，只是下次按编号操作前要重新读。和模型用的是同一台，不排在模型的操作后面。
 
 use super::super::Spot;
 use super::driver::Driver;
@@ -11,10 +11,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
 
 /// 人停手多久后模型接着操作。一个动作本身要半秒到一秒，比浏览器长一些
-const HANDS_OFF: Duration = Duration::from_secs(5);
 const LOG_LINES: usize = 200;
 
 /// 模拟器页上要显示的。
@@ -24,7 +22,6 @@ pub struct PhoneOverview {
     /// 编译输出
     pub log: String,
     /// 人正在操作，模型在等
-    pub person: bool,
     /// 这个项目里 AI 正在用、或用完还开着的
     pub others: Vec<Other>,
 }
@@ -54,13 +51,8 @@ pub enum Touch {
 }
 
 impl Phone {
-    pub(super) fn person_is_busy(&self) -> bool {
-        self.person.lock().unwrap().is_some_and(|at| at.elapsed() < HANDS_OFF)
-    }
-
-    /// 人动过手：模型等着，之前读到的编号作废。
+    /// 人动过手：之前读到的编号作废，按旧坐标点会点错。
     fn took_over(&self) {
-        *self.person.lock().unwrap() = Some(Instant::now());
         self.seen.lock().unwrap().touch();
     }
 }
@@ -78,9 +70,9 @@ impl Host {
         let state = self.phone_state(worktree)?;
         let space = self.spaces.lock().unwrap().get(&key(worktree)?).cloned();
         let others = self.other_phones(project_of(&key(worktree)?));
-        let Some(space) = space else { return Ok(PhoneOverview { state, log: String::new(), person: false, others }) };
+        let Some(space) = space else { return Ok(PhoneOverview { state, log: String::new(), others }) };
         space.watch();
-        Ok(PhoneOverview { state, log: space.phone.tail(LOG_LINES), person: space.phone.person_is_busy(), others })
+        Ok(PhoneOverview { state, log: space.phone.tail(LOG_LINES), others })
     }
 
     fn other_phones(&self, project: &str) -> Vec<Other> {
@@ -128,19 +120,8 @@ impl Host {
             Touch::Home => json!({"do": "home"}),
         };
         let done = driver.ask(ask).await;
-        // 做完才算停手
+        // 做完时画面又变了
         space.phone.took_over();
         done.map(|_| ())
-    }
-
-    /// 人正在操作手机时模型先等着；等太久就告诉它。
-    pub(in crate::debug) async fn wait_for_hands(&self, worktree: &Path, patience: Duration) -> Result<()> {
-        let Some(space) = self.spaces.lock().unwrap().get(&key(worktree)?).cloned() else { return Ok(()) };
-        let began = Instant::now();
-        while space.phone.person_is_busy() {
-            anyhow::ensure!(began.elapsed() < patience, "提出人正在操作手机。先做别的，过一会再试；接着用之前要重新读界面");
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-        Ok(())
     }
 }

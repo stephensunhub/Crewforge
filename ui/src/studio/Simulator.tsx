@@ -1,4 +1,4 @@
-// 工具栏里的模拟器页：随时能开。我有自己的一台，AI 测试和各需求、对话也各有一台，点过去看到的就是它正在操作的，点一下就能接手。
+// 工具栏里的模拟器页：随时能开。我有自己的一台，AI 测试和各需求、对话也各有一台，点过去看到的就是它正在操作的，也能直接点，AI 照常往下做。
 // 画面一张一张取；每个动作要半秒到一秒，所以滑动在松手后送，连着打的字合并成一次（docs/design-simulator-debug.md 第 5 节）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, Dispatch, KeyboardEvent, MouseEvent, ReactNode, RefObject, SetStateAction } from "react";
@@ -136,7 +136,6 @@ function PhonePage({ projectId, workspace, zoom, onDraft, onOthers }: { projectI
           {button("refresh", "改完代码后重新编译、安装、打开", () => void run())}
           {button("power", "关掉模拟器，应用数据留着", () => void act(() => api.phoneStop(projectId, workspace)))}
         </div>
-        {workspace !== MINE && view?.person && <span className="hint"><StateIcon name="person" /> 你在操作，AI 先等着</span>}
       </div>}
       {log !== null && running && <Log text={log} />}
     </>
