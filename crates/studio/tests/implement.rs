@@ -545,7 +545,9 @@ async fn a_task_blocked_for_architecture_before_the_record_existed_is_not_stuck(
 async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_approval_again() {
     let mut f = fixture("M", true).await;
     // 开发写了实现但说要改架构；架构师评估说改设计，人选了改设计
-    f.fake(WRITE_TEST, IMPLEMENT, "需要改架构：这个任务要用 Redis，总体设计里没有");
+    // 实现时顺带更新了现行设计：退回后不能算成架构师在设计阶段改的
+    let implement = format!("{IMPLEMENT}; mkdir -p docs/技术设计; echo '# 缓存' > docs/技术设计/缓存.md");
+    f.fake(WRITE_TEST, &implement, "需要改架构：这个任务要用 Redis，总体设计里没有");
     assert!(f.run().await.is_err());
     // 架构师评估：改设计
     f.fake(WRITE_TEST, IMPLEMENT, "结论：改设计。方案：不用 Redis 就得改用例的时限");
@@ -561,7 +563,7 @@ async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_a
     assert!(view.tasks.is_empty(), "任务清单作废");
     assert!(!worktree.join("docs/任务/001-退款.md").exists());
     assert!(!std::fs::read_to_string(requirement()).unwrap().contains("批准："));
-    assert!(worktree.join("src/a.py").is_file(), "已有实现保留");
+    assert!(worktree.join("src/a.py").is_file() && worktree.join("docs/技术设计/缓存.md").is_file(), "已有实现保留");
     assert!(flow::reopen_design(&mut f.app, &f.project, "001").await.is_err(), "不在实施中不能再退回");
 
     // 重走：架构师改设计 → 测试改用例（已有实现，测试通过也合格）→ 批准并重新拆任务 → 三方核对

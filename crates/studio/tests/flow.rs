@@ -1675,3 +1675,24 @@ async fn the_whole_unit_suite_runs_without_numbered_cases() {
     assert_eq!(saved[lines]["done"], 7);
     assert!(saved.get(&slow).is_none(), "半路停下的不当成上次的结果");
 }
+
+/// 起草期间别的需求改了用例并合进主分支：不算这个需求改的。
+#[tokio::test]
+async fn cases_changed_by_another_requirement_are_not_recorded_here() {
+    let mut f = fixture();
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    let old = |body: &str| {
+        std::fs::create_dir_all(f.project.path.join("docs/用例")).unwrap();
+        std::fs::write(f.project.path.join("docs/用例/换货.md"), format!("# 换货\n\n## C-换货-001 可换货\n类型：单元　验证：自动\n\n{body}\n")).unwrap();
+        commit_all(&f.project.path, body);
+    };
+    old("七天内");
+    flow::create_requirement(&f.project, "退款", "M", "能退款").await.unwrap();
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &Roles::default()).await.unwrap();
+    old("十天内");
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &Roles::default()).await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "拆任务", "{}", view.error);
+    let line = view.requirement.content.lines().find(|l| l.starts_with("改动用例：")).unwrap().to_string();
+    assert_eq!(line, "改动用例：C-退款-001");
+}
