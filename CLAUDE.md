@@ -27,7 +27,7 @@ npm run tauri dev                                    # 开发运行（beforeDevC
 
 - 没有数据库。进度状态写在项目的需求文件里，只由系统改；其他视图从 `v2/events.jsonl` 读取时汇总。
 - 角色能改哪些文件是事后核对的（`role.rs`、`session.rs` 的 `Mode`）。
-- 内置 `agent-playbook` 副本（`crates/store/templates/agent-playbook/`）不在这里改：先改框架仓库（`~/Documents/agent-playbook`，改动要用户同意），再同步并更新 `scaffold.rs` 的版本和清单。
+- 内置 `agent-playbook` 副本（`crates/store/templates/agent-playbook/`）不在这里改：先改框架仓库（`~/Documents/agent-playbook/framework`，改动要用户同意），再同步并更新 `scaffold.rs` 的版本和清单。
 - 机器要检查的文档格式，要同时写进角色提示和项目模板，否则写文档的角色不知道。
 
 ## 约定
