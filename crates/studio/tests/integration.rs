@@ -247,7 +247,7 @@ async fn cases_are_tested_in_batches_by_feature_and_surface() {
     let asked = f.asked();
     assert_eq!(asked.len(), 4);
     assert!(asked[0].contains("照做，测完这一条马上恢复") && !asked[0].contains("判断不了"), "只让它报告看到什么，不让它下结论");
-    assert!(asked[0].contains("browser_read") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在本地产品里注册"));
+    assert!(asked[0].contains("browser_read") && !asked[0].contains("后端接口：") && asked[0].contains("改过的配置要恢复") && asked[0].contains("你自己在产品里注册"));
     assert!(asked[0].contains("普通标签页里的登录只拿来用") && asked[0].contains("在无痕标签页里注册和操作"), "登录是大家共用的，自己注册的要分开");
     assert!(asked[2].contains("http://admin.localhost:8088/") && asked[2].contains("提出人已经在这个浏览器里登录好"));
     assert!(asked[3].contains("后端接口：") && !asked[3].contains("browser_read"));
@@ -495,6 +495,61 @@ async fn two_roles_draft_the_manifest_and_you_confirm_it() {
     assert!(error.contains("运行不了") && error.contains("no-such-tool-crewforge"), "{error}");
     let view = integration::view(&f.app, &f.project).unwrap();
     assert!(view.ready && view.draft.is_some() && view.error.contains("运行不了"), "旧的还在用，新草稿留着");
+}
+
+/// 本机以外的环境：有没答的问题不能启用；域名确认过才测；结果和 bug 各环境分开。
+#[tokio::test]
+async fn another_environment_is_asked_about_confirmed_and_kept_apart() {
+    let mut f = fixture();
+    for up in ["up", "drill"] {
+        f.up(up);
+    }
+    let remote = json!({
+        "remote": true,
+        "environments": [{"name": "服务器整套", "ready": [{"name": "首页打得开", "http": "https://shop-test.example.invalid/"}]}],
+        "surfaces": [{"name": "用户端", "kind": "web", "environment": "服务器整套", "url": "https://shop-test.example.invalid/", "accounts": ["用户"]}],
+        "accounts": [{"name": "用户", "how": "register"}],
+        "cases": {"下单": ["用户端"]},
+        "skip": {"后台": "服务器上不动后台", "对账": "要查库"}
+    });
+    let mut unsure = remote.clone();
+    unsure["surfaces"][0]["url"] = json!("");
+    unsure["missing"] = json!(["服务器的网址是什么？"]);
+    let reply = |m: &Value| format!("整理好了。\n```json\n{m}\n```");
+    f.replies(&[reply(&unsure), reply(&unsure), reply(&remote), reply(&remote)]);
+    integration::draft(&mut f.app, &f.project, "测试服务器", "", &Deny, &Quiet).await.unwrap();
+    let view = integration::view(&f.app, &f.project).unwrap();
+    assert_eq!((view.draft_env.as_str(), view.draft.unwrap().missing.len()), ("测试服务器", 1), "查不到的拿来问");
+    assert!(integration::enable(&mut f.app, &f.project, &Quiet).await.unwrap_err().to_string().contains("没回答的问题"));
+    integration::draft(&mut f.app, &f.project, "测试服务器", "网址是 https://shop-test.example.invalid/", &Deny, &Quiet).await.unwrap();
+    let asked = f.asked();
+    assert!(asked[2].contains("上一版的草稿") && asked[2].contains("服务器的网址是什么") && asked[2].contains("本机环境的清单"), "{}", asked[2]);
+    integration::enable(&mut f.app, &f.project, &Quiet).await.unwrap();
+    assert!(f.project.path.join("integration-tests.测试服务器.json").exists());
+    let view = integration::view(&f.app, &f.project).unwrap();
+    assert!(view.ready && view.targets.len() == 1 && view.targets[0].unconfirmed.is_empty(), "启用时一起确认域名");
+
+    // 清单里换了域名：确认之前什么都不查、不测
+    let path = f.project.path.join("integration-tests.测试服务器.json");
+    std::fs::write(&path, std::fs::read_to_string(&path).unwrap().replace("shop-test.", "shop-other.")).unwrap();
+    commit(&f.project.path);
+    let there = Ask { env: "测试服务器".into(), ..all() };
+    let preview = integration::preview(&f.app, &f.project, &there).await.unwrap();
+    assert_eq!((preview.unconfirmed.clone(), preview.blocked.len()), (vec!["shop-other.example.invalid".to_string()], 0));
+    assert!(f.test(there.clone()).await.unwrap_err().to_string().contains("还没确认过"));
+    integration::confirm(&mut f.app, &f.project, "测试服务器").unwrap();
+    let preview = integration::preview(&f.app, &f.project, &there).await.unwrap();
+    assert!(preview.unconfirmed.is_empty() && preview.blocked.iter().any(|b| b.reason.contains("要查库")), "{:?}", preview.blocked);
+
+    // 本机通过的、提过的 bug，和这个环境互不影响
+    ai_test::accept(&mut f.app, &f.project, "", "C-下单-001").unwrap();
+    let on = |f: &Fixture, env: &str| cases::view_on(&f.app, &f.project, env).unwrap().groups.iter().flat_map(|g| &g.items).find(|c| c.id == "C-下单-001").unwrap().ai.result.clone();
+    assert_eq!((on(&f, "").as_str(), on(&f, "测试服务器").as_str()), ("通过", ""));
+    ai_test::accept(&mut f.app, &f.project, "测试服务器", "C-下单-001").unwrap();
+
+    integration::remove(&f.project, "测试服务器").await.unwrap();
+    assert!(!path.exists() && integration::view(&f.app, &f.project).unwrap().targets.is_empty());
+    assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
 }
 
 /// 网址检查用真的 HTTP：连不上和 5xx 不算，要登录的 401 算。

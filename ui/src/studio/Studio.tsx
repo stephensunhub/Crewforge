@@ -126,7 +126,6 @@ export default function Studio() {
   const [docs, setDocs] = useState<Docs | null>(null);
   const [listing, setListing] = useState<Listing | null>(null);
   const [standards, setStandards] = useState<Standards | null>(null);
-  const [cases, setCases] = useState<Cases | null>(null);
   /** 单元测试页看哪里的代码：空是主目录，否则是需求或对话 */
   const [unitPlace, setUnitPlace] = useState("");
   const [units, setUnits] = useState<UnitDetail | null>(null);
@@ -189,7 +188,10 @@ export default function Studio() {
   const terminalUsed = useRef(false);
   /** 手上这份文档清单属于哪个项目 */
   const docsOf = useRef("");
-  const wanted = { projectId, requirement, shown, tab, mode, workspace, unitPlace };
+  const [cases, setCases] = useState<Cases | null>(null);
+  /** 业务用例页看哪个环境，本机是空 */
+  const [testEnv, setTestEnv] = useState("");
+  const wanted = { projectId, requirement, shown, tab, mode, workspace, unitPlace, testEnv };
   const selection = useRef(wanted);
   selection.current = wanted;
 
@@ -226,7 +228,7 @@ export default function Studio() {
       const rules = at.tab === "规范" || at.shown.startsWith(STD) ? await api.projectStandards(at.projectId) : null;
       const history = rules ? await api.importHistory(at.projectId) : null;
       const upgrading = rules ? await api.upgrade(at.projectId) : null;
-      const caseView = at.tab === "测试" || at.shown.startsWith(CAS) ? await api.cases(at.projectId) : null;
+      const caseView = at.tab === "测试" || at.shown.startsWith(CAS) ? await api.cases(at.projectId, at.testEnv) : null;
       const unitDetail = at.shown === UNIT_PAGE ? await api.unitView(at.projectId, at.unitPlace).catch((e) => { if (!at.unitPlace) throw e; setUnitPlace(""); return null; }) : null;
       const bugList = at.tab === "测试" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
       const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
@@ -252,7 +254,7 @@ export default function Studio() {
     }
   }, []);
 
-  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, workspace, unitPlace, reload]);
+  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, workspace, unitPlace, testEnv, reload]);
 
   useEffect(() => {
     // 执行时事件很密，合并成最多每 300ms 读一次
@@ -309,7 +311,7 @@ export default function Studio() {
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
     setImporting(null); setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
-    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setUnits(null); setUnitPlace(""); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
+    setListing(null); setStandards(null); setImportHistory(null); setCases(null); setTestEnv(""); setUnits(null); setUnitPlace(""); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
@@ -801,8 +803,8 @@ export default function Studio() {
                     onStop={() => stop(UNIT_PICK)}
                     onDraft={(comment) => act(() => api.unitDraft(project.id, comment))}
                     onEnable={() => act(() => api.unitEnable(project.id))} /> : <div className="placeholder hint"><StateIcon name="spinner" label="加载中" spin /></div>)
-                : casPicked !== null ? cases && <CasesPage key={project.id} onBrowser={openInBrowser} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} onPreview={(scope, left) => api.aiPreview(project.id, scope, left)} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first))}
-                  onDraft={(comment) => act(() => api.integrationDraft(project.id, comment))} onEnable={() => act(() => api.integrationEnable(project.id))} onAccept={(id) => act(() => api.caseAccept(project.id, id))}
+                : casPicked !== null ? cases && <CasesPage key={project.id} onBrowser={openInBrowser} cases={cases} running={casesRunning} onOpenUnit={() => show(UNIT_PAGE)} onMigrate={(d) => { const m = migration(d); draftRequirement(m.name, m.goal); }} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} drafting={running(REVIEW)} env={testEnv} onEnv={setTestEnv} onPreview={(scope, left, env) => api.aiPreview(project.id, scope, left, env)} onConfirm={(env) => api.integrationConfirm(project.id, env)} onRemove={(env) => act(() => api.integrationRemove(project.id, env))} onRun={(scope, left, first) => runCasesLayer("ai", () => api.aiTest(project.id, scope, left, first, testEnv))}
+                  onDraft={(env, comment) => act(() => api.integrationDraft(project.id, env, comment))} onEnable={() => act(() => api.integrationEnable(project.id))} onAccept={(id) => act(() => api.caseAccept(project.id, id, testEnv))}
                   onStop={() => act(async () => { if (!await api.stop(project.id, AI_TEST)) throw "AI 测试还在准备工作区（或刚结束），稍等再点停止"; })} />
                 : stdPicked === IMPORT_RECORD ? importHistory && <ImportRecord key={project.id} view={importHistory} />
                 : stdPicked !== null ? standards && <StandardsPage key={`${project.id}/${shown}`} standards={standards} path={stdPicked} upgrade={upgrade} projectId={project.id} onGatesApplied={openChat} onGoScaffold={() => { setTab("总体设计"); setPage(""); setRightOpen(true); }} onError={fail} onPrepare={() => act(() => api.upgradePrepare(project.id))} onAccept={() => act(() => api.upgradeAccept(project.id))} onDiscard={() => act(() => api.upgradeDiscard(project.id))} />

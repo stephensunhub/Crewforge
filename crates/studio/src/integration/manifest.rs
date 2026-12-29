@@ -204,7 +204,7 @@ fn host(url: &str) -> Option<&str> {
     authority.split(':').next().filter(|h| !h.is_empty())
 }
 
-/// 只测本机：线上和测试服务器上测出来的问题说不清，还可能动到真的数据。
+/// 本机地址。本机环境的清单只能写这些；别的环境要写 `remote`，由提出人确认域名。
 pub fn is_local(url: &str) -> bool {
     host(url).is_some_and(|h| matches!(h, "localhost" | "127.0.0.1" | "::1") || h.ends_with(".localhost") || h.ends_with(".test"))
 }
@@ -399,6 +399,37 @@ mod tests {
         for (url, local) in [("http://admin.localhost:8088/", true), ("http://[::1]:80/", true), ("http://127.0.0.1", true), ("http://localhost.evil.com/", false), ("ftp://localhost/", false), ("", false)] {
             assert_eq!(is_local(url), local, "{url}");
         }
+    }
+
+    #[test]
+    fn a_remote_environment_is_https_web_only_and_says_what_it_leaves_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("docs/用例")).unwrap();
+        for f in ["退款", "对账"] {
+            std::fs::write(tmp.path().join(format!("docs/用例/{f}.md")), "").unwrap();
+        }
+        let good = json!({
+            "remote": true,
+            "environments": [{"name": "服务器", "ready": [{"name": "首页", "http": "https://shop.example.com/"}]}],
+            "surfaces": [{"name": "用户端", "kind": "web", "environment": "服务器", "url": "https://shop.example.com/"}],
+            "cases": {"退款": ["用户端"]},
+            "skip": {"对账": "要查库"}
+        });
+        let check = |v: &serde_json::Value| problems(&serde_json::from_value(v.clone()).unwrap(), tmp.path()).join("\n");
+        assert_eq!(check(&good), "");
+        assert_eq!(serde_json::from_value::<Manifest>(good.clone()).unwrap().hosts(), ["shop.example.com"]);
+        let mut bad = good.clone();
+        bad["surfaces"][0]["url"] = json!("http://shop.example.com/");
+        bad["environments"][0]["ready"][0] = json!({"name": "远程命令", "command": "ssh shop true"});
+        bad["skip"] = json!({});
+        let said = check(&bad);
+        for want in ["url 要写本机或 https地址", "只能用 http 检查", "没写在哪个端测：对账"] {
+            assert!(said.contains(want), "{want}\n{said}");
+        }
+        for name in ["", "本机", "a/b", "../x", " 前后空格 "] {
+            assert!(check_name(name).is_err(), "{name:?}");
+        }
+        assert!(check_name("测试服务器").is_ok());
     }
 
     #[test]

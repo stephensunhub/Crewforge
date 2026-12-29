@@ -4,7 +4,7 @@
 import { ifConfirmed } from "../confirm";
 import { useEffect, useState } from "react";
 import { Md, StateIcon } from "../common";
-import { ManifestCard, StartDialog, type AiScope } from "./Integration";
+import { ManifestCard, NewTarget, StartDialog, type AiScope } from "./Integration";
 import { OutcomeBar, OutcomeFilter, type Outcome } from "./Outcomes";
 import { Checks, duration } from "./Transcript";
 import type { AiPreview, BugItem, Cases, LegacyCases, ProjectCase } from "./types";
@@ -56,10 +56,10 @@ const NEVER = "没测过";
 /** 筛选用的键：空字符串留给“全部” */
 const outcomes = (items: { result: string }[]): Outcome[] => KINDS.map((k) => ({ ...k, key: k.key || NEVER, n: items.filter((c) => kindOf(c) === k.key).length }));
 
-export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept, onDraft, onEnable, onStop, onOpenUnit, onMigrate, onOpenRequirement, onBrowser }: {
-  cases: Cases; running: Running; /** 架构师或测试正在整理清单 */ drafting: boolean;
-  onPreview: (scope: AiScope, left: boolean) => Promise<AiPreview>; onRun: (scope: AiScope, left: boolean, first: boolean) => void;
-  /** 你看过了，这条算通过 */ onAccept: (id: string) => void; onDraft: (comment: string) => void; onEnable: () => void; onStop: () => void; onOpenUnit: () => void;
+export function CasesPage({ cases, env, onEnv, running, drafting, onPreview, onConfirm, onRemove, onRun, onAccept, onDraft, onEnable, onStop, onOpenUnit, onMigrate, onOpenRequirement, onBrowser }: {
+  cases: Cases; /** 看哪个环境的结果、在哪测；本机是空 */ env: string; onEnv: (env: string) => void; onConfirm: (env: string) => Promise<unknown>; onRemove: (env: string) => void; running: Running; /** 架构师或测试正在整理清单 */ drafting: boolean;
+  onPreview: (scope: AiScope, left: boolean, env: string) => Promise<AiPreview>; onRun: (scope: AiScope, left: boolean, first: boolean) => void;
+  /** 你看过了，这条算通过 */ onAccept: (id: string) => void; onDraft: (env: string, comment: string) => void; onEnable: () => void; onStop: () => void; onOpenUnit: () => void;
   /** 在浏览器里打开要登录的网页 */ onBrowser: (url: string) => void; /** 预填一个迁移需求 */ onMigrate: (doc: LegacyCases) => void; onOpenRequirement: (id: string) => void;
 }) {
   const [requirement, setRequirement] = useState("");
@@ -67,6 +67,7 @@ export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept
   const [kind, setKind] = useState("");
   /** 正在确认要不要开测的范围 */
   const [asking, setAsking] = useState<AiScope | null>(null);
+  const [creating, setCreating] = useState(false);
   /** 点开看正文的那一条 */
   const [picked, setPicked] = useState("");
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
@@ -80,9 +81,12 @@ export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept
   // 当时因为没有用例可跑而没跑成的：现在有了就过时了
   const last = cases.ai_last && !/没有要测的用例/.test(cases.ai_last.summary) ? cases.ai_last : null;
   const inScope = total.filter((c) => !requirement || c.requirements.includes(requirement));
-  const none = inScope.some((c) => c.kind === "集成" && c.verify === "自动") ? (cases.integration.ready ? "" : "先整理集成测试清单") : "这里没有要 AI 测的用例";
+  const ready = env ? cases.integration.targets.some((t) => t.name === env) : cases.integration.ready;
+  // 本机没有清单、别的环境有：切过去就能测
+  const unready = ready ? "" : env || !cases.integration.targets.length ? "先整理集成测试清单" : "本机没有清单，先在右上角换环境";
+  const none = inScope.some((c) => c.kind === "集成" && c.verify === "自动") ? unready : "这里没有要 AI 测的用例";
   const busy = running?.layer === "unit" ? "正在跑单元测试，等它结束" : running ? "正在跑集成测试" : "";
-  const table = { busy: busy || (cases.integration.ready ? "" : "先整理集成测试清单"), picked, onPick: setPicked, onAccept, onRun: (id: string) => setAsking({ case: id }), onOpenUnit };
+  const table = { busy: busy || unready, picked, onPick: setPicked, onAccept, onRun: (id: string) => setAsking({ case: id }), onOpenUnit };
   return (
     <>
       <div className="center-head">
@@ -98,6 +102,12 @@ export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept
               {cases.requirements.map((r) => <option key={r.id} value={r.id}>{r.id} {r.name}</option>)}
             </select>
           )}
+          {total.some((c) => c.kind === "集成") && <select value={env} onChange={(e) => e.target.value === "+" ? setCreating(true) : onEnv(e.target.value)} aria-label="测试环境" title="在哪个环境测，下面看的是它的结果">
+            <option value="">环境：本机</option>
+            {cases.integration.targets.map((t) => <option key={t.name} value={t.name}>环境：{t.name}</option>)}
+            <option value="+">＋ 新建环境…</option>
+          </select>}
+          {env && <button className="btn" disabled={!!busy} title={`删掉环境“${env}”的清单`} onClick={() => void ifConfirmed(`删掉测试环境“${env}”？\n\n删的是它的清单（会提交），测过的结果和 bug 留着。`, () => { onRemove(env); onEnv(""); })}><StateIcon name="x" /> 删掉环境</button>}
           <button className="btn primary" disabled={!!busy || !!none} onClick={() => setAsking(requirement ? { requirement } : {})} title={busy || none || AI_HINT}>
             <StateIcon name="bot" /> {requirement ? "让 AI 测这个需求" : "让 AI 测全部"}
           </button>
@@ -136,7 +146,8 @@ export function CasesPage({ cases, running, drafting, onPreview, onRun, onAccept
         })}
         {total.length > 0 && <div className="hint" style={{ marginTop: 12 }}>这里读主分支；还没合并的用例在对应的需求里看。</div>}
       </div>
-      {asking && <StartDialog what={asking.case ?? (asking.requirement ? `需求 ${asking.requirement}` : "全部")} scope={asking} onPreview={onPreview} onStart={(left, first) => { onRun(asking, left, first); setAsking(null); }} onClose={() => setAsking(null)} onBrowser={(url) => { setAsking(null); onBrowser(url); }} />}
+      {creating && <NewTarget onClose={() => setCreating(false)} onCreate={(name, about) => { setCreating(false); onDraft(name, about); }} />}
+      {asking && <StartDialog what={asking.case ?? (asking.requirement ? `需求 ${asking.requirement}` : "全部")} scope={asking} view={cases.integration} env={env} onEnv={onEnv} onConfirm={onConfirm} onPreview={onPreview} onStart={(left, first) => { onRun(asking, left, first); setAsking(null); }} onClose={() => setAsking(null)} onBrowser={(url) => { setAsking(null); onBrowser(url); }} />}
     </>
   );
 }
@@ -247,7 +258,7 @@ export function BugsPage({ bugs, fixing, onFix, onReopen, onOpenChat, onOpenRequ
                 <tr key={b.id} className="clickable" onClick={() => setOpen(open === b.id ? "" : b.id)} title="点开看现象和记录">
                   <td style={{ whiteSpace: "nowrap" }}>{b.id}</td>
                   <td>{b.name}</td>
-                  <td style={{ whiteSpace: "nowrap" }}>{b.case}</td>
+                  <td style={{ whiteSpace: "nowrap" }}>{b.case}{b.env && <div className="hint">{b.env}</div>}</td>
                   <td style={{ whiteSpace: "nowrap" }}>{b.fix && FIX_STATE[b.fix.state]
                     ? <><span className={`nav-state ${FIX_STATE[b.fix.state].tone}`}>{b.fix.state === "working" && <StateIcon name="spinner" label="正在改" spin />} {FIX_STATE[b.fix.state].label}</span>
                       <div><button className="link" onClick={(e) => { e.stopPropagation(); if (b.fix!.requirement) onOpenRequirement(b.fix!.requirement); else onOpenChat(); }}>{b.fix.requirement ? `去需求 ${b.fix.requirement}` : `去对话 ${b.fix.chat} 看`}</button></div></>

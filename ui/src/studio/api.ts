@@ -36,7 +36,7 @@ export const api = {
     invoke<Summary>("studio_create_requirement", { projectId, name, level, goal }),
   advance: (projectId: string, requirement: string) => invoke<void>("studio_advance", { projectId, requirement }),
   confirmSplit: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_split", { projectId, requirement, proposals: proposals ?? null }),
-  cases: (projectId: string) => invoke<Cases>("studio_cases", { projectId }),
+  cases: (projectId: string, env: string) => invoke<Cases>("studio_cases", { projectId, env }),
   /** 在主目录跑单元测试：给 case 只记这一条，给 requirement 记这个需求的，都不给是全部 */
   runAllCases: (projectId: string, scope: { requirement?: string; case?: string } = {}) => invoke<void>("studio_run_all_cases", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null }),
   confirmPrereq: (projectId: string, requirement: string, proposals?: Proposal[]) => invoke<Summary>("studio_confirm_prereq", { projectId, requirement, proposals: proposals ?? null }),
@@ -119,10 +119,12 @@ export const api = {
   chatConvert: (projectId: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, name }),
   respondApproval: (id: string, allow: boolean, answers?: Record<string, string>) => invoke<void>("studio_respond_approval", { id, allow, answers: answers ?? null }),
   /** 跑集成测试：把选中的集成用例交给测试角色，由 AI 逐条操作产品；和用例不一致就提 bug */
-  aiTest: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean, first: boolean) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left, first }),
-  aiPreview: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean) => invoke<AiPreview>("studio_ai_preview", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left }),
-  caseAccept: (projectId: string, id: string) => invoke<void>("studio_case_accept", { projectId, case: id }),
-  integrationDraft: (projectId: string, comment: string) => invoke<void>("studio_integration_draft", { projectId, comment }),
+  aiTest: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean, first: boolean, env: string) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left, first, env }),
+  aiPreview: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean, env: string) => invoke<AiPreview>("studio_ai_preview", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left, env }),
+  caseAccept: (projectId: string, id: string, env: string) => invoke<void>("studio_case_accept", { projectId, case: id, env }),
+  integrationDraft: (projectId: string, env: string, comment: string) => invoke<void>("studio_integration_draft", { projectId, env, comment }),
+  integrationConfirm: (projectId: string, env: string) => invoke<void>("studio_integration_confirm", { projectId, env }),
+  integrationRemove: (projectId: string, env: string) => invoke<void>("studio_integration_remove", { projectId, env }),
   integrationEnable: (projectId: string) => invoke<void>("studio_integration_enable", { projectId }),
   bugs: (projectId: string) => invoke<BugItem[]>("studio_bugs", { projectId }),
   /** 修复：把 bug 交给开发（对话模式），状态改成修复中 */

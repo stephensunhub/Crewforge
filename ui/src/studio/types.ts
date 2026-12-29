@@ -39,17 +39,25 @@ export interface IntegrationManifest {
   order?: string[];
   guides?: string[];
   rules?: string[];
+  /** 地址不在本机 */
+  remote?: boolean;
+  /** 这个环境不测的 → 原因 */
+  skip?: Record<string, string>;
+  /** 要你回答的问题 */
+  missing?: string[];
 }
-export interface IntegrationView { /** 项目里已经有清单 */ ready: boolean; error: string; draft: IntegrationManifest | null; compared: { left: string[]; explained: string; missing: string } | null }
+/** 本机以外的一个测试环境 */
+export interface TestTarget { name: string; urls: string[]; unconfirmed: string[] }
+export interface IntegrationView { /** 项目里已经有本机的清单 */ ready: boolean; targets: TestTarget[]; /** 草稿是哪个环境的，本机是空 */ draft_env: string; error: string; draft: IntegrationManifest | null; compared: { left: string[]; explained: string; missing: string } | null }
 /** 开测前给你确认的。blocked：测不了的和原因；logins：要先在浏览器里登录好的 */
-export interface AiPreview { batches: { feature: string; surfaces: string[]; count: number }[]; blocked: { count: number; reason: string; start: string[]; note: string }[]; logins: { surface: string; url: string; account: string }[] }
+export interface AiPreview { batches: { feature: string; surfaces: string[]; count: number }[]; blocked: { count: number; reason: string; start: string[]; note: string }[]; logins: { surface: string; url: string; account: string }[]; unconfirmed: string[] }
 export interface Cases { /** 正在测第几批 */ ai_batch: string; integration: IntegrationView;  groups: CaseGroup[]; requirements: { id: string; name: string }[]; error: string; unit_last: LastRun | null; ai_last: LastRun | null; /** 单元门禁运行的命令；没接入是空 */ unit_command: string; /** 导入的项目里还没迁过来的用例文档；新项目总是空的 */ legacy: LegacyCases[] }
 /** first、last：第一条和最后一条的原编号；requirement：已经有没做完的迁移需求时它的编号 */
 export interface LegacyCases { path: string; name: string; count: number; first: string; last: string; requirement: string }
 /** bug：AI 集成测试发现和用例不一致时提的。status：未修复 | 修复中 | 待验证 | 已关闭 */
 /** 修到哪了：working 正在改 | changed 改了还没合并 | unchanged 看过没改代码 | stopped 停下了 | requirement 由需求在修 */
 export interface BugFix { chat: string; requirement: string; state: string; answer: string }
-export interface BugItem { id: string; name: string; case: string; status: string; path: string; body: string; /** 修复中的才有 */ fix: BugFix | null }
+export interface BugItem { id: string; name: string; case: string; /** 在哪个环境发现的，本机是空 */ env: string; status: string; path: string; body: string; /** 修复中的才有 */ fix: BugFix | null }
 export interface View {
   summary: Summary;
   requirement: Doc;
