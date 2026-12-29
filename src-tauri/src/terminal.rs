@@ -12,7 +12,8 @@ use tauri::{AppHandle, Emitter};
 
 struct Open {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// 要写进去的内容，由这个终端自己的线程写
+    input: std::sync::mpsc::Sender<Vec<u8>>,
     killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
     pid: Option<u32>,
     /// 接管时占住的 (项目, 需求或对话)；终端关闭或退出就释放
@@ -71,9 +72,19 @@ impl Terminals {
         // 从端交给子进程后要关掉，否则它退出时读端收不到结束
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let mut writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        // 前台的命令不读输入时，写会一直等着。放在自己的线程里等，不能占着大家共用的锁：否则别的终端、关闭、整个应用都跟着卡住
+        let (input, waiting) = std::sync::mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            for data in waiting {
+                if writer.write_all(&data).and_then(|_| writer.flush()).is_err() {
+                    // 终端已经结束
+                    return;
+                }
+            }
+        });
         let id = uuid::Uuid::new_v4().to_string();
-        self.0.lock().unwrap().insert(id.clone(), Open { master: pair.master, writer, killer: child.clone_killer(), pid: child.process_id(), hold });
+        self.0.lock().unwrap().insert(id.clone(), Open { master: pair.master, input, killer: child.clone_killer(), pid: child.process_id(), hold });
         let (all, key) = (self.clone(), id.clone());
         std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
@@ -101,9 +112,9 @@ impl Terminals {
     }
 
     pub fn write(&self, id: &str, data: &str) -> Result<(), String> {
-        let mut all = self.0.lock().unwrap();
-        let open = all.get_mut(id).ok_or("终端已经关闭")?;
-        open.writer.write_all(data.as_bytes()).and_then(|_| open.writer.flush()).map_err(|e| e.to_string())
+        let all = self.0.lock().unwrap();
+        let open = all.get(id).ok_or("终端已经关闭")?;
+        open.input.send(data.as_bytes().to_vec()).map_err(|_| "终端已经关闭".to_string())
     }
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -166,6 +177,26 @@ mod tests {
         terminals.close_all();
         exited.recv_timeout(Duration::from_secs(15)).expect("关闭后 shell 和它起的命令要结束");
         assert!(terminals.write(&id, "x").is_err());
+    }
+
+    #[test]
+    fn pasting_while_nothing_reads_does_not_block_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let terminals = Terminals::default();
+        let (done, exited) = mpsc::channel::<()>();
+        let id = terminals.spawn("/bin/sh", dir.path(), 80, 24, None, |_, _| {}, move |_| { let _ = done.send(()); }).unwrap();
+        terminals.write(&id, "sleep 60\n").unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let (tell, finished) = mpsc::channel::<()>();
+        let (all, key) = (terminals.clone(), id.clone());
+        std::thread::spawn(move || {
+            all.write(&key, &"一行粘贴进来的文字\n".repeat(2000)).unwrap();
+            assert!(!all.holds("p", "001"));
+            all.close(&key);
+            let _ = tell.send(());
+        });
+        finished.recv_timeout(Duration::from_secs(10)).expect("写不进去时也要马上返回，还能关掉终端");
+        exited.recv_timeout(Duration::from_secs(15)).unwrap();
     }
 
     #[test]

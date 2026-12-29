@@ -281,7 +281,9 @@ export default function Studio() {
   }, []);
 
   // 记录里多了成条的内容，对应的“正在生成”就清掉
-  useEffect(() => { setLives({}); }, [entries.length, sesLog.entries.length]);
+  // 不能只看条数：明细多了以后，后端每加一条就去掉一条旧的
+  const newest = (all: Entry[]) => { const last = all[all.length - 1]; return last ? `${all.length}/${last.at}/${last.kind}` : ""; };
+  useEffect(() => { setLives({}); }, [newest(entries), newest(sesLog.entries)]);
 
   const [browserTurn, setBrowserTurn] = useState(0);
   const openTools = () => { setPage(""); setToolsOpen(true); if (window.innerWidth < NARROW) setLeftTucked(true); };
@@ -757,7 +759,7 @@ export default function Studio() {
               />
             ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>)
               : composing || (!detail && requirements.length === 0) ? (
-                <NewRequirement key={`${project.id}/${prefill.key}`} initial={prefill} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); setPrefill((old) => ({ key: old.key + 1, name: "", goal: "" })); openRequirement(made.id); })} />
+                <NewRequirement key={`${project.id}/${prefill.key}`} id={prefill.key} initial={prefill} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); setPrefill((old) => ({ key: old.key + 1, name: "", goal: "" })); openRequirement(made.id); })} />
               ) : detail ? (
                 <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}
@@ -924,9 +926,11 @@ function Dialogs({ dialog, onClose, onProject, onDone }: {
   const [folder, setFolder] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  /** 原来的规范读出来了；没读出来不能保存，会把它盖成空的 */
+  const [read, setRead] = useState(false);
 
   useEffect(() => {
-    if (dialog.kind === "standards") api.standards(dialog.company.id).then(setText, (e) => setError(String(e)));
+    if (dialog.kind === "standards") api.standards(dialog.company.id).then((old) => { setText(old); setRead(true); }, (e) => setError(String(e)));
   }, [dialog]);
 
   const submit = async () => {
@@ -944,13 +948,13 @@ function Dialogs({ dialog, onClose, onProject, onDone }: {
   };
 
   const title = { project: "新项目", standards: "公司工程规范" }[dialog.kind];
-  const ready = dialog.kind === "standards" || (name.trim() !== "" && (dialog.kind !== "project" || (parent !== "" && folder.trim() !== "")));
+  const ready = dialog.kind === "standards" ? read : (name.trim() !== "" && (dialog.kind !== "project" || (parent !== "" && folder.trim() !== "")));
 
   return (
     <Modal title={title} onClose={onClose} width={520}>
       <div className="form">
         {dialog.kind !== "standards" && <Field label="名称"><input autoFocus value={name} onChange={(e) => setName(e.target.value)} /></Field>}
-        {dialog.kind === "standards" && <Field label="工程规范" hint="最多 100 行、5000 字。只影响之后新建的项目。"><textarea rows={14} style={{ maxHeight: 360 }} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+        {dialog.kind === "standards" && <Field label="工程规范" hint="最多 100 行、5000 字。只影响之后新建的项目。"><textarea rows={14} style={{ maxHeight: 360 }} value={text} disabled={!read} onChange={(e) => setText(e.target.value)} /></Field>}
         {dialog.kind === "project" && <>
           <Field label="简介"><textarea value={text} onChange={(e) => setText(e.target.value)} placeholder="这个项目给谁用、解决什么问题" /></Field>
           <Field label="边界" hint="做什么、不做什么。和简介一起写进项目第一版 docs/范围.md，之后由角色维护。"><textarea value={scope} onChange={(e) => setScope(e.target.value)} placeholder={"做：…\n不做：…"} /></Field>

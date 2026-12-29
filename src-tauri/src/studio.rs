@@ -40,6 +40,9 @@ pub struct Approval {
     tool: String,
     input: serde_json::Value,
     reason: String,
+    /// 到达的先后：界面按它排，新来的在最后，不会把正要点的那张挤走
+    #[serde(skip)]
+    order: u64,
 }
 
 /// 人对一条审批的回应：允许、拒绝，或回答了提问（工具 AskUserQuestion）。
@@ -65,6 +68,8 @@ fn decide(tool: &str, input: &serde_json::Value, reply: Option<Reply>) -> Decisi
         Some(Reply::Deny) | None => Decision::Deny(if tool == "AskUserQuestion" { "提出人跳过了这个问题，请按你的判断继续，或在回复里直接写出问题".into() } else { "人类拒绝了该操作".into() }),
     }
 }
+
+static ARRIVED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Default)]
 struct Shared {
@@ -152,6 +157,7 @@ impl Approver for Host {
             tool: request.tool_name.clone(),
             input: request.input.clone(),
             reason: reason.to_string(),
+            order: ARRIVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         };
         self.studio.0.lock().unwrap().approvals.insert(approval.id.clone(), (approval, sender));
         self.notify();
@@ -222,6 +228,8 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
     let mut app = data()?;
     let target = if requirement == IMPORT { any_project(&app, &project_id)? } else { project(&app, &project_id)? };
     let key = (project_id.clone(), requirement.clone());
+    // 会出错的都放在登记“正在执行”之前：登记之后提前返回，就没有人来取消了
+    let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
     {
         let mut shared = studio.0.lock().unwrap();
         // 持有“正在执行”的锁时检查占用，和 studio_term_open 的检查互斥
@@ -234,7 +242,6 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
     }
     let host = Host { studio, handle, project_id, requirement };
     host.notify();
-    let keep_awake = settings::load(app.root()).map_err(text)?.keep_awake;
     keep_awake::set_enabled(keep_awake);
     tauri::async_runtime::spawn(async move {
         // 执行期间不让 Mac 空闲睡眠（设置里可关）
@@ -430,7 +437,9 @@ pub async fn studio_overview(studio: State<'_, Studio>) -> Result<Overview> {
     let app = data()?;
     let (approvals, running) = {
         let shared = studio.0.lock().unwrap();
-        (shared.approvals.values().map(|(a, _)| a.clone()).collect(), shared.running.clone())
+        let mut approvals: Vec<Approval> = shared.approvals.values().map(|(a, _)| a.clone()).collect();
+        approvals.sort_by_key(|a| a.order);
+        (approvals, shared.running.clone())
     };
     let projects = app.projects().map_err(text)?;
     Ok(Overview {
@@ -1484,9 +1493,14 @@ pub async fn studio_arch_compact(handle: AppHandle, studio: State<'_, Studio>, p
 
 /// 放弃还没合并的改动。
 #[tauri::command]
-pub async fn studio_arch_discard(studio: State<'_, Studio>, project_id: String) -> Result<()> {
-    if studio.0.lock().unwrap().running.contains(&(project_id.clone(), ARCH.to_string())) {
+pub async fn studio_arch_discard(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
+    let key = (project_id.clone(), ARCH.to_string());
+    if studio.0.lock().unwrap().running.contains(&key) {
         return Err("正在执行中，等它结束或先停止".into());
+    }
+    // 接管的终端里可能有还没提交的改动
+    if held(&handle, &key) {
+        return Err(HELD.into());
     }
     let mut app = data()?;
     let target = project(&app, &project_id)?;
@@ -1494,8 +1508,11 @@ pub async fn studio_arch_discard(studio: State<'_, Studio>, project_id: String) 
 }
 
 #[tauri::command]
-pub async fn studio_chat_close(studio: State<'_, Studio>, project_id: String) -> Result<()> {
+pub async fn studio_chat_close(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
     chat_idle(studio.inner(), &project_id)?;
+    if held(&handle, &(project_id.clone(), CHAT.to_string())) {
+        return Err(HELD.into());
+    }
     let mut app = data()?;
     let target = project(&app, &project_id)?;
     vibe::close(&mut app, &target).await.map_err(text)
@@ -1505,6 +1522,9 @@ pub async fn studio_chat_close(studio: State<'_, Studio>, project_id: String) ->
 #[tauri::command]
 pub async fn studio_chat_convert(handle: AppHandle, studio: State<'_, Studio>, project_id: String, name: String) -> Result<Summary> {
     chat_idle(studio.inner(), &project_id)?;
+    if held(&handle, &(project_id.clone(), CHAT.to_string())) {
+        return Err(HELD.into());
+    }
     let mut app = data()?;
     let target = project(&app, &project_id)?;
     let summary = vibe::convert(&mut app, &target, &name).await.map_err(text)?;

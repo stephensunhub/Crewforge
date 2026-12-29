@@ -1,6 +1,6 @@
 // 中间看需求的内容；右边是对话窗口：Spec（围绕一个需求）和 Vibe（小改动）。
 import { ifConfirmed } from "../confirm";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
 import { ModelPicker } from "./ModelPicker";
@@ -8,7 +8,7 @@ import { api } from "./api";
 import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
 import { Transcript, duration } from "./Transcript";
-import { TestProgress } from "./Progress";
+import { ProjectId, TestProgress } from "./Progress";
 import { HumanText } from "./HumanText";
 import { DecisionCard, DecisionsCard, type Answers, type Choice } from "./Question";
 import type { ArchDetail, Bulk, ChatDetail, Detail, Doc, Entry, Live, MapNode, Proposal } from "./types";
@@ -209,9 +209,15 @@ function Bubble({ from, children }: { from: string; children: ReactNode }) {
 type Attachment = { path: string; name: string; preview?: string };
 
 /** 输入框的草稿：文字和附件。full 是发出去的整段话：附件的路径写在文字后面，角色用 Read 读（只读工具自动放行）。 */
-function useDraft(initial = "") {
-  const [text, setText] = useState(initial);
-  const [files, setFiles] = useState<Attachment[]>([]);
+/** 按 key（项目 + 需求或对话）存在组件外面：切到别的页面再回来，没发出去的还在。只在内存里，关掉应用就没有了。 */
+const DRAFTS = new Map<string, { text: string; files: Attachment[] }>();
+function useDraft(key: string, initial = "") {
+  const [, redraw] = useState(0);
+  const read = () => DRAFTS.get(key) ?? { text: initial, files: [] };
+  const put = (change: (old: { text: string; files: Attachment[] }) => { text: string; files: Attachment[] }) => { DRAFTS.set(key, change(read())); redraw((n) => n + 1); };
+  const setText = (next: string | ((old: string) => string)) => put((d) => ({ ...d, text: typeof next === "string" ? next : next(d.text) }));
+  const setFiles = (next: Attachment[] | ((old: Attachment[]) => Attachment[])) => put((d) => ({ ...d, files: typeof next === "function" ? next(d.files) : next }));
+  const { text, files } = read();
   const full = files.length === 0 ? text : `${text.trimEnd()}\n\n附件（用 Read 查看）：\n${files.map((f) => `- ${f.path}`).join("\n")}`;
   return { text, setText, files, setFiles, full, empty: !text.trim() && files.length === 0, clear: () => { setText(""); setFiles([]); },
     /** 没发出去的放回来；这期间又写了别的，接在后面 */
@@ -284,7 +290,8 @@ function Composer({ draft, placeholder, onSubmit, children, disabled = false }: 
     getCurrentWebview().onDragDropEvent((ev) => {
       if (ev.payload.type !== "drop" || !root.current) return;
       const box = (root.current.parentElement ?? root.current).getBoundingClientRect();
-      const x = ev.payload.position.x / window.devicePixelRatio, y = ev.payload.position.y / window.devicePixelRatio;
+      // 类型叫 PhysicalPosition，但 macOS 上给的就是逻辑坐标（wry 直接取 draggingLocation），不能再除缩放
+      const { x, y } = ev.payload.position;
       if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) addPaths(ev.payload.paths);
     }).then((f) => { if (gone) f(); else off = f; });
     return () => { gone = true; off?.(); };
@@ -339,8 +346,8 @@ function Composer({ draft, placeholder, onSubmit, children, disabled = false }: 
 /** 需求名放进文件名，去掉不能用的字符。 */
 const nameFrom = (goal: string) => goal.split("\n")[0].replace(/[\\/:*?"<>|#\s]+/g, "").slice(0, 16);
 
-export function NewRequirement({ initial, onCreate }: { /** 预填的名称和目标，看过再提交 */ initial?: { name: string; goal: string }; onCreate: (name: string, level: string, goal: string) => Promise<unknown> | void }) {
-  const draft = useDraft(initial?.goal);
+export function NewRequirement({ id, initial, onCreate }: { /** 第几份新需求；建好一份就换一个，草稿跟着它 */ id: number; /** 预填的名称和目标，看过再提交 */ initial?: { name: string; goal: string }; onCreate: (name: string, level: string, goal: string) => Promise<unknown> | void }) {
+  const draft = useDraft(`${useContext(ProjectId)}/new/${id}`, initial?.goal);
   const goal = draft.full;
   const [name, setName] = useState(initial?.name ?? "");
   const [level, setLevel] = useState("M");
@@ -461,7 +468,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     const blocked = status === "实施中" ? view.tasks.find((t) => t.state === "阻塞") : undefined;
   const [role, setRole] = useState("架构师");
   const [handler, setHandler] = useState("开发");
-  const draft = useDraft();
+  const draft = useDraft(`${useContext(ProjectId)}/${view.summary.id}`);
   const comment = draft.full;
   const sending = useSending(draft, entries, running);
   // 看着用例时默认找测试，看着设计时找架构师
@@ -678,6 +685,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
 }
 
 /** 架构会话：项目级的基础设施和总体架构只在这里讨论和修改；一个会话一直续用，大了就压缩。 */
+/** 已经填进输入框的预填 */
+let prefilled = 0;
+
 export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, onSend, onAccept, onDiscard, onCompact }: {
   detail: ArchDetail;
   /** 项目里已经有总体设计 */
@@ -694,10 +704,11 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
   onCompact: () => void;
 }) {
   const { view, running } = detail;
-  const draft = useDraft(prefill.text);
+  const draft = useDraft(`${useContext(ProjectId)}/arch`);
   const message = draft.full;
   const sending = useSending(draft, entries, running, view.messages.length);
-  useEffect(() => { if (prefill.key > 0) draft.setText(prefill.text); }, [prefill.key]);
+  // 填过的不再填：切走再回来时，别用旧的预填盖掉正在写的
+  useEffect(() => { if (prefill.key > prefilled) { prefilled = prefill.key; draft.setText(prefill.text); } }, [prefill.key]);
   const send = async () => {
     if (running || draft.empty) return;
     await sending.submit(() => onSend(message));
@@ -752,7 +763,7 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
   onClearCaches: (dirs: string[]) => void;
 }) {
   const { view, running } = detail;
-  const draft = useDraft();
+  const draft = useDraft(`${useContext(ProjectId)}/${view.id || "vibe"}`);
   const message = draft.full;
   const sending = useSending(draft, entries, running, view.messages.length);
   const [name, setName] = useState("");

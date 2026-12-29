@@ -37,10 +37,6 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
     if (!view) return;
     const turn = ++latest.current;
     started.current = view;
-    if (id.current) await api.termClose(id.current).catch(() => undefined);
-    id.current = "";
-    view.reset();
-    setExited(false);
     try {
       fit.current?.fit();
       const opened = await api.termOpen(target.projectId, target.workspace, view.cols, view.rows, takeover);
@@ -49,12 +45,19 @@ export function TerminalPanel({ visible, projectId, workspace, label, resumable,
         await api.termClose(opened).catch(() => undefined);
         return;
       }
+      // 新的开好了才关旧的：开不成时（比如正在执行，不能接管），原来那个和里面跑着的命令还在
+      const old = id.current;
       id.current = opened;
+      view.reset();
+      setExited(false);
       setAt({ ...target, takeover });
+      if (old) await api.termClose(old).catch(() => undefined);
       view.focus();
       if (command) await api.termWrite(id.current, `${command}\r`);
     } catch (e) {
       onError(String(e));
+      // 没有能用的终端了：给出“重开”
+      if (!id.current) setExited(true);
     }
   }, [onError]);
 
