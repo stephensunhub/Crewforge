@@ -173,7 +173,7 @@ enum Action {
     Retest,
     TaskArchResume,
     TaskArchDecline,
-    Chat(String),
+    Chat(Role, String),
     ChatAccept,
     ArchSend(String),
     ArchAccept,
@@ -255,7 +255,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Retest => implement::retest(&mut app, &target, &id, &host, &host).await,
             Action::TaskArchResume => implement::resume_task_after_arch(&mut app, &target, &id, &host, &host).await,
             Action::TaskArchDecline => implement::decline_task_arch(&mut app, &target, &id, &host, &host).await,
-            Action::Chat(message) => vibe::send(&mut app, &target, &id, &message, &host, &host).await,
+            Action::Chat(role, message) => vibe::send(&mut app, &target, &id, role, &message, &host, &host).await,
             Action::ChatAccept => vibe::accept(&mut app, &target, &id, &host).await,
             Action::ArchSend(message) => arch::send(&mut app, &target, &message, &host, &host).await,
             Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
@@ -1473,24 +1473,24 @@ pub async fn studio_gates_apply(handle: AppHandle, studio: State<'_, Studio>, pr
     if gates.is_empty() {
         return Err("没有勾选要改的门禁".into());
     }
-    say(handle, studio.inner(), project_id, String::new(), "", gates::instruction_for(&review, &gates))
+    say(handle, studio.inner(), project_id, String::new(), "", Role::Developer, gates::instruction_for(&review, &gates))
 }
 
 #[tauri::command]
-pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String, requirement: String, message: String) -> Result<String> {
+pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String, requirement: String, role: String, message: String) -> Result<String> {
     if message.trim().is_empty() {
         return Err("请写下要说的话".into());
     }
-    say(handle, studio.inner(), project_id, chat, &requirement, message)
+    say(handle, studio.inner(), project_id, chat, &requirement, Role::parse(&role).map_err(text)?, message)
 }
 
 /// 在对话里说一句，返回对话编号；`chat` 为空时先开一条新的，挂在 `requirement` 下（空是普通对话）。
-fn say(handle: AppHandle, studio: &Studio, project_id: String, chat: String, requirement: &str, message: String) -> Result<String> {
+fn say(handle: AppHandle, studio: &Studio, project_id: String, chat: String, requirement: &str, role: Role, message: String) -> Result<String> {
     let mut app = data()?;
     let target = project(&app, &project_id)?;
     vibe::check_send(&app, &target, &chat, requirement).map_err(text)?;
     let chat = if chat.is_empty() { vibe::create(&mut app, &target, requirement).map_err(text)? } else { chat };
-    start(handle, studio.clone(), project_id, chat.clone(), Action::Chat(message))?;
+    start(handle, studio.clone(), project_id, chat.clone(), Action::Chat(role, message))?;
     Ok(chat)
 }
 
@@ -1498,12 +1498,12 @@ fn running_in(studio: &Studio, project_id: &str) -> Vec<String> {
     studio.0.lock().unwrap().running.iter().filter(|(p, _)| p == project_id).map(|(_, k)| k.clone()).collect()
 }
 
-/// 选对话用的引擎和模型（按项目记住，不改角色的配置）；引擎传空恢复跟随开发角色。
+/// 选对话里这个角色用的引擎和模型（按项目记住，不改“模型”页的配置）；引擎传空恢复跟随。
 #[tauri::command]
-pub async fn studio_chat_pick(project_id: String, engine: String, model: String) -> Result<()> {
+pub async fn studio_chat_pick(project_id: String, role: String, engine: String, model: String) -> Result<()> {
     let mut app = data()?;
     let target = project(&app, &project_id)?;
-    vibe::pick(&mut app, &target, &engine, &model).map_err(text)
+    vibe::pick(&mut app, &target, Role::parse(&role).map_err(text)?, &engine, &model).map_err(text)
 }
 
 #[tauri::command]

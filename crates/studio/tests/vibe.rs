@@ -28,6 +28,8 @@ impl Observer for Quiet {
 struct Fixture {
     /// 正在说的对话；空是下一句开新的
     chat: String,
+    /// 说给谁
+    role: Role,
     tmp: tempfile::TempDir,
     app: AppData,
     project: Project,
@@ -81,7 +83,7 @@ fn fixture(wired: bool) -> Fixture {
         write(dir, "tests/test_smoke.py", "import unittest\n\n\nclass Smoke(unittest.TestCase):\n    def test_ok(self):\n        pass\n");
         commit(dir, "接好检查");
     }
-    Fixture { chat: String::new(), tmp, app, project }
+    Fixture { chat: String::new(), role: Role::Developer, tmp, app, project }
 }
 
 impl Fixture {
@@ -105,7 +107,7 @@ impl Fixture {
             vibe::check_send(&self.app, &self.project, "", "")?;
             self.chat = vibe::create(&mut self.app, &self.project, "")?;
         }
-        vibe::send(&mut self.app, &self.project, &self.chat, message, &Deny, &Quiet).await
+        vibe::send(&mut self.app, &self.project, &self.chat, self.role, message, &Deny, &Quiet).await
     }
 
     /// 点 bug 的“修复”：新开一条对话去修。
@@ -123,6 +125,10 @@ impl Fixture {
 
     fn view(&self) -> vibe::View {
         vibe::view(&self.app, &self.project, &self.chat, "").unwrap()
+    }
+
+    fn developer(&self) -> vibe::RoleUse {
+        self.view().roles.into_iter().find(|r| r.key == "developer").unwrap()
     }
 
     fn main_has(&self, path: &str) -> bool {
@@ -525,21 +531,21 @@ async fn the_chat_can_use_its_own_engine_and_model() {
     let mut f = fixture(true);
     f.fake("printf '%s ' \"$@\" > \"$T/args\"", "好的");
     let roles = std::fs::read_to_string(f.app.root().join("roles.toml")).unwrap();
-    let view = f.view();
+    let view = f.developer();
     assert_eq!((view.pick.engine.as_str(), view.using.engine.as_str(), view.last_engine.as_str()), ("", "claude", ""), "默认跟随开发");
 
-    assert!(vibe::pick(&mut f.app, &f.project, "没有的", "").is_err());
-    vibe::pick(&mut f.app, &f.project, "claude", "haiku-x").unwrap();
+    assert!(vibe::pick(&mut f.app, &f.project, Role::Developer, "没有的", "").is_err());
+    vibe::pick(&mut f.app, &f.project, Role::Developer, "claude", "haiku-x").unwrap();
     f.send("改一下").await.unwrap();
     assert!(std::fs::read_to_string(f.tmp.path().join("args")).unwrap().contains("--model haiku-x"));
-    assert_eq!(f.view().last_engine, "claude");
+    assert_eq!(f.developer().last_engine, "claude");
     assert_eq!(std::fs::read_to_string(f.app.root().join("roles.toml")).unwrap(), roles, "不改角色的配置");
 
     // 结束对话后，下一个对话沿用；传空恢复跟随开发
     f.close().await;
-    assert_eq!(f.view().using, vibe::Pick { engine: "claude".into(), model: "haiku-x".into() });
-    vibe::pick(&mut f.app, &f.project, "", "忽略").unwrap();
-    assert_eq!((f.view().pick, f.view().using.model), (vibe::Pick::default(), String::new()));
+    assert_eq!(f.developer().using, vibe::Pick { engine: "claude".into(), model: "haiku-x".into() });
+    vibe::pick(&mut f.app, &f.project, Role::Developer, "", "忽略").unwrap();
+    assert_eq!((f.developer().pick, f.developer().using.model), (vibe::Pick::default(), String::new()));
 }
 
 /// 中途换厂商：新厂商的会话看不到之前说的，要把没见过的对话和已改的文件带过去；换回来时只带它没见过的那段。
@@ -558,7 +564,7 @@ async fn switching_engines_carries_what_the_new_session_has_not_seen() {
     // 选厂商时可执行文件按默认找，会找到真的 Codex；这里改开发角色的配置，换厂商后的交接是同一段逻辑
     let claude_roles = std::fs::read_to_string(f.app.root().join("roles.toml")).unwrap();
     std::fs::write(f.app.root().join("roles.toml"), format!("[developer]\nengine = \"codex\"\nprogram = \"{}\"\n", codex.display())).unwrap();
-    let view = f.view();
+    let view = f.developer();
     assert_eq!((view.using.engine.as_str(), view.last_engine.as_str()), ("codex", "claude"));
     f.send("第二句").await.unwrap();
     let seen = std::fs::read_to_string(t.join("codex-messages")).unwrap();
@@ -728,4 +734,46 @@ async fn a_chat_under_a_requirement_only_asks_until_it_is_done() {
     assert!(std::fs::read_to_string(&prompt).unwrap().contains("已经完成并合进主分支"), "规则变了要告诉它");
     f.send("再问一句").await.unwrap();
     assert!(!std::fs::read_to_string(&prompt).unwrap().contains("已经完成并合进主分支"), "说过的不重复");
+}
+
+/// 对话里先选说给谁：每个角色有自己的会话、模型和能改的范围；换角色时把它没见过的对话带过去。
+#[tokio::test]
+async fn a_chat_can_switch_roles() {
+    let mut f = fixture(true);
+    let t = f.tmp.path().display().to_string();
+    let save = format!("printf '%s' \"$line\" > '{t}/said'; printf '%s ' \"$@\" > '{t}/args'");
+    f.fake(&format!("{save}; {CHANGE}"), "写好了");
+    f.send("加一个函数").await.unwrap();
+    let said = || std::fs::read_to_string(format!("{t}/said")).unwrap();
+    let args = || std::fs::read_to_string(format!("{t}/args")).unwrap();
+
+    // 换成架构师：它的职责、它的模型，看得到之前的对话；改自己的文档照常合并
+    vibe::pick(&mut f.app, &f.project, Role::Architect, "claude", "opus-x").unwrap();
+    f.role = Role::Architect;
+    f.fake(&format!("{save}; echo '# 说明' > docs/说明.md"), "写了说明");
+    f.send("写个说明").await.unwrap();
+    assert!(args().contains("你是架构师") && args().contains("--model opus-x"), "{}", args());
+    assert!(said().contains("【提出人】加一个函数") && said().contains("【开发】写好了") && said().contains("提出人现在说：") , "{}", said());
+    assert!(f.main_has("docs/说明.md"), "{} {}", f.view().reason, f.view().error);
+    let view = f.view();
+    assert_eq!(view.role, "architect");
+    assert!(view.messages.iter().any(|m| m.from == "架构师"));
+    assert_eq!(f.developer().pick, vibe::Pick::default(), "只影响这个角色");
+
+    // 架构师改代码：不归它，还原；连着两次就都不留，不算超出小改动
+    let runs = f.runs();
+    f.fake("mkdir -p lib; echo 'x = 1' > lib/c.py; echo '改' >> docs/说明.md", "改了代码");
+    f.send("顺便改下代码").await.unwrap();
+    assert_eq!(f.runs(), runs + 2);
+    assert_eq!(f.view().status, vibe::OPEN);
+    assert!(!f.main_has("lib/c.py") && f.view().messages.iter().any(|m| m.from == "系统" && m.text.contains("换成对应的角色")));
+
+    // 换回开发：接着它原来的会话，补上没见过的；工作区是干净的，不会被上一个角色挡住
+    f.role = Role::Developer;
+    f.fake(&format!("{save}; echo '# 又改' >> src/a.py"), "好了");
+    f.send("接着改").await.unwrap();
+    assert!(said().contains("【架构师】写了说明") && !said().contains("【开发】写好了"), "{}", said());
+    let last = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "run_started").unwrap().data;
+    assert!(last["role"] == "developer" && last["resumed"] == true);
+    assert!(std::fs::read_to_string(f.project.path.join("src/a.py")).unwrap().contains("又改"), "{} {}", f.view().reason, f.view().error);
 }

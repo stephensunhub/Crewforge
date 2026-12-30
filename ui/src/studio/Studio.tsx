@@ -377,7 +377,7 @@ export default function Studio() {
   /** 说一句：正开着一条对话就接在里面，没有就新开一条 */
   const sayInChat = async (message: string) => {
     const [id, under] = mode === "vibe" && !archChat ? [chatId, chatFor] : ["", ""];
-    openChat(await api.chatSend(projectId, id, under, message), under);
+    openChat(await api.chatSend(projectId, id, under, "developer", message), under);
   };
   const openItem = (project: string, item: string) => {
     setInbox(false);
@@ -516,10 +516,10 @@ export default function Studio() {
   const openInBrowser = (url: string) => { openTool("browser"); void act(async () => { await api.browserGo(projectId, MINE, { kind: "new_tab", url }); setBrowserTurn((n) => n + 1); }); };
   const toolLabel = browserWorkspace ? (browserWorkspace.startsWith("v") ? `对话 ${browserWorkspace}` : `需求 ${browserWorkspace}`) : "项目主目录";
   const draftService = () => {
-    void act(async () => openChat(await api.chatSend(projectId, "", "", "在仓库根目录写 dev-service.json，让 Crewforge 能给每个工作区各自启动一份产品来调试网页。只写这一份，不改别的，除非端口写死了改不了。\n\n格式：{\"command\": \"…\", \"url\": \"http://127.0.0.1:{port}/\", \"ready_seconds\": 60}\n- command 是启动开发服务的命令，在仓库根目录运行，一直在前台，不能放到后台。\n- 端口由 Crewforge 分配：写成 {port}，环境变量 PORT 也是它。不能写死端口，被占用时要直接报错，不要自己换一个。\n- url 只能是本机地址，端口写 {port}。\n- 需要后端的，连本机已经在运行的那一份，或用项目自己的脚本一起启动。\n- 不用自己启动来试：我确认命令之后 Crewforge 会启动。\n\n写完告诉我启动命令是什么、要不要先装依赖或先启动别的服务。")));
+    void act(async () => openChat(await api.chatSend(projectId, "", "", "developer", "在仓库根目录写 dev-service.json，让 Crewforge 能给每个工作区各自启动一份产品来调试网页。只写这一份，不改别的，除非端口写死了改不了。\n\n格式：{\"command\": \"…\", \"url\": \"http://127.0.0.1:{port}/\", \"ready_seconds\": 60}\n- command 是启动开发服务的命令，在仓库根目录运行，一直在前台，不能放到后台。\n- 端口由 Crewforge 分配：写成 {port}，环境变量 PORT 也是它。不能写死端口，被占用时要直接报错，不要自己换一个。\n- url 只能是本机地址，端口写 {port}。\n- 需要后端的，连本机已经在运行的那一份，或用项目自己的脚本一起启动。\n- 不用自己启动来试：我确认命令之后 Crewforge 会启动。\n\n写完告诉我启动命令是什么、要不要先装依赖或先启动别的服务。")));
   };
   const draftMobile = () => {
-    void act(async () => openChat(await api.chatSend(projectId, "", "", "在仓库根目录写 dev-mobile.json，让 Crewforge 能给每个工作区各自编译手机应用，装进自己的 iOS 模拟器来调试。只写这一份，不改别的。\n\n格式：{\"dir\": \"手机应用的目录\", \"build\": \"…\", \"app\": \"编译出来的 .app\"}\n- dir 是手机应用在仓库里的目录，在根目录就写空的。\n- build 是编译出模拟器能用的包的命令，在 dir 里运行，要包括装依赖；用项目自己指定的工具版本（比如 .fvmrc）。只编译，不打开模拟器、不运行。\n- app 是编译好的 .app 的位置，相对 dir，比如 build/ios/iphonesimulator/Runner.app。\n- 不用自己编译来试：我确认命令之后 Crewforge 会编译。\n- 项目里没有 iOS 应用就不要写，直接告诉我。\n\n写完告诉我编译命令是什么、连哪个后端。")));
+    void act(async () => openChat(await api.chatSend(projectId, "", "", "developer", "在仓库根目录写 dev-mobile.json，让 Crewforge 能给每个工作区各自编译手机应用，装进自己的 iOS 模拟器来调试。只写这一份，不改别的。\n\n格式：{\"dir\": \"手机应用的目录\", \"build\": \"…\", \"app\": \"编译出来的 .app\"}\n- dir 是手机应用在仓库里的目录，在根目录就写空的。\n- build 是编译出模拟器能用的包的命令，在 dir 里运行，要包括装依赖；用项目自己指定的工具版本（比如 .fvmrc）。只编译，不打开模拟器、不运行。\n- app 是编译好的 .app 的位置，相对 dir，比如 build/ios/iphonesimulator/Runner.app。\n- 不用自己编译来试：我确认命令之后 Crewforge 会编译。\n- 项目里没有 iOS 应用就不要写，直接告诉我。\n\n写完告诉我编译命令是什么、连哪个后端。")));
   };
   const workspaceLabel = workspace ? (workspace.startsWith("v") ? "对话分支" : `需求 ${workspace} 的分支`) : "项目主目录";
 
@@ -533,8 +533,8 @@ export default function Studio() {
         entries={entries}
         live={lives[`${projectId}/${id}`] ?? QUIET}
         onStop={() => stop(id)}
-        onSend={(message) => act(async () => { const said = await api.chatSend(projectId, id, under, message); if (!id) openChat(said, under); })}
-        onPick={(engine, model) => act(() => api.chatPick(projectId, engine, model))}
+        onSend={(role, message) => act(async () => { const said = await api.chatSend(projectId, id, under, role, message); if (!id) openChat(said, under); })}
+        onPick={(role, engine, model) => act(() => api.chatPick(projectId, role, engine, model))}
         onAccept={() => act(() => api.chatAccept(projectId, id))}
         onClose={() => act(() => api.chatClose(projectId, id))}
         onClearCaches={(dirs) => act(() => api.clearCaches(projectId, id, dirs))}

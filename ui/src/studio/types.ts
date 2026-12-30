@@ -120,6 +120,8 @@ export interface Asking {
 export interface Bulk { dir: string; count: number; known: boolean }
 /** 左侧列表里的一条对话；需求完成后接着说的，id 就是需求号 */
 export interface Chat { id: string; requirement: string; title: string; status: string; closed: boolean; archived: boolean; error: string; last_at: number }
+/** pick：对话里单独选的，engine 为空是跟随“模型”页给这个角色的配置；using：下一次实际会用的；last_engine：它在这条对话里上次用的厂商 */
+export interface RoleUse { key: string; name: string; pick: { engine: string; model: string }; using: { engine: string; model: string }; last_engine: string }
 export interface ChatView {
   id: string;
   /** 挂在哪个需求下；普通对话是空 */
@@ -135,10 +137,10 @@ export interface ChatView {
   ready: boolean;
   protected: string[];
   diff: string;
-  /** 单独选的厂商和模型，engine 为空是跟随开发角色；using：下一次实际会用的；last_engine：这个对话上次用的厂商 */
-  pick: { engine: string; model: string };
-  using: { engine: string; model: string };
-  last_engine: string;
+  /** 上一句说给谁（角色键） */
+  role: string;
+  /** 能说给的角色，各自用哪家、哪个模型 */
+  roles: RoleUse[];
   /** 工作区里成批的缓存文件 */
   caches: Bulk[];
   /** 刚清掉缓存，还没接着做：写好的改动没提交 */

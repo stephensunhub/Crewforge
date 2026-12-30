@@ -1488,7 +1488,7 @@ async fn a_finished_requirement_can_be_talked_to_and_changed() {
     let before = last(&f, "session_ready");
 
     f.fake("exit 1", "printf '%s' \"$line\" > \"$T/prompt\"; echo '# 说明' >> src/a.py", "加好了");
-    vibe::send(&mut f.app, &f.project, "001", "加个注释", &Deny, &Quiet).await.unwrap();
+    vibe::send(&mut f.app, &f.project, "001", Role::Developer, "加个注释", &Deny, &Quiet).await.unwrap();
     // 续的会话里还留着“不能改测试和用例”的分工，要在话里写明不再适用
     let sent = std::fs::read_to_string(f.tmp.path().join("prompt")).unwrap();
     assert!(sent.contains("都不再适用") && sent.contains("加个注释"), "{sent}");
@@ -1500,7 +1500,7 @@ async fn a_finished_requirement_can_be_talked_to_and_changed() {
     assert_eq!((f.view().summary.status.as_str(), f.view().error.as_str()), ("完成", ""));
     vibe::archive(&mut f.app, &f.project, "001", true).await.unwrap();
     assert_eq!(vibe::archived_requirements(&f.app, &f.project).unwrap(), ["001"]);
-    vibe::send(&mut f.app, &f.project, "001", "再加一行", &Deny, &Quiet).await.unwrap();
+    vibe::send(&mut f.app, &f.project, "001", Role::Developer, "再加一行", &Deny, &Quiet).await.unwrap();
     assert!(vibe::archived_requirements(&f.app, &f.project).unwrap().is_empty(), "接着聊就放回列表");
     // 普通对话的编号不受需求号影响
     assert_eq!(vibe::create(&mut f.app, &f.project, "001").unwrap(), "v1");

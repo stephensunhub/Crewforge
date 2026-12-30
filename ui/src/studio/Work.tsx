@@ -771,9 +771,9 @@ export function VibeChat({ detail, goal, entries, live, onStop, onSend, onPick, 
   live: Live;
   onStop: () => void;
   /** 返回 false 是没发出去 */
-  onSend: (message: string) => Promise<boolean>;
-  /** 换厂商或模型；engine 传空恢复跟随开发角色 */
-  onPick: (engine: string, model: string) => void;
+  onSend: (role: string, message: string) => Promise<boolean>;
+  /** 换这个角色的厂商或模型；engine 传空恢复跟随 */
+  onPick: (role: string, engine: string, model: string) => void;
   onAccept: () => void;
   onClose: () => void;
   onConvert: (name: string) => void;
@@ -785,6 +785,9 @@ export function VibeChat({ detail, goal, entries, live, onStop, onSend, onPick, 
   const message = draft.full;
   const sending = useSending(draft, entries, running, view.messages.length);
   const [name, setName] = useState("");
+  // 接着上次那个角色说，可以换
+  const [role, setRole] = useState(view.role);
+  const roleName = view.roles.find((r) => r.key === role)?.name ?? "";
   const escalated = view.status === "需升级";
   const pending = view.status === "待审" || escalated;
   /** 已完成的需求在它的流程会话里接着说 */
@@ -794,7 +797,7 @@ export function VibeChat({ detail, goal, entries, live, onStop, onSend, onPick, 
   const locked = !view.ready;
   const send = async () => {
     if (locked || running || draft.empty) return;
-    await sending.submit(() => onSend(message));
+    await sending.submit(() => onSend(role, message));
   };
   return (
     <>
@@ -808,7 +811,7 @@ export function VibeChat({ detail, goal, entries, live, onStop, onSend, onPick, 
         {!flow && <div className="chat-intro hint">
           {view.read_only
             ? `需求 ${view.requirement} 还在流程里，这里只能问、不能改：看的是它分支上的内容。要改设计、用例或代码，到它的“流程会话”里说。会消耗模型额度。`
-            : <>一个开发会话直接改代码、测试和文档，检查通过就合进主分支；改了用例或检查配置时停下给你看。会消耗模型额度。
+            : <>先选说给谁：开发直接改代码、测试和文档，架构师只改设计和文档，测试只改用例和测试。检查通过就合进主分支；改了用例或检查配置时停下给你看。会消耗模型额度。
               {view.protected.length === 0 ? " 还没有登记高风险路径（quality-gates.json 的 protected），现在不会按路径拦截。" : ` 高风险路径：${view.protected.join("、")}。`}</>}
         </div>}
         {entries.length === 0
@@ -821,8 +824,8 @@ export function VibeChat({ detail, goal, entries, live, onStop, onSend, onPick, 
         {!running && <Caches found={view.caches} after="再说一句“继续”就接着做" onClear={onClearCaches} />}
         {!running && view.cleared && view.caches.length === 0 && (
           <div className="note warn">
-            缓存已经清掉。<b>写好的改动还没有提交，也没有合并。</b>点“继续”，开发确认后系统会提交、检查，通过了再合并；还想交代别的，就在下面直接说。
-            <div><button className="btn primary" onClick={() => void sending.submit(() => onSend("继续"), "继续")} title="让开发接着做"><StateIcon name="play" /> 继续</button></div>
+            缓存已经清掉。<b>写好的改动还没有提交，也没有合并。</b>点“继续”，角色确认后系统会提交、检查，通过了再合并；还想交代别的，就在下面直接说。
+            <div><button className="btn primary" onClick={() => void sending.submit(() => onSend(view.role, "继续"), "继续")} title="让它接着做"><StateIcon name="play" /> 继续</button></div>
           </div>
         )}
         {!running && view.diff && <Diff text={view.diff} />}
@@ -843,10 +846,10 @@ export function VibeChat({ detail, goal, entries, live, onStop, onSend, onPick, 
           <div className="hint">转成需求后走设计、用例、拆任务、核对，每步点继续；这里改过的代码不带过去。</div>
         </div>
       )}
-      <Composer draft={draft} onSubmit={send} disabled={locked} extra={!locked && <ModelPicker view={view} disabled={running} onPick={onPick} />} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这条对话要先转成需求或丢弃" : view.read_only ? "想问什么" : flow ? "需求已完成。接着说要改什么，开发直接改，检查通过就合并" : "说说要改什么"}>
+      <Composer draft={draft} onSubmit={send} disabled={locked} extra={!locked && <ModelPicker view={view} role={role} disabled={running} onRole={setRole} onPick={(engine, model) => onPick(role, engine, model)} />} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这条对话要先转成需求或丢弃" : view.read_only ? "想问什么" : `${flow ? "需求已完成。" : ""}${{ architect: "问架构师，或让它改设计和文档", tester: "问测试，或让它改用例和测试" }[role] ?? "说说要改什么，开发直接改"}，检查通过就合并`}>
         {view.id && (pending || !flow) && <button className="link" disabled={running} onClick={onClose} title={pending ? "丢弃并结束" : "结束对话"} aria-label={pending ? "丢弃并结束" : "结束对话"}><StateIcon name="x" /></button>}
         <span className="spacer" />
-        <button className="btn primary" disabled={locked || running || escalated || draft.empty} onClick={send} title="发给开发" aria-label="发给开发"><StateIcon name="send" /></button>
+        <button className="btn primary" disabled={locked || running || escalated || draft.empty} onClick={send} title={`发给${roleName}`} aria-label={`发给${roleName}`}><StateIcon name="send" /></button>
       </Composer>
     </>
   );

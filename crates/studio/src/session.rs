@@ -320,7 +320,9 @@ pub async fn run_as<A: Approver>(
     } else {
         prompt::first_message(&worktree, found.as_ref().map(|r| r.path.as_path()), task_line.as_deref(), instruction)
     };
+    let in_chat = prompt::chat_duty(role);
     let duty = match mode {
+        Mode::Normal if purpose == "vibe" => in_chat.as_str(),
         Mode::Vibe => prompt::VIBE_DUTY,
         Mode::Arch => prompt::ARCH_DUTY,
         Mode::Scaffold => prompt::SCAFFOLD_DUTY,

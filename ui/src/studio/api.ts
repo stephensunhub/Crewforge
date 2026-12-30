@@ -122,9 +122,9 @@ export const api = {
   /** chat 为空是还没说第一句的新对话，requirement 是它要挂的需求 */
   chat: (projectId: string, chat: string, requirement: string) => invoke<ChatDetail>("studio_chat", { projectId, chat, requirement }),
   /** 返回对话编号：chat 为空时新开一条 */
-  chatSend: (projectId: string, chat: string, requirement: string, message: string) => invoke<string>("studio_chat_send", { projectId, chat, requirement, message }),
-  /** 对话用的厂商和模型，按项目记住；engine 传空恢复跟随开发角色 */
-  chatPick: (projectId: string, engine: string, model: string) => invoke<void>("studio_chat_pick", { projectId, engine, model }),
+  chatSend: (projectId: string, chat: string, requirement: string, role: string, message: string) => invoke<string>("studio_chat_send", { projectId, chat, requirement, role, message }),
+  /** 对话里这个角色用的厂商和模型，按项目记住；engine 传空恢复跟随“模型”页 */
+  chatPick: (projectId: string, role: string, engine: string, model: string) => invoke<void>("studio_chat_pick", { projectId, role, engine, model }),
   chatAccept: (projectId: string, chat: string) => invoke<void>("studio_chat_accept", { projectId, chat }),
   chatClose: (projectId: string, chat: string) => invoke<void>("studio_chat_close", { projectId, chat }),
   chatConvert: (projectId: string, chat: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, chat, name }),
