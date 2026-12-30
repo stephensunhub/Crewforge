@@ -19,6 +19,9 @@ const purposes = (s: AgentSession) => [...new Set(s.runs.map((r) => r.purpose))]
 /** 会话的名字：它在做什么。 */
 export function sessionTitle(s: AgentSession): string {
   if (s.kind === "架构") return "架构会话（项目唯一）";
+  if (s.kind === "AI 测试") return "AI 集成测试";
+  if (s.kind === "整理") return "只读判断";
+  if (s.kind === "导入") return "导入项目";
   if (s.kind === "准备") return "旧的“项目准备”（已取消）";
   if (s.kind === "对话") return `对话 ${s.target}${s.bug ? ` · 修 ${s.bug}` : ""}`;
   const name = s.requirement_name ? ` ${s.requirement_name}` : "";
@@ -27,7 +30,7 @@ export function sessionTitle(s: AgentSession): string {
 
 /** 这个会话是哪种模式：对话是 Vibe，需求和任务是 Spec；架构会话和旧的另算 */
 function ModeTag({ kind }: { kind: string }) {
-  const [icon, name] = kind === "对话" ? ["bolt", "Vibe"] : kind === "架构" ? ["arch", "架构"] : kind === "需求" || kind === "任务" || kind === "整理" ? ["spec", "Spec"] : ["doc", "其他"];
+  const [icon, name] = kind === "对话" ? ["bolt", "Vibe"] : kind === "架构" ? ["arch", "架构"] : kind === "需求" || kind === "任务" ? ["spec", "Spec"] : kind === "AI 测试" ? ["flask", "测试"] : ["doc", "其他"];
   return <span className={`badge mode-tag mode-${name === "Vibe" ? "vibe" : name === "Spec" ? "spec" : "other"}`}><StateIcon name={icon} /> {name}</span>;
 }
 
@@ -54,7 +57,7 @@ export function SessionList({ sessions, picked, onPick }: { sessions: AgentSessi
   );
 }
 
-/** 中间：选中的会话说过的话；会话号、每一轮执行这些收在上面，点开看。entries 是 null 表示还在读。 */
+/** 对话窗口：选中的会话说过的话（只看，要接着说点右上角的按钮）；会话号、每一轮执行这些收在上面，点开看。entries 是 null 表示还在读。 */
 export function SessionPage({ session, entries, live, onJump, onResume }: { session: AgentSession | undefined; entries: Entry[] | null; live: Live; onJump: (s: AgentSession) => void; /** 接着某个对话聊 */ onResume: (chat: string) => void }) {
   // 打开时停在最新的一句；正在执行时，人没往上翻就跟着往下走
   const body = useRef<HTMLDivElement>(null);
@@ -63,7 +66,7 @@ export function SessionPage({ session, entries, live, onJump, onResume }: { sess
     if (follow.current && body.current) body.current.scrollTop = body.current.scrollHeight;
   }, [entries?.length, live.text.length, live.thinking.length]);
   if (!session) return <div className="placeholder"><h2>选一个会话</h2><div className="hint">左边是项目里所有 agent 会话，活跃的在最上面。</div></div>;
-  const jump = session.kind === "架构" ? "去总体设计" : session.kind === "对话" ? "继续这个对话" : session.kind === "准备" ? "" : `去需求 ${session.requirement}`;
+  const jump = session.kind === "架构" ? "去总体设计" : session.kind === "对话" ? "继续这个对话" : session.requirement ? "去流程会话" : "";
   const runs = [...session.runs].reverse();
   return (
     <>

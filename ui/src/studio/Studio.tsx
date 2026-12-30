@@ -52,7 +52,6 @@ const STD = "std:";
 /** 规范里的“开发流程”页 */
 const FLOW = "flow:";
 const OVR = "ovr:";
-const SES = "ses:";
 const CAS = "cas:";
 /** 测试标签里的“单元测试”页 */
 const UNIT_PAGE = "cas:#unit";
@@ -144,6 +143,8 @@ export default function Studio() {
   const [importHistory, setImportHistory] = useState<ImportView | null>(null);
   const [upgrade, setUpgrade] = useState<UpgradeView | null>(null);
   const [agentSessions, setAgentSessions] = useState<AgentSession[]>([]);
+  /** 会话标签里选中的会话；空是最上面那个 */
+  const [sesPicked, setSesPicked] = useState("");
   /** 会话页选中的会话说过的话；换了会话、新的还没读到时 id 对不上，不显示旧的 */
   const [sesLog, setSesLog] = useState<{ id: string; entries: Entry[] }>({ id: "", entries: [] });
   const [content, setContent] = useState<FileContent | null>(null);
@@ -199,7 +200,7 @@ export default function Studio() {
   const [cases, setCases] = useState<Cases | null>(null);
   /** 业务用例页看哪个环境，本机是空 */
   const [testEnv, setTestEnv] = useState("");
-  const wanted = { projectId, requirement, shown, tab, mode, chatId, chatFor, workspace, unitPlace, testEnv };
+  const wanted = { projectId, requirement, shown, tab, mode, chatId, chatFor, sesPicked, workspace, unitPlace, testEnv };
   const selection = useRef(wanted);
   selection.current = wanted;
 
@@ -228,8 +229,11 @@ export default function Studio() {
       const tree = docsOf.current !== at.projectId || !busy || at.shown.startsWith(DOC) ? await api.docs(at.projectId) : null;
       const [talks, shelved] = await Promise.all([api.chats(at.projectId), api.archivedRequirements(at.projectId)]);
       let talk = at.tab !== "总体设计" && at.mode === "vibe" ? await api.chat(at.projectId, at.chatId, at.chatFor) : null;
-      // 对话挂在需求下时，右边跟着看那个需求
-      const wantedRequirement = talk?.view.requirement || at.requirement;
+      const agents = at.tab === "会话" ? await api.sessions(at.projectId) : null;
+      const reading = agents?.find((s) => s.id === at.sesPicked) ?? agents?.[0];
+      const sesId = reading?.id ?? "";
+      // 对话挂在需求下、会话属于某个需求时，右边跟着看那个需求
+      const wantedRequirement = reading && (reading.requirement || talks.find((c) => c.id === reading.target)?.requirement) || talk?.view.requirement || at.requirement;
       const now = list.some((r) => r.id === wantedRequirement) ? wantedRequirement : list[list.length - 1]?.id ?? "";
       const found = now ? await api.requirement(at.projectId, now) : null;
       // 需求完成后，它的流程会话能接着说
@@ -244,9 +248,7 @@ export default function Studio() {
       const caseView = at.tab === "测试" || at.shown.startsWith(CAS) ? await api.cases(at.projectId, at.testEnv) : null;
       const unitDetail = at.shown === UNIT_PAGE ? await api.unitView(at.projectId, at.unitPlace).catch((e) => { if (!at.unitPlace) throw e; setUnitPlace(""); return null; }) : null;
       const bugList = at.tab === "测试" || at.shown.startsWith(BUG) ? await api.bugs(at.projectId) : null;
-      const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
-      const sesId = agents ? (at.shown.startsWith(SES) ? at.shown.slice(SES.length) : agents[0]?.id ?? "") : "";
-      const sesEntries = agents?.some((s) => s.id === sesId) ? await api.sessionTranscript(at.projectId, sesId) : [];
+      const sesEntries = sesId ? await api.sessionTranscript(at.projectId, sesId) : [];
       const thread = at.tab === "总体设计" ? ARCH : at.mode === "vibe" ? at.chatId : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
       const sessions = thread ? await api.resumable(at.projectId, thread) : [];
@@ -267,7 +269,7 @@ export default function Studio() {
     }
   }, []);
 
-  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, chatId, chatFor, workspace, unitPlace, testEnv, reload]);
+  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, chatId, chatFor, sesPicked, workspace, unitPlace, testEnv, reload]);
 
   useEffect(() => {
     // 执行时事件很密，合并成最多每 300ms 读一次
@@ -322,18 +324,18 @@ export default function Studio() {
 
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
-    setImporting(null); setRequirements([]); setDetail(null); setChat(null); setChats([]); setArchivedReqs([]); setMode("spec"); setChatId(""); setChatFor(""); setUnfolded(new Set([""])); setDocs(null); docsOf.current = "";
+    setImporting(null); setRequirements([]); setDetail(null); setChat(null); setChats([]); setArchivedReqs([]); setMode("spec"); setChatId(""); setChatFor(""); setSesPicked(""); setUnfolded(new Set([""])); setDocs(null); docsOf.current = "";
     setListing(null); setStandards(null); setImportHistory(null); setCases(null); setTestEnv(""); setUnits(null); setUnitPlace(""); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
   const nav = useNavHistory(
-    { page, projectId, requirement, shown, mode, chatId, chatFor },
-    (l) => l.page || `${l.projectId}/${l.requirement}/${l.shown}/${l.mode === "vibe" ? l.chatId || `+${l.chatFor}` : ""}`,
+    { page, projectId, requirement, shown, mode, chatId, chatFor, sesPicked },
+    (l) => l.page || `${l.projectId}/${l.requirement}/${l.shown}/${l.mode === "vibe" ? l.chatId || `+${l.chatFor}` : ""}/${l.sesPicked}`,
     (l) => {
       setPage(l.page); setInbox(false); setError(""); reveal();
       if (l.projectId !== selection.current.projectId) forget();
-      setProjectId(l.projectId); setRequirement(l.requirement); setShown(l.shown); setMode(l.mode); setChatId(l.chatId); setChatFor(l.chatFor); setComposing(false);
+      setProjectId(l.projectId); setRequirement(l.requirement); setShown(l.shown); setMode(l.mode); setChatId(l.chatId); setChatFor(l.chatFor); setSesPicked(l.sesPicked); setComposing(false);
     },
     (l) => !!l.page || overview.projects.some((p) => p.id === l.projectId),
   );
@@ -365,7 +367,7 @@ export default function Studio() {
   /** 打开一条对话；id 为空是开新的，挂在 under 这个需求下。右边正在看别的（bug、浏览器……）时不动它 */
   const openChat = (id: string, under = "") => {
     setPage(""); setError(""); setComposing(false); setRightOpen(true); unfold(under);
-    if (tab === "总体设计") setTab("需求");
+    if (tab === "总体设计" || tab === "会话") setTab("需求");
     if (mode !== "vibe" || id !== chatId || under !== chatFor) { setChat(null); setEntries([]); }
     setMode("vibe"); setChatId(id); setChatFor(under);
     if (under && under !== requirement) { setDetail(null); setRequirement(under); }
@@ -391,7 +393,8 @@ export default function Studio() {
   const newRequirement = () => { if (prefill.goal) setPrefill((old) => ({ key: old.key + 1, name: "", goal: "" })); setPage(""); setMode("spec"); setComposing(true); setRightOpen(true); };
   const pickTab = (next: Tab) => {
     setPage("");
-    if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(SES) || shown.startsWith(CAS))) setShown("req");
+    if (next === "需求" && (shown.startsWith(OVR) || shown.startsWith(CAS))) setShown("req");
+    if (next === "会话") { setShown("req"); setRightOpen(true); }
     if (next === "测试" && !shown.startsWith(CAS)) setShown(CAS);
     if (next === tab) setLeftOpen(!leftShown);
     else { setTab(next); setLeftOpen(true); reveal(); }
@@ -451,16 +454,17 @@ export default function Studio() {
   const [showArchived, setShowArchived] = useState(false);
   const archivedCount = chats.filter((c) => c.archived && c.id !== c.requirement).length + archivedReqs.length;
   const droppedCount = requirements.filter((r) => dropped(r.status)).length;
-  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !tidyPicked && !flowPicked && !shown.startsWith(OVR) && !shown.startsWith(SES);
+  const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !tidyPicked && !flowPicked && !shown.startsWith(OVR);
   const part = onRequirement ? shown : "req";
   const ovrPicked = shown.startsWith(OVR) ? shown.slice(OVR.length) : null;
-  const sesPicked = shown.startsWith(SES) ? shown.slice(SES.length) : null;
   const ovrReal = docs?.files.find((f) => f.path === OVERALL_PATH);
   /** 项目里还没有总体设计时，显示架构师写的、等你批准的草稿 */
   const ovrDraft = !ovrReal ? archDetail?.view.draft ?? undefined : undefined;
   const ovrFile = ovrReal ?? ovrDraft;
-  /** 从会话页跳到它关联的地方：需求、Vibe 对话或总体设计（架构会话） */
-  const session = agentSessions.find((s) => s.id === (sesPicked ?? agentSessions[0]?.id));
+  /** 从会话标签跳到它关联的地方：需求、Vibe 对话或总体设计（架构会话） */
+  const session = agentSessions.find((s) => s.id === sesPicked) ?? agentSessions[0];
+  /** 选中的会话属于哪个需求；不属于任何需求是空，右边就空白 */
+  const sesRequirement = session ? session.requirement || (chats.find((c) => c.id === session.target)?.requirement ?? "") : "";
   const jumpToSession = (s: AgentSession) => {
     if (s.kind === "架构") { setTab("总体设计"); setRightOpen(true); setPage(""); return; }
     setTab("需求");
@@ -764,14 +768,14 @@ export default function Studio() {
                   <span className={`nav-state ${standards.structure.ran && standards.structure.ok && !standards.structure.outdated ? "done" : "attention"}`}>{!standards.structure.ran ? <StateIcon name="circle" label="未运行" /> : standards.structure.ok ? (standards.structure.outdated ? <StateIcon name="alert" label="检查脚本可以更新" /> : <StateIcon name="check-circle" label="通过" />) : <><StateIcon name="alert" label={`${standards.structure.problems.length} 项问题`} />{standards.structure.problems.length}</>}</span>
                 </button>
               </> : <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>)
-              : tab === "会话" ? <SessionList sessions={agentSessions} picked={sesPicked ?? agentSessions[0]?.id ?? ""} onPick={(id) => show(SES + id)} />
+              : tab === "会话" ? <SessionList sessions={agentSessions} picked={session?.id ?? ""} onPick={(id) => { setSesPicked(id); setRightOpen(true); show("req"); }} />
               : listing ? <FileTree key={`${projectId}/${workspace}`} listing={listing} picked={filePicked} onOpen={(path, at = 0) => { setLine(at); show(FILE + path); }} onSearch={(query) => api.search(projectId, workspace, query)} /> : <div className="hint nav-empty"><StateIcon name="spinner" label="加载中" spin /></div>}
             </div>
           </aside>
         )}
         {chatShown && (
           <aside className="chat">
-            <div className="chat-head">
+            {tab !== "会话" && <div className="chat-head">
               {archChat ? (
                 <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? <StateIcon name="spinner" label="执行中" spin /> : "基础设施和总体架构"}</span></div>
               ) : <>
@@ -782,9 +786,12 @@ export default function Studio() {
                 {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)} title={`返回 ${detail.view.summary.id}`} aria-label={`返回 ${detail.view.summary.id}`}><StateIcon name="prev" /></button>}
               </div>
               </>}
-            </div>
+            </div>}
             {approvals}
-            {archChat ? (archDetail ? (
+            {tab === "会话" ? <SessionPage key={`${project.id}/${session?.id ?? ""}`} session={session} entries={sesLog.id === session?.id ? sesLog.entries : null}
+                    live={(session?.active && lives[`${project.id}/${session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession}
+                onResume={(id) => { setTab("需求"); pickChat(id, chats.find((c) => c.id === id)?.requirement ?? ""); }} />
+              : archChat ? (archDetail ? (
               <ArchChat
                 key={project.id}
                 detail={archDetail}
@@ -876,9 +883,7 @@ export default function Studio() {
                   : <div className="placeholder"><StateIcon name="spinner" label="加载中" spin /></div>)
                 : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
                 : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
-                : tab === "会话" ? <SessionPage key={`${project.id}/${session?.id ?? ""}`} session={session} entries={sesLog.id === session?.id ? sesLog.entries : null}
-                    live={(session?.active && lives[`${project.id}/${session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession}
-                onResume={(id) => { setTab("需求"); pickChat(id, chats.find((c) => c.id === id)?.requirement ?? ""); }} />
+                : tab === "会话" && onRequirement && (!sesRequirement || detail?.view.summary.id !== sesRequirement) ? null
                 : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
                 : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
                 : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} onFix={fixBug} onOpenChat={openChat} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onReopen={(id) => act(() => api.bugReopen(project.id, id))} onClose={(id) => act(() => api.bugClose(project.id, id))} />
@@ -898,7 +903,7 @@ export default function Studio() {
                 : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
                   : filePicked ? (
                     <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
-                  ) : mode === "vibe" && !archChat && !chatFor && !chat?.view.requirement ? null
+                  ) : tab !== "会话" && mode === "vibe" && !archChat && !chatFor && !chat?.view.requirement ? null
                   : detail ? <div className="req-pane">
                     <RequirementTree view={detail.view} picked={shown} onPick={openPart} />
                     <div className="center"><RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onOpenUnit={() => { if (unitPlace !== detail.view.summary.id) { setUnits(null); setUnitPlace(detail.view.summary.id); } setTab("测试"); show(UNIT_PAGE); }} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} /></div>

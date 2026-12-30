@@ -36,7 +36,7 @@ pub struct Session {
     pub role_name: String,
     pub engine: String,
     pub model: String,
-    /// 需求 | 任务 | 对话 | 架构 | 准备（已取消的旧功能）
+    /// 需求 | 任务 | 对话 | 架构 | 整理 | AI 测试 | 导入 | 准备（已取消的旧功能）
     pub kind: String,
     /// 执行对象：001、001-2、v1、arch
     pub target: String,
@@ -61,6 +61,10 @@ fn kind_of(target: &str) -> &'static str {
         "架构"
     } else if target == crate::session::REVIEW {
         "整理"
+    } else if target == crate::session::AI_TEST {
+        "AI 测试"
+    } else if target == crate::session::IMPORT || target == crate::session::IMPORT_CHECK {
+        "导入"
     } else if target == "prepare" {
         // 已经取消的旧“项目准备”功能留下的会话
         "准备"
@@ -224,4 +228,13 @@ pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<
     // 活跃的在最上面，其余按最近活动排
     sessions.sort_by(|a, b| b.active.cmp(&a.active).then(b.last_at.cmp(&a.last_at)));
     Ok(sessions)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_numbered_targets_belong_to_a_requirement() {
+        let kinds = ["012", "012-3", "v5", "arch", "review", "aitest", "import", "importcheck"].map(super::kind_of);
+        assert_eq!(kinds, ["需求", "任务", "对话", "架构", "整理", "AI 测试", "导入", "导入"]);
+    }
 }

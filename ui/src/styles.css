@@ -110,6 +110,12 @@ button[aria-busy="true"]::before { content: ""; display: inline-block; width: 12
 .ses-folder-head > .icon-btn { flex: none; width: 24px; height: 24px; opacity: 0; }
 .ses-folder-head:hover > .icon-btn, .ses-folder-head > .icon-btn:focus-visible { opacity: 1; }
 .ses-list .nav-item { padding-left: 30px; }
+/* 会话标签：对话窗口里看选中的会话 */
+.chat > .center-head { padding: 10px 14px; gap: 10px; border-bottom: 1px solid var(--line); }
+.chat > .center-head .center-title { flex: 1; }
+.chat > .center-head .center-title b { font-size: 14px; }
+.chat > .center-head .btn { white-space: nowrap; }
+.chat > .center-body { padding: 14px; }
 /* 归档、删除：指上去才出现，盖住时间 */
 .ses-line { position: relative; }
 .ses-line.dropped { opacity: .5; }
