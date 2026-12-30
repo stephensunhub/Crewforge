@@ -7,7 +7,7 @@ import { ModelPicker } from "./ModelPicker";
 import { api } from "./api";
 import { ROLE_ICON, StateIcon, Md } from "../common";
 import { MindMap, ViewToggle } from "./Docs";
-import { Transcript, duration } from "./Transcript";
+import { Mine, Transcript, duration } from "./Transcript";
 import { ProjectId, TestProgress } from "./Progress";
 import { HumanText } from "./HumanText";
 import { DecisionCard, DecisionsCard, type Answers, type Choice } from "./Question";
@@ -205,9 +205,10 @@ function Running({ entries, thread, onStop }: { entries: Entry[]; /** 需求或�
 }
 
 function Bubble({ from, children }: { from: string; children: ReactNode }) {
+  if (from === "你") return <Mine>{children}</Mine>;
   return (
-    <div className={`studio-message ${from === "你" ? "me" : ""}`}>
-      <div className="hint">{ROLE_ICON[from] ? <StateIcon name={ROLE_ICON[from]} label={from} /> : from}</div>
+    <div className={from === "系统" ? "told" : "say"}>
+      <div className="said-by"><span className={`who ${from === "系统" ? "system" : ""}`}>{ROLE_ICON[from] && <StateIcon name={ROLE_ICON[from]} />}{from === "系统" ? "Crewforge" : from}</span></div>
       {children}
     </div>
   );

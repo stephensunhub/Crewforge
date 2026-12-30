@@ -1,4 +1,4 @@
-// 执行记录：按对话来排。Crewforge（或你）说了什么、角色回复了什么直接看得到；中间的操作和思考合成一行，点开看明细。
+// 执行记录：按对话来排。你和 Crewforge 说的在右边，角色回复的在左边，都写明是谁；中间的操作和思考合成一行，点开看明细。
 import { useState, type ReactNode } from "react";
 import { Md, ROLE_ICON, StateIcon } from "../common";
 import type { AiCheck, Entry, Live } from "./types";
@@ -154,7 +154,16 @@ function humanPart(purpose: string, instruction: string): string | null {
   return at < 0 ? instruction : instruction.slice(at + mark.length);
 }
 
-/** 谁说的：名字、说给谁、什么时候。 */
+/** 你说的话：右边，橙色。 */
+export function Mine({ about, children }: { /** 说给谁、什么时候 */ about?: ReactNode; children: ReactNode }) {
+  return <div className="told mine"><div className="said-by"><span className="who me"><StateIcon name="person" />你</span>{about}</div>{children}</div>;
+}
+/** Crewforge 说的话：右边，灰色。 */
+function System({ about, children }: { about?: ReactNode; children: ReactNode }) {
+  return <div className="told"><div className="said-by"><span className="who system"><StateIcon name="bot" />Crewforge</span>{about}</div>{children}</div>;
+}
+
+/** 角色说的：名字、什么时候。 */
 function Who({ role, children }: { role: string; children?: ReactNode }) {
   return <div className="said-by"><span className={`who ${role}`}>{ROLE_ICON[role] && <StateIcon name={ROLE_ICON[role]} />}{ROLE[role] ?? role}</span>{children}</div>;
 }
@@ -212,12 +221,16 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
 
   const out: ReactNode[] = [];
   let steps: Item[] = [];
+  /** 连着的系统检查和提示，合成 Crewforge 的一段话 */
+  let notes: { key: string; at: number; body: ReactNode }[] = [];
   /** 刚才是谁在说：同一个角色接着说就不再重复名字 */
   let speaker = "";
   let role = "";
   const flush = (current = false) => {
     if (steps.length > 0) out.push(<Steps key={`steps-${steps[0].key}`} items={steps} results={results} running={current} />);
     steps = [];
+    if (notes.length > 0) out.push(<System key={`notes-${notes[0].key}`} about={<span className="hint">{clock(notes[0].at)}</span>}>{notes.map((n) => <div key={n.key}>{n.body}</div>)}</System>);
+    notes = [];
   };
   const say = (key: string, e: Entry, body: ReactNode) => {
     out.push(<div key={key} className={`say ${e.role}`}>{speaker !== e.role && <Who role={e.role}><span className="hint">{clock(e.at)}</span></Who>}{body}</div>);
@@ -229,6 +242,13 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
     const report = reportOf(e, results);
     if (!report && (["tool", "thinking", "omitted"].includes(e.kind) || e.kind === "approval" && e.data.by !== "human" && e.data.tool !== "AskUserQuestion")) {
       steps.push({ key, e });
+      continue;
+    }
+    if (e.kind === "check_end" || e.kind === "note") {
+      if (steps.length > 0) flush();
+      speaker = "";
+      notes.push({ key, at: e.at, body: e.kind === "note" ? <Md text={text(e.data.text)} compact />
+        : <span className={e.data.ok ? "" : "told-bad"}><StateIcon name={e.data.waiting ? "clock" : e.data.ok ? "check-circle" : "alert"} /> {text(e.data.what)}：{e.data.ok ? (e.data.waiting ? "轮到了" : "通过") : text(e.data.error) || "没通过"} · {duration(Number(e.data.duration_ms) || 0)}</span> });
       continue;
     }
     flush();
@@ -249,23 +269,21 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
         const human = humanPart(purpose, instruction);
         const to = <span className="hint">对{ROLE[e.role] ?? e.role}说 · {PURPOSE[purpose] ?? purpose} · {clock(e.at)}{text(e.data.model) && ` · ${text(e.data.model)}`}</span>;
         out.push(human !== null
-          ? <div key={key} className="studio-message me"><div className="said-by"><span className="who me"><StateIcon name="person" />你</span>{to}</div><HumanText text={human} /></div>
-          : <div key={key} className="told"><div className="said-by"><span className="who system"><StateIcon name="bot" />Crewforge</span>{to}</div><Folded value={instruction} /></div>);
+          ? <Mine key={key} about={to}><HumanText text={human} /></Mine>
+          : <System key={key} about={to}><Folded value={instruction} /></System>);
         break;
       }
       case "approval": out.push(<Approval key={key} e={e} />); break;
-      case "note": out.push(<div key={key} className="note ok" style={{ whiteSpace: "pre-wrap" }}>{text(e.data.text)}</div>); break;
-      case "check_end": out.push(<div key={key} className="hint">{e.data.waiting ? "" : "系统跑"}{text(e.data.what)}：{e.data.ok ? (e.data.waiting ? "轮到了" : "通过") : text(e.data.error) || "没通过"} · {duration(Number(e.data.duration_ms) || 0)}</div>); break;
       case "run_end": out.push(<Footer key={key} data={e.data} />); break;
     }
   }
   flush(running);
 
   return (
-    <>
+    <div className="talk">
       {out}
       {running && live.thinking && <details className="thinking" open><summary><StateIcon name="brain" label="思考中" spin /> 正在思考</summary><div>{live.thinking}</div></details>}
       {running && live.text && <div className={`say typing ${role}`}>{speaker !== role && role && <Who role={role} />}<Md text={live.text} compact /></div>}
-    </>
+    </div>
   );
 }
