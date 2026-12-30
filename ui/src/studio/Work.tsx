@@ -71,7 +71,7 @@ function Progress({ status, level }: { status: string; level: string }) {
   );
 }
 
-/** 左边树里选中的是需求的哪一项，给人看的名字。 */
+/** 右边目录里选中的是需求的哪一项，给人看的名字。 */
 export function itemName(view: Detail["view"], item: string): string {
   if (item === "design") return "设计";
   const id = item.slice(item.indexOf(":") + 1);
@@ -120,7 +120,7 @@ export function RequirementView({ detail, item, onPick, onOpenUnit, onImplementT
           return open && (
             <div className="studio-actions">
               <button className="btn primary" disabled={detail.running || waiting.length > 0} title={waiting.length ? `先做完依赖：${waiting.join("、")}` : "只执行这个任务"} aria-label="只执行这个任务" onClick={() => onImplementTask(task.id)}><StateIcon name="play" /> 只执行这个任务</button>
-              <span className="hint">也可以在左边“执行全部任务”，一次做完。</span>
+              <span className="hint">也可以在对话里“执行全部任务”，一次做完。</span>
             </div>
           );
         })()}
@@ -374,7 +374,7 @@ export function NewRequirement({ id, initial, onCreate }: { /** 第几份新需�
         <div className="chat-intro">
           <b>新需求</b>
           <div className="hint">说一句要做什么。每一步做完都停下，看过点“继续”才进入下一步：架构师写设计 → 测试写用例和测试 → 拆任务 → 三方核对 → 实现 → 测试 → 完成。会消耗模型额度。</div>
-          <div className="hint">小改动用上面的 Vibe，不用建需求。</div>
+          <div className="hint">小改动用左边的 Vibe，不用建需求。</div>
         </div>
       </Stream>
       <Composer draft={draft} placeholder="例如：支付后 7 天内可以全额退款" onSubmit={submit}>
@@ -390,7 +390,7 @@ export function NewRequirement({ id, initial, onCreate }: { /** 第几份新需�
   );
 }
 
-const section = (content: string, title: string) => content.split(/^## /m).find((s) => s.startsWith(title))?.slice(title.length).trim() ?? "";
+export const section = (content: string, title: string) => content.split(/^## /m).find((s) => s.startsWith(title))?.slice(title.length).trim() ?? "";
 
 /** 拆分建议：每一项可以改名称和目标，也可以去掉；至少留两项，只要一个就选“按一个需求写”。 */
 function SplitEditor({ proposals, onConfirm, onDecline, min = 2, confirmLabel = "按这个拆", confirmIcon = "branch", declineLabel = "按一个需求写" }: { proposals: Proposal[]; onConfirm: (items: Proposal[]) => void; onDecline: () => void; /** 至少留几项 */ min?: number; confirmLabel?: string; confirmIcon?: string; declineLabel?: string }) {
@@ -427,7 +427,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onChange, onFollowUp, onRetest, onDecide, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onChange, onRetest, onDecide, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -455,8 +455,6 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onReopenDesign: () => void;
   /** 任务拆了以后改需求：退回设计 */
   onChange: (change: string) => Promise<boolean>;
-  /** 完成的需求在它的基础上开新需求 */
-  onFollowUp: () => void;
   /** 阻塞的任务其实做完了：什么都不改，重跑测试 */
   onRetest: () => void;
   /** 逐条定完，带着决定接着做 */
@@ -581,13 +579,13 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     : status === "已拆分" ? ["已经拆成其他需求，这个到此为止。", null]
     : status === "已撤掉" ? ["这个需求已经撤掉，到此为止。原内容在 git 历史里（见需求文件）。", null]
     : status === "设计" ? ["需求建好了。下一步：架构师写设计。", act("继续：写设计", onAdvance)]
-    : status === "用例" ? ["设计写好了，在左边看。点继续就等于认可设计，下一步：测试写用例和测试代码（先让它们失败）。想改设计，直接在下面说。", act("继续：写用例和测试", onAdvance)]
-    : status === "拆任务" || status === "待批准" || status === "复核" ? ["用例和测试写好了，在左边看。点继续就等于认可设计、用例和测试，下一步：架构师拆任务，拆完三方核对。想改，直接在下面说。", act("继续：拆任务", onAdvance)]
-    : status === "核对" ? ["任务拆好了，在左边看。下一步：架构师、测试、开发一起核对总体设计、需求、设计、任务和用例（只看不改），都通过就进入任务就绪。想先改，直接在下面说。", act("继续：三方核对", onAdvance)]
+    : status === "用例" ? ["设计写好了，在右边看。点继续就等于认可设计，下一步：测试写用例和测试代码（先让它们失败）。想改设计，直接在下面说。", act("继续：写用例和测试", onAdvance)]
+    : status === "拆任务" || status === "待批准" || status === "复核" ? ["用例和测试写好了，在右边看。点继续就等于认可设计、用例和测试，下一步：架构师拆任务，拆完三方核对。想改，直接在下面说。", act("继续：拆任务", onAdvance)]
+    : status === "核对" ? ["任务拆好了，在右边看。下一步：架构师、测试、开发一起核对总体设计、需求、设计、任务和用例（只看不改），都通过就进入任务就绪。想先改，直接在下面说。", act("继续：三方核对", onAdvance)]
     : status === "核对有问题" ? [checkCard, null]
     : status === "待实施" ? (view.decisions
       ? [<><div>任务清单就绪。这是旧流程列出来的待定事项：<b>点继续只会开始实施，不会按它们去改用例。</b>要改的，先在下面写意见交给架构师或测试，改好再继续。</div><div className="note warn"><b>待提出人决定</b><Md text={view.decisions} compact /></div></>, act("看过待决定事项，继续：执行全部任务", onImplement)]
-      : ["任务清单就绪。点继续一次做完全部任务；也可以在左边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)])
+      : ["任务清单就绪。点继续一次做完全部任务；也可以在右边点开一个任务，只执行它。", act("继续：执行全部任务", onImplement)])
     : status === "测试" ? [view.merge_resolved
         ? <>把主分支并进来时有冲突，开发已按“主分支为准”解决（{view.merge_resolved.files.join("、")}）。下一步：跑全部测试，不过就让开发改，之后再请你看一次。</>
         : "任务都实现了，没有合并。下一步：跑全部测试，不过就让开发改。", act("继续：跑测试", onImplement)]
@@ -606,8 +604,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         ...fixChoices,
       ], recommended === "改用例" && newRules(assessment!.text) ? <div className="note warn"><b>改用例就是改业务规则，先看新规则再确认：</b><Md text={newRules(assessment!.text)} compact /></div> : null), reassess] : blocked.blocked.startsWith("不改架构就要改设计（架构师）：") ? [`任务 ${blocked.id} 阻塞了：${blocked.blocked}。可以退回设计：取消批准、任务清单作废（已有的实现保留），架构师改设计后重新写用例和测试、批准、拆任务、核对；也可以在下面写意见交给开发或测试。`,
         act("退回设计", onReopenDesign)]
-      : [decision(<>任务 {blocked.id} 阻塞了：<Md text={blocked.blocked} compact />怎么解开？</>, fixChoices), reassess]) : ["还有任务没做完，接着做（也可以在左边只做一个）。", act("继续：执行剩下的任务", onImplement)])
-    : status === "完成" ? ["全部任务已实现并合进主分支。要接着改：小改动用 Vibe，大一点的在它的基础上开新需求。", act("在此基础上改", onFollowUp)]
+      : [decision(<>任务 {blocked.id} 阻塞了：<Md text={blocked.blocked} compact />怎么解开？</>, fixChoices), reassess]) : ["还有任务没做完，接着做（也可以在右边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
 
   const send = async () => {
@@ -765,8 +762,10 @@ export function ArchChat({ detail, hasOverall, prefill, entries, live, onStop, o
   );
 }
 
-export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAccept, onClose, onConvert, onClearCaches }: {
+export function VibeChat({ detail, goal, entries, live, onStop, onSend, onPick, onAccept, onClose, onConvert, onClearCaches }: {
   detail: ChatDetail;
+  /** 已完成的需求：它的目标，显示在最前面 */
+  goal?: string;
   entries: Entry[];
   live: Live;
   onStop: () => void;
@@ -780,11 +779,15 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
   onClearCaches: (dirs: string[]) => void;
 }) {
   const { view, running } = detail;
-  const draft = useDraft(`${useContext(ProjectId)}/${view.id || "vibe"}`);
+  // 新对话的草稿按它要挂的需求分开存
+  const draft = useDraft(`${useContext(ProjectId)}/${view.id || `chat/${view.requirement}`}`);
   const message = draft.full;
   const sending = useSending(draft, entries, running, view.messages.length);
   const [name, setName] = useState("");
   const escalated = view.status === "需升级";
+  const pending = view.status === "待审" || escalated;
+  /** 已完成的需求在它的流程会话里接着说 */
+  const flow = view.id !== "" && view.id === view.requirement;
 
   // 还没有单元测试命令时不能用对话改：输入框保留但禁用，原因写在上面
   const locked = !view.ready;
@@ -800,10 +803,13 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
             这个项目还没有单元测试命令，现在不能用对话改。先在“总体设计”里按总体设计创建骨架需求，搭好测试框架后就能在这里直接说。
           </div>
         )}
-        <div className="chat-intro hint">
-          一个开发会话直接改代码、测试和文档，检查通过就合进主分支；改了用例或检查配置时停下给你看。会消耗模型额度。
-          {view.protected.length === 0 ? " 还没有登记高风险路径（quality-gates.json 的 protected），现在不会按路径拦截。" : ` 高风险路径：${view.protected.join("、")}。`}
-        </div>
+        {goal && <Bubble from="你"><HumanText text={goal} /></Bubble>}
+        {!flow && <div className="chat-intro hint">
+          {view.read_only
+            ? `需求 ${view.requirement} 还在流程里，这里只能问、不能改：看的是它分支上的内容。要改设计、用例或代码，到它的“流程会话”里说。会消耗模型额度。`
+            : <>一个开发会话直接改代码、测试和文档，检查通过就合进主分支；改了用例或检查配置时停下给你看。会消耗模型额度。
+              {view.protected.length === 0 ? " 还没有登记高风险路径（quality-gates.json 的 protected），现在不会按路径拦截。" : ` 高风险路径：${view.protected.join("、")}。`}</>}
+        </div>}
         {entries.length === 0
           ? view.messages.map((m, i) => <Bubble key={i} from={m.from === "人" ? "你" : m.from}>{m.from === "人" ? <HumanText text={m.text} /> : <Md text={m.text} compact />}</Bubble>)
           : <Transcript entries={entries} live={live} running={running} />}
@@ -836,8 +842,8 @@ export function VibeChat({ detail, entries, live, onStop, onSend, onPick, onAcce
           <div className="hint">转成需求后走设计、用例、拆任务、核对，每步点继续；这里改过的代码不带过去。</div>
         </div>
       )}
-      <Composer draft={draft} onSubmit={send} disabled={locked} extra={!locked && <ModelPicker view={view} disabled={running} onPick={onPick} />} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这个对话要先转成需求或丢弃" : "说说要改什么"}>
-        {view.id && <button className="link" disabled={running} onClick={onClose} title={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"} aria-label={view.status === "待审" || escalated ? "丢弃并结束" : "结束对话"}><StateIcon name="x" /></button>}
+      <Composer draft={draft} onSubmit={send} disabled={locked} extra={!locked && <ModelPicker view={view} disabled={running} onPick={onPick} />} placeholder={locked ? "还没有单元测试命令，先在总体设计里建骨架需求" : escalated ? "这条对话要先转成需求或丢弃" : view.read_only ? "想问什么" : flow ? "需求已完成。接着说要改什么，开发直接改，检查通过就合并" : "说说要改什么"}>
+        {view.id && (pending || !flow) && <button className="link" disabled={running} onClick={onClose} title={pending ? "丢弃并结束" : "结束对话"} aria-label={pending ? "丢弃并结束" : "结束对话"}><StateIcon name="x" /></button>}
         <span className="spacer" />
         <button className="btn primary" disabled={locked || running || escalated || draft.empty} onClick={send} title="发给开发" aria-label="发给开发"><StateIcon name="send" /></button>
       </Composer>

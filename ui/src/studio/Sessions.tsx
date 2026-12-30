@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef } from "react";
 import { PurposeIcon, Transcript } from "./Transcript";
 import type { AgentSession, Entry, Live } from "./types";
 
-const ago = (at: number) => {
+export const ago = (at: number) => {
   const s = Math.max(0, Math.round((Date.now() - at) / 1000));
   if (s < 60) return "刚刚";
   if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;

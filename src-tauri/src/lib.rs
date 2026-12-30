@@ -106,7 +106,7 @@ pub fn run() {
             studio::studio_arch_decline,
             studio::studio_reopen_design,
             studio::studio_change_requirement,
-            studio::studio_chat_reopen,
+            studio::studio_chats,
             studio::studio_chat,
             studio::studio_chat_send,
             studio::studio_chat_accept,

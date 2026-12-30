@@ -148,9 +148,9 @@ function Folded({ value }: { value: string }) {
 function humanPart(purpose: string, instruction: string): string | null {
   if (purpose !== "vibe" && purpose !== "arch") return null;
   if (instruction.startsWith("系统检查") || instruction.includes("。这些文件在对话里不能改（")) return null;
-  // 换了模型接手时，系统在人的话前面补了之前的对话
+  // 换了模型接手、对话挂在需求下时，系统在人的话前面补了要先知道的
   const mark = "\n\n提出人现在说：\n";
-  const at = instruction.startsWith("你接手一个进行到一半的对话") ? instruction.indexOf(mark) : -1;
+  const at = instruction.indexOf(mark);
   return at < 0 ? instruction : instruction.slice(at + mark.length);
 }
 

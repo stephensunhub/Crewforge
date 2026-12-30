@@ -110,6 +110,7 @@ const ICONS: Record<string, ReactNode> = {
   stopwatch: <path d="M8 14a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM8 9V6.5M6.5 2h3M8 2v2M12 4.5l.8-.8" />,
   "coin-avg": <><circle cx="8" cy="8" r="6" /><path d="M5 7.2c1-1 2-1 3 0s2 1 3 0M5 9.8c1-1 2-1 3 0s2 1 3 0" /></>,
   layers: <path d="M8 2l6 3-6 3-6-3zM2 8l6 3 6-3M2 11l6 3 6-3" />,
+  "folder-open": <path d="M2 12V4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H12a1 1 0 0 1 1 1v1M2 12l1.6-4.2a1 1 0 0 1 .9-.7h9a.6.6 0 0 1 .6.8L12.8 12.3a1 1 0 0 1-.9.7H3a1 1 0 0 1-1-1z" />,
   folder: <path d="M2 4.5a1 1 0 0 1 1-1h3.2l1.3 1.6H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />,
   download: <path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10" />,
   upload: <path d="M8 11V3M4.5 6.5 8 3l3.5 3.5M3 13.5h10" />,

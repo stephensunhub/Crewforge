@@ -118,8 +118,14 @@ export interface Asking {
 }
 /** 一个目录里成批多出来的文件；known：目录名是认得的缓存或构建产物 */
 export interface Bulk { dir: string; count: number; known: boolean }
+/** 左侧列表里的一条对话；需求完成后接着说的，id 就是需求号 */
+export interface Chat { id: string; requirement: string; title: string; status: string; closed: boolean; error: string; last_at: number }
 export interface ChatView {
   id: string;
+  /** 挂在哪个需求下；普通对话是空 */
+  requirement: string;
+  /** 需求还没完成：只能问，不能改 */
+  read_only: boolean;
   status: string;
   reason: string;
   error: string;

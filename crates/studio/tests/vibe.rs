@@ -26,6 +26,8 @@ impl Observer for Quiet {
 }
 
 struct Fixture {
+    /// 正在说的对话；空是下一句开新的
+    chat: String,
     tmp: tempfile::TempDir,
     app: AppData,
     project: Project,
@@ -79,7 +81,7 @@ fn fixture(wired: bool) -> Fixture {
         write(dir, "tests/test_smoke.py", "import unittest\n\n\nclass Smoke(unittest.TestCase):\n    def test_ok(self):\n        pass\n");
         commit(dir, "接好检查");
     }
-    Fixture { tmp, app, project }
+    Fixture { chat: String::new(), tmp, app, project }
 }
 
 impl Fixture {
@@ -99,11 +101,28 @@ impl Fixture {
     }
 
     async fn send(&mut self, message: &str) -> anyhow::Result<()> {
-        vibe::send(&mut self.app, &self.project, message, &Deny, &Quiet).await
+        if self.chat.is_empty() {
+            vibe::check_send(&self.app, &self.project, "", "")?;
+            self.chat = vibe::create(&mut self.app, &self.project, "")?;
+        }
+        vibe::send(&mut self.app, &self.project, &self.chat, message, &Deny, &Quiet).await
+    }
+
+    /// 点 bug 的“修复”：新开一条对话去修。
+    async fn fix_bug(&mut self, bug: &str) -> anyhow::Result<()> {
+        vibe::check_fix_bug(&self.app, &self.project, bug)?;
+        self.chat = vibe::create(&mut self.app, &self.project, "")?;
+        vibe::fix_bug(&mut self.app, &self.project, &self.chat, bug, &Deny, &Quiet).await
+    }
+
+    /// 结束对话；下一句开新的。
+    async fn close(&mut self) {
+        vibe::close(&mut self.app, &self.project, &self.chat).await.unwrap();
+        self.chat.clear();
     }
 
     fn view(&self) -> vibe::View {
-        vibe::view(&self.app, &self.project).unwrap()
+        vibe::view(&self.app, &self.project, &self.chat, "").unwrap()
     }
 
     fn main_has(&self, path: &str) -> bool {
@@ -151,29 +170,57 @@ async fn small_change_is_checked_and_merged_and_the_chat_continues() {
     assert_eq!(f.view().status, vibe::OPEN);
 }
 
+/// 几条对话各聊各的，随时切回去；结束过的再说一句就接着聊。
 #[tokio::test]
-async fn an_ended_chat_can_be_picked_up_again() {
+async fn chats_are_independent_and_an_ended_one_can_be_picked_up_again() {
     let mut f = fixture(true);
+    f.fake("true", "好");
     f.send("第一件事").await.unwrap();
-    let first = f.view().id;
-    vibe::close(&mut f.app, &f.project).await.unwrap();
-    assert_eq!(f.view().id, "");
+    let first = std::mem::take(&mut f.chat);
     f.send("第二件事").await.unwrap();
-    let second = f.view().id;
+    let second = f.chat.clone();
     assert_ne!(first, second);
+    let titles = |f: &Fixture| vibe::list(&f.app, &f.project).unwrap().into_iter().map(|c| c.title).collect::<Vec<_>>();
+    assert_eq!(titles(&f), ["第二件事", "第一件事"], "最近说过话的在前");
 
-    vibe::reopen(&mut f.app, &f.project, &first).unwrap();
-    assert_eq!(f.view().id, first);
+    f.chat = first.clone();
     f.send("接着第一件事").await.unwrap();
-    assert_eq!(f.view().id, first, "下一句话进接回来的对话");
-    assert!(f.view().messages.iter().any(|m| m.text == "第一件事"));
+    assert_eq!(f.view().messages.iter().filter(|m| m.from == "人").map(|m| m.text.as_str()).collect::<Vec<_>>(), ["第一件事", "接着第一件事"]);
+    assert_eq!(titles(&f), ["第一件事", "第二件事"]);
 
-    // 放到一边的那个没有结束，切得回去；再结束就真的结束
-    vibe::reopen(&mut f.app, &f.project, &second).unwrap();
-    assert_eq!(f.view().id, second);
-    vibe::close(&mut f.app, &f.project).await.unwrap();
-    assert_eq!(f.view().id, "");
-    assert!(vibe::reopen(&mut f.app, &f.project, "v99").is_err());
+    f.close().await;
+    assert!(vibe::list(&f.app, &f.project).unwrap().iter().find(|c| c.id == first).unwrap().closed);
+    f.chat = first.clone();
+    f.send("又想起来一点").await.unwrap();
+    assert!(!vibe::list(&f.app, &f.project).unwrap().iter().any(|c| c.closed));
+    // 接着的是原来的会话
+    let resumed = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "run_started").unwrap();
+    assert!(resumed.data["target"] == first.as_str() && resumed.data["resumed"] == true);
+
+    // 开了没说话的不列出来，编号也不会重复
+    let empty = vibe::create(&mut f.app, &f.project, "").unwrap();
+    assert_eq!(empty, "v3");
+    assert_eq!(titles(&f).len(), 2);
+    assert_eq!(vibe::create(&mut f.app, &f.project, "").unwrap(), "v4");
+    assert!(vibe::create(&mut f.app, &f.project, "099").is_err(), "没有这个需求");
+}
+
+/// 丢弃过的对话接着聊：没合并的改动不会跟着新的话混进主分支，另存在分支里。
+#[tokio::test]
+async fn discarded_changes_do_not_come_back() {
+    let mut f = fixture(true);
+    f.fake(&format!("{CHANGE}; mkdir -p docs/用例; printf '# 甲\\n' > docs/用例/甲.md"), "改好了");
+    f.send("加一条用例").await.unwrap();
+    assert_eq!(f.view().status, vibe::REVIEW, "{}", f.view().reason);
+    let chat = f.chat.clone();
+    f.close().await;
+    f.chat = chat;
+    assert_eq!(f.view().status, vibe::OPEN);
+    f.fake("mkdir -p src; echo 'y = 1' > src/c.py", "好了");
+    f.send("换个做法").await.unwrap();
+    assert!(f.main_has("src/c.py"), "{} {}", f.view().reason, f.view().error);
+    assert!(!f.main_has("src/a.py") && !f.main_has("docs/用例/甲.md"));
+    assert!(git(&f.project.path, &["branch"]).contains("丢弃"));
 }
 
 #[tokio::test]
@@ -202,7 +249,7 @@ async fn unhandled_docs_block_the_merge() {
 
     // 丢弃后开新对话；它的产品服务和浏览器数据一起清掉
     let service = running::start(f.app.root(), &f.project.path, &view.id, 41932).await;
-    vibe::close(&mut f.app, &f.project).await.unwrap();
+    f.close().await;
     service.assert_stopped();
     assert_eq!(f.view().id, "");
     // 第一次没过、第二次改对了，照常合并
@@ -227,16 +274,17 @@ async fn high_risk_paths_only_go_through_a_requirement() {
     assert_eq!(view.status, vibe::ESCALATE);
     assert!(view.reason.contains("高风险路径：src/pay.py"), "{}", view.reason);
     assert!(!f.main_has("src/pay.py"));
-    assert!(vibe::accept(&mut f.app, &f.project, &Quiet).await.is_err());
+    assert!(vibe::accept(&mut f.app, &f.project, &f.chat, &Quiet).await.is_err());
 
     let service = running::start(f.app.root(), &f.project.path, &view.id, 41933).await;
-    let summary = vibe::convert(&mut f.app, &f.project, "支付调整").await.unwrap();
+    let summary = vibe::convert(&mut f.app, &f.project, &f.chat, "支付调整").await.unwrap();
     service.assert_stopped();
     assert_eq!((summary.level.as_str(), summary.status.as_str()), ("高风险", "设计"));
     let requirement = flow::view(&f.app, &f.project, &summary.id).unwrap().requirement.content;
     assert!(requirement.contains("- 改一下支付 ## 目标") && requirement.contains("vibe/1"), "{requirement}");
     assert!(!f.main_has("src/pay.py"), "对话里的代码不带过去");
-    assert_eq!(f.view().id, "");
+    assert!(vibe::list(&f.app, &f.project).unwrap()[0].closed);
+    assert_eq!(f.view().status, vibe::OPEN);
 }
 
 #[tokio::test]
@@ -250,7 +298,7 @@ async fn changed_cases_wait_for_a_look() {
     assert_eq!(view.cases, ["docs/用例/退款.md"]);
     assert!(!f.main_has("src/a.py"));
 
-    vibe::accept(&mut f.app, &f.project, &Quiet).await.unwrap();
+    vibe::accept(&mut f.app, &f.project, &f.chat, &Quiet).await.unwrap();
     assert_eq!(f.view().status, vibe::OPEN);
     assert!(f.main_has("src/a.py") && f.main_has("docs/用例/退款.md"));
 }
@@ -283,28 +331,29 @@ async fn fixing_a_bug_hands_it_to_the_developer_and_moves_its_status() {
     write(&dir, "docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n点了退款按钮没反应\n");
     write(&dir, "docs/bug/B002-金额不对.md", "# B002 金额不对\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n金额少了一分\n");
     commit(&dir, "用例和 bug");
-    let status = |id: &str| bugs::view(&f.project).unwrap().into_iter().find(|b| b.id == id).unwrap().status;
+    let shop = f.project.clone();
+    let status = |id: &str| bugs::view(&shop).unwrap().into_iter().find(|b| b.id == id).unwrap().status;
 
     // 修复：交给开发，带着用例原文和现象；检查通过合并后是待验证
     let prompt = f.tmp.path().join("prompt");
     f.fake(&format!("printf '%s' \"$line\" > '{}'; {CHANGE}", prompt.display()), "改好了");
-    vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.unwrap();
+    f.fix_bug("B001").await.unwrap();
     let sent = std::fs::read_to_string(&prompt).unwrap();
     assert!(sent.contains("修复 B001") && sent.contains("点退款按钮后看到已退款") && sent.contains("点了退款按钮没反应"), "{sent}");
     assert!(f.main_has("src/a.py"), "检查通过照常合并");
     assert_eq!(status("B001"), bugs::VERIFY);
     assert!(std::fs::read_to_string(dir.join("docs/bug/B001-退款没反应.md")).unwrap().contains("修改已合并"));
-    assert!(vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.is_err(), "待验证的不能再交");
-    vibe::close(&mut f.app, &f.project).await.unwrap();
+    assert!(f.fix_bug("B001").await.is_err(), "待验证的不能再交");
+    f.close().await;
     assert_eq!(status("B001"), bugs::VERIFY, "合并过的，关对话不退回");
 
     // 另一个：开发没改好、对话被关掉，退回未修复
     f.fake(UNMAPPED, "完成");
-    vibe::fix_bug(&mut f.app, &f.project, "B002", &Deny, &Quiet).await.unwrap();
+    f.fix_bug("B002").await.unwrap();
     assert_eq!(status("B002"), bugs::FIXING);
-    let fix = bugs::view_in(&f.app, &f.project, false).unwrap().into_iter().find(|b| b.id == "B002").unwrap().fix.unwrap();
+    let fix = bugs::view_in(&f.app, &f.project, &[]).unwrap().into_iter().find(|b| b.id == "B002").unwrap().fix.unwrap();
     assert!(fix.state == "changed" && !fix.answer.is_empty(), "改了但没合并：{fix:?}");
-    vibe::close(&mut f.app, &f.project).await.unwrap();
+    f.close().await;
     assert_eq!(status("B002"), bugs::OPEN);
 
     // 人手动关闭
@@ -322,13 +371,13 @@ async fn a_bug_the_developer_left_alone_says_so() {
     let dir = f.project.path.clone();
     write(&dir, "docs/bug/B001-误报.md", "# B001 误报\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n其实没问题\n");
     commit(&dir, "bug");
-    let fix = |f: &Fixture, running: bool| bugs::view_in(&f.app, &f.project, running).unwrap()[0].fix.clone();
-    assert!(fix(&f, false).is_none(), "没交出去的没有");
+    let fix = |f: &Fixture, running: &[String]| bugs::view_in(&f.app, &f.project, running).unwrap()[0].fix.clone();
+    assert!(fix(&f, &[]).is_none(), "没交出去的没有");
     f.fake("true", "实现和用例一致，不用改");
-    vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.unwrap();
-    let found = fix(&f, false).unwrap();
+    f.fix_bug("B001").await.unwrap();
+    let found = fix(&f, &[]).unwrap();
     assert_eq!((found.chat.as_str(), found.state.as_str(), found.answer.as_str()), ("v1", "unchanged", "实现和用例一致，不用改"));
-    assert_eq!(fix(&f, true).unwrap().state, "working");
+    assert_eq!(fix(&f, &["v1".to_string()]).unwrap().state, "working");
     let session = |f: &Fixture| sessions::list(&f.app, &f.project, &[]).unwrap().into_iter().find(|s| s.kind == "对话").unwrap();
     assert_eq!(session(&f).bug, "B001");
 
@@ -341,8 +390,8 @@ async fn a_bug_the_developer_left_alone_says_so() {
 
     // 再交一次，执行出错：写明停下了和原因
     f.fake("exit 1", "");
-    vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.unwrap_err();
-    let found = fix(&f, false).unwrap();
+    f.fix_bug("B001").await.unwrap_err();
+    let found = fix(&f, &[]).unwrap();
     assert!(found.state == "stopped" && !found.answer.is_empty(), "{found:?}");
 }
 
@@ -355,17 +404,15 @@ async fn a_bug_whose_fix_is_too_big_goes_on_with_the_requirement() {
     write(&dir, "docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n点了退款按钮没反应\n");
     write(&dir, "docs/bug/B002-金额不对.md", "# B002 金额不对\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n金额少了一分\n");
     commit(&dir, "用例和 bug");
-    let status = |id: &str| bugs::view(&f.project).unwrap().into_iter().find(|b| b.id == id).unwrap().status;
+    let shop = f.project.clone();
+    let status = |id: &str| bugs::view(&shop).unwrap().into_iter().find(|b| b.id == id).unwrap().status;
 
     f.fake("true", "需要转 spec：用例本身走不通");
-    vibe::fix_bug(&mut f.app, &f.project, "B001", &Deny, &Quiet).await.unwrap();
+    f.fix_bug("B001").await.unwrap();
     assert_eq!(f.view().status, vibe::ESCALATE);
-    // 对话需升级时话发不出去：不能再交 bug，也不改它的状态
-    assert!(vibe::fix_bug(&mut f.app, &f.project, "B002", &Deny, &Quiet).await.is_err());
-    assert_eq!(status("B002"), bugs::OPEN);
 
     // 转成需求：需求里写着要修的 bug；bug 仍是修复中，记下由哪个需求接着修
-    let summary = vibe::convert(&mut f.app, &f.project, "退款走不通").await.unwrap();
+    let summary = vibe::convert(&mut f.app, &f.project, &f.chat, "退款走不通").await.unwrap();
     let requirement = flow::view(&f.app, &f.project, &summary.id).unwrap().requirement.content;
     assert!(requirement.contains("B001 退款没反应（用例 C-退款-001）"), "{requirement}");
     assert_eq!(status("B001"), bugs::FIXING);
@@ -379,7 +426,7 @@ async fn refusals_are_known_before_anything_runs() {
     use crewforge_studio::bugs;
     // 没接单元测试命令
     let f = fixture(false);
-    let err = vibe::check_send(&f.app, &f.project).unwrap_err().to_string();
+    let err = vibe::check_send(&f.app, &f.project, "", "").unwrap_err().to_string();
     assert!(err.contains("单元测试命令"), "{err}");
     assert!(vibe::check_fix_bug(&f.app, &f.project, "B001").unwrap_err().to_string().contains("单元测试命令"));
 
@@ -388,22 +435,24 @@ async fn refusals_are_known_before_anything_runs() {
     write(&dir, "docs/bug/B001-退款没反应.md", "# B001 退款没反应\n用例：C-退款-001\n状态：待验证\n\n## 现象\n\n没反应\n");
     write(&dir, "docs/bug/B002-金额不对.md", "# B002 金额不对\n用例：C-退款-001\n状态：未修复\n\n## 现象\n\n少一分\n");
     commit(&dir, "bug");
-    vibe::check_send(&f.app, &f.project).unwrap();
+    vibe::check_send(&f.app, &f.project, "", "").unwrap();
     vibe::check_fix_bug(&f.app, &f.project, "B002").unwrap();
     let err = vibe::check_fix_bug(&f.app, &f.project, "B001").unwrap_err().to_string();
     assert!(err.contains("只有未修复的才能交给开发"), "{err}");
     assert!(vibe::check_fix_bug(&f.app, &f.project, "B009").is_err(), "没有这个 bug");
 
-    // 对话需升级之后：发话和交 bug 都先拦下，bug 状态不动，也不调用开发
+    // 对话需升级之后：这条对话发话先拦下，不调用开发
     f.fake("true", "需要转 spec：太大");
     f.send("改退款").await.unwrap();
     assert_eq!(f.view().status, vibe::ESCALATE);
     let runs = f.runs();
-    assert!(vibe::check_send(&f.app, &f.project).unwrap_err().to_string().contains("需升级"));
-    assert!(vibe::check_fix_bug(&f.app, &f.project, "B002").unwrap_err().to_string().contains("需升级"));
-    assert!(vibe::fix_bug(&mut f.app, &f.project, "B002", &Deny, &Quiet).await.is_err());
-    assert_eq!(bugs::view(&f.project).unwrap().into_iter().find(|b| b.id == "B002").unwrap().status, bugs::OPEN);
+    assert!(vibe::check_send(&f.app, &f.project, &f.chat, "").unwrap_err().to_string().contains("需升级"));
+    assert!(f.send("再说一句").await.is_err());
     assert_eq!(f.runs(), runs);
+    // 修 bug 是新开一条对话，不受这一条影响
+    f.fake("true", "看过了，不用改");
+    f.fix_bug("B002").await.unwrap();
+    assert_eq!(bugs::view(&f.project).unwrap().into_iter().find(|b| b.id == "B002").unwrap().status, bugs::FIXING);
 }
 
 /// 对话里开发改了不能改的文件（总体设计）：还原它、其余改动留着，让开发重做；之后照常检查和合并，不会每轮原地打转。
@@ -450,7 +499,7 @@ async fn the_chat_can_use_its_own_engine_and_model() {
     assert_eq!(std::fs::read_to_string(f.app.root().join("roles.toml")).unwrap(), roles, "不改角色的配置");
 
     // 结束对话后，下一个对话沿用；传空恢复跟随开发
-    vibe::close(&mut f.app, &f.project).await.unwrap();
+    f.close().await;
     assert_eq!(f.view().using, vibe::Pick { engine: "claude".into(), model: "haiku-x".into() });
     vibe::pick(&mut f.app, &f.project, "", "忽略").unwrap();
     assert_eq!((f.view().pick, f.view().using.model), (vibe::Pick::default(), String::new()));
@@ -597,4 +646,49 @@ async fn main_moving_while_the_chat_works_is_checked_together_before_merging() {
     assert_eq!(f.runs(), 2, "合在一起没过，退回开发再改");
     assert!(f.view().messages.iter().any(|m| m.from == "系统" && m.text.contains("系统检查没通过")));
     assert!(f.main_has("src/a.py") && f.main_has("src/ok.py"));
+}
+
+/// 需求没完成：挂在它下面的对话只能问，看的是需求分支；开发改了也还原，不碰需求的工作区。
+/// 完成后同一条对话就能改，照常检查合并。
+#[tokio::test]
+async fn a_chat_under_a_requirement_only_asks_until_it_is_done() {
+    let mut f = fixture(true);
+    let dir = f.project.path.clone();
+    let id = flow::create_requirement(&f.project, "退款", "M", "七天内可以退款").await.unwrap().id;
+    // 需求分支上有还没合并的代码
+    git(&dir, &["branch", &format!("req/{id}")]);
+    let tree = f.tmp.path().join("req");
+    git(&dir, &["worktree", "add", "-q", tree.to_str().unwrap(), &format!("req/{id}")]);
+    write(&tree, "src/draft.py", "x = 1\n");
+    commit(&tree, "做到一半");
+
+    let prompt = f.tmp.path().join("prompt");
+    let save = format!("printf '%s' \"$line\" > '{}'", prompt.display());
+    f.chat = vibe::create(&mut f.app, &f.project, &id).unwrap();
+    f.fake(&format!("{save}; test -f src/draft.py && touch '{}'; {CHANGE}", f.tmp.path().join("saw").display()), "是这样的");
+    f.send("现在做到哪了").await.unwrap();
+    assert!(f.tmp.path().join("saw").exists(), "看得到需求分支上的内容");
+    let sent = std::fs::read_to_string(&prompt).unwrap();
+    assert!(sent.contains("只回答问题") && sent.contains("退款") && sent.contains("现在做到哪了"), "{sent}");
+    let view = f.view();
+    assert!(view.read_only && view.requirement == id && view.error.is_empty(), "{view:?}");
+    assert!(view.messages.iter().any(|m| m.from == "系统" && m.text.contains("已经还原")));
+    assert!(!f.main_has("src/a.py") && !tree.join("src/a.py").exists());
+    assert_eq!(vibe::list(&f.app, &f.project).unwrap()[0].requirement, id);
+    // 流程没走完，不能绕过它直接在流程会话里改
+    assert!(vibe::check_send(&f.app, &f.project, &id, "").is_err());
+
+    // 完成
+    git(&dir, &["merge", "-q", &format!("req/{id}")]);
+    let file = std::fs::read_dir(dir.join("docs/需求")).unwrap().map(|e| e.unwrap().path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&id)).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.lines().map(|l| if l.starts_with("状态：") { "状态：完成" } else { l }).collect::<Vec<_>>().join("\n") + "\n").unwrap();
+    commit(&dir, "需求完成");
+    f.fake(&format!("{save}; {CHANGE}"), "改好了");
+    f.send("那就改一下").await.unwrap();
+    assert!(!f.view().read_only);
+    assert!(f.main_has("src/a.py"), "{} {}", f.view().reason, f.view().error);
+    assert!(std::fs::read_to_string(&prompt).unwrap().contains("已经完成并合进主分支"), "规则变了要告诉它");
+    f.send("再问一句").await.unwrap();
+    assert!(!std::fs::read_to_string(&prompt).unwrap().contains("已经完成并合进主分支"), "说过的不重复");
 }

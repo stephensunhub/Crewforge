@@ -26,8 +26,6 @@ use tauri::{AppHandle, Emitter, State};
 use tokio::sync::oneshot;
 
 const ACTIVITY_KEEP: usize = 60;
-/// 对话在“正在执行”、审批和动态里用的键；一个项目同时只有一个对话。
-const CHAT: &str = "vibe";
 /// 用例页“运行全部测试”占用“正在执行”时用的需求键
 const ALL_CASES: &str = "all-cases";
 
@@ -257,8 +255,8 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::Retest => implement::retest(&mut app, &target, &id, &host, &host).await,
             Action::TaskArchResume => implement::resume_task_after_arch(&mut app, &target, &id, &host, &host).await,
             Action::TaskArchDecline => implement::decline_task_arch(&mut app, &target, &id, &host, &host).await,
-            Action::Chat(message) => vibe::send(&mut app, &target, &message, &host, &host).await,
-            Action::ChatAccept => vibe::accept(&mut app, &target, &host).await,
+            Action::Chat(message) => vibe::send(&mut app, &target, &id, &message, &host, &host).await,
+            Action::ChatAccept => vibe::accept(&mut app, &target, &id, &host).await,
             Action::ArchSend(message) => arch::send(&mut app, &target, &message, &host, &host).await,
             Action::ArchAccept => arch::accept(&mut app, &target, &host).await,
             Action::ArchCompact => arch::compact(&mut app, &target, &host, &host).await,
@@ -266,7 +264,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::AiTest(ask) => ai_test::run(&mut app, &target, &ask, &host, &host).await,
             Action::IntegrationDraft { env, comment } => integration::draft(&mut app, &target, &env, &comment, &host, &host).await,
             Action::IntegrationEnable => integration::enable(&mut app, &target, &host).await,
-            Action::FixBug(bug) => vibe::fix_bug(&mut app, &target, &bug, &host, &host).await,
+            Action::FixBug(bug) => vibe::fix_bug(&mut app, &target, &id, &bug, &host, &host).await,
             Action::Reassess => assess::rerun(&mut app, &target, &id, &host, &host).await,
             Action::Tidy => tidy::run(&mut app, &target, &host, &host).await,
             Action::GatesReview => gates::run(&mut app, &target, &host, &host).await,
@@ -386,9 +384,11 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
             }
             continue;
         }
-        let chat_waits = |c: vibe::View| c.status == vibe::REVIEW || c.status == vibe::ESCALATE || !c.error.is_empty();
-        if !running.contains(&(p.id.clone(), CHAT.to_string())) && vibe::view(app, p).is_ok_and(chat_waits) {
-            out.push(Attention { project_id: p.id.clone(), requirement: CHAT.into(), name: "对话".into(), kind: "chat" });
+        for c in vibe::list(app, p).unwrap_or_default() {
+            let waits = c.status == vibe::REVIEW || c.status == vibe::ESCALATE || !c.error.is_empty();
+            if waits && !c.closed && !running.contains(&(p.id.clone(), c.id.clone())) {
+                out.push(Attention { project_id: p.id.clone(), requirement: c.id, name: c.title, kind: "chat" });
+            }
         }
         // 项目目录被移走等情况不该让整个界面打不开，打开该项目时会看到具体错误
         let Ok(list) = flow::list(app.root(), p) else { continue };
@@ -683,18 +683,6 @@ pub async fn studio_change_requirement(handle: AppHandle, studio: State<'_, Stud
     start(handle, studio.inner().clone(), project_id, requirement, Action::Advance)
 }
 
-/// 接着之前的某个对话聊。
-#[tauri::command]
-pub async fn studio_chat_reopen(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String) -> Result<()> {
-    chat_idle(studio.inner(), &project_id)?;
-    if held(&handle, &(project_id.clone(), CHAT.to_string())) {
-        return Err(HELD.into());
-    }
-    let mut app = data()?;
-    let target = project(&app, &project_id)?;
-    vibe::reopen(&mut app, &target, &chat).map_err(text)
-}
-
 /// 按总体设计建骨架需求（架构师做需求和任务），建完就开始写设计。只能从“总体设计”里建。
 #[tauri::command]
 pub async fn studio_create_scaffold(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<Summary> {
@@ -792,15 +780,12 @@ pub async fn studio_discard_leftover(handle: AppHandle, studio: State<'_, Studio
 /// 只清掉需求或对话工作区里成批的缓存目录，写好的内容留着。正在执行或终端接管时不能清。
 #[tauri::command]
 pub async fn studio_clear_caches(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, dirs: Vec<String>) -> Result<()> {
-    // 对话在界面上用自己的编号（v1），执行登记用的是固定的一个
-    let slot = if requirement.starts_with('v') { CHAT.to_string() } else { requirement.clone() };
-    for key in [(project_id.clone(), slot), (project_id.clone(), requirement.clone())] {
-        if studio.0.lock().unwrap().running.contains(&key) {
-            return Err("正在执行，先停下再清".into());
-        }
-        if held(&handle, &key) {
-            return Err(HELD.into());
-        }
+    let key = (project_id.clone(), requirement.clone());
+    if studio.0.lock().unwrap().running.contains(&key) {
+        return Err("正在执行，先停下再清".into());
+    }
+    if held(&handle, &key) {
+        return Err(HELD.into());
     }
     let mut app = data()?;
     let target = project(&app, &project_id)?;
@@ -917,26 +902,31 @@ pub async fn studio_integration_enable(handle: AppHandle, studio: State<'_, Stud
 #[tauri::command]
 pub async fn studio_bugs(studio: State<'_, Studio>, project_id: String) -> Result<Vec<bugs::BugItem>> {
     let app = data()?;
-    let running = studio.0.lock().unwrap().running.contains(&(project_id.clone(), CHAT.to_string()));
-    bugs::view_in(&app, &project(&app, &project_id)?, running).map_err(text)
+    let running = running_in(&studio, &project_id);
+    bugs::view_in(&app, &project(&app, &project_id)?, &running).map_err(text)
 }
 
 /// 修复 bug：改为修复中，交给开发在对话里改（和对话共用“正在执行”）。
 #[tauri::command]
-pub async fn studio_bug_fix(handle: AppHandle, studio: State<'_, Studio>, project_id: String, bug: String) -> Result<()> {
-    let app = data()?;
-    vibe::check_fix_bug(&app, &project(&app, &project_id)?, &bug).map_err(text)?;
-    start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::FixBug(bug))
+pub async fn studio_bug_fix(handle: AppHandle, studio: State<'_, Studio>, project_id: String, bug: String) -> Result<String> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    vibe::check_fix_bug(&app, &target, &bug).map_err(text)?;
+    let chat = vibe::create(&mut app, &target, "").map_err(text)?;
+    start(handle, studio.inner().clone(), project_id, chat.clone(), Action::FixBug(bug))?;
+    Ok(chat)
 }
 
 /// 把修复中的退回未修复；开发正在改时不行。
 #[tauri::command]
 pub async fn studio_bug_reopen(studio: State<'_, Studio>, project_id: String, bug: String) -> Result<()> {
-    if studio.0.lock().unwrap().running.contains(&(project_id.clone(), CHAT.to_string())) {
+    let app = data()?;
+    let target = project(&app, &project_id)?;
+    let fix = bugs::view_in(&app, &target, &running_in(&studio, &project_id)).map_err(text)?.into_iter().find(|b| b.id == bug).and_then(|b| b.fix);
+    if fix.is_some_and(|f| f.state == "working") {
         return Err("开发正在对话里执行，等它停下再退回".into());
     }
-    let app = data()?;
-    bugs::reopen(&project(&app, &project_id)?, &bug).await.map_err(text)
+    bugs::reopen(&target, &bug).await.map_err(text)
 }
 
 /// 人关掉一个 bug（比如 AI 误报）。
@@ -1372,11 +1362,11 @@ pub struct ChatDetail {
 }
 
 #[tauri::command]
-pub async fn studio_chat(studio: State<'_, Studio>, project_id: String) -> Result<ChatDetail> {
+pub async fn studio_chat(studio: State<'_, Studio>, project_id: String, chat: String, requirement: String) -> Result<ChatDetail> {
     let app = data()?;
     let target = project(&app, &project_id)?;
-    let mut view = vibe::view(&app, &target).map_err(text)?;
-    let key = (project_id, CHAT.to_string());
+    let mut view = vibe::view(&app, &target, &chat, &requirement).map_err(text)?;
+    let key = (project_id, chat);
     let (running, activity) = {
         let shared = studio.0.lock().unwrap();
         (shared.running.contains(&key), shared.activity.get(&key).cloned().unwrap_or_default())
@@ -1385,6 +1375,13 @@ pub async fn studio_chat(studio: State<'_, Studio>, project_id: String) -> Resul
         view.diff = implement::diff(&app, &target, &view.id).await.map_err(text)?;
     }
     Ok(ChatDetail { view, running, activity })
+}
+
+/// 左侧列表里的对话，最近活动的在前。
+#[tauri::command]
+pub async fn studio_chats(project_id: String) -> Result<Vec<vibe::Chat>> {
+    let app = data()?;
+    vibe::list(&app, &project(&app, &project_id)?).map_err(text)
 }
 
 #[derive(Serialize)]
@@ -1435,7 +1432,7 @@ pub async fn studio_unit_enable(handle: AppHandle, studio: State<'_, Studio>, pr
 #[tauri::command]
 pub async fn studio_unit_run(handle: AppHandle, studio: State<'_, Studio>, project_id: String, pick: unit::Pick) -> Result<()> {
     // 角色正在这个工作区里改代码：跑出来的结果说不清是哪一版的
-    let thread = if pick.workspace.starts_with('v') { CHAT.to_string() } else { pick.workspace.clone() };
+    let thread = pick.workspace.clone();
     if !thread.is_empty() && studio.0.lock().unwrap().running.contains(&(project_id.clone(), thread)) {
         return Err("这个需求或对话正在执行，等它停下再跑".into());
     }
@@ -1470,43 +1467,58 @@ pub async fn studio_gates_view(studio: State<'_, Studio>, project_id: String) ->
 
 /// 把人勾选的门禁建议交给开发，在对话模式里改（改检查配置会停下给人看）。
 #[tauri::command]
-pub async fn studio_gates_apply(handle: AppHandle, studio: State<'_, Studio>, project_id: String, gates: Vec<String>) -> Result<()> {
+pub async fn studio_gates_apply(handle: AppHandle, studio: State<'_, Studio>, project_id: String, gates: Vec<String>) -> Result<String> {
     let app = data()?;
     let review = gates::latest(&app, &project(&app, &project_id)?).map_err(text)?;
     if gates.is_empty() {
         return Err("没有勾选要改的门禁".into());
     }
-    vibe::check_send(&app, &project(&app, &project_id)?).map_err(text)?;
-    start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(gates::instruction_for(&review, &gates)))
+    say(handle, studio.inner(), project_id, String::new(), "", gates::instruction_for(&review, &gates))
 }
 
 #[tauri::command]
-pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, project_id: String, message: String) -> Result<()> {
+pub async fn studio_chat_send(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String, requirement: String, message: String) -> Result<String> {
     if message.trim().is_empty() {
-        return Err("请写下要改什么".into());
+        return Err("请写下要说的话".into());
     }
-    let app = data()?;
-    vibe::check_send(&app, &project(&app, &project_id)?).map_err(text)?;
-    start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::Chat(message))
+    say(handle, studio.inner(), project_id, chat, &requirement, message)
+}
+
+/// 在对话里说一句，返回对话编号；`chat` 为空时先开一条新的，挂在 `requirement` 下（空是普通对话）。
+fn say(handle: AppHandle, studio: &Studio, project_id: String, chat: String, requirement: &str, message: String) -> Result<String> {
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    vibe::check_send(&app, &target, &chat, requirement).map_err(text)?;
+    let chat = if chat.is_empty() { vibe::create(&mut app, &target, requirement).map_err(text)? } else { chat };
+    start(handle, studio.clone(), project_id, chat.clone(), Action::Chat(message))?;
+    Ok(chat)
+}
+
+fn running_in(studio: &Studio, project_id: &str) -> Vec<String> {
+    studio.0.lock().unwrap().running.iter().filter(|(p, _)| p == project_id).map(|(_, k)| k.clone()).collect()
 }
 
 /// 选对话用的引擎和模型（按项目记住，不改角色的配置）；引擎传空恢复跟随开发角色。
 #[tauri::command]
-pub async fn studio_chat_pick(studio: State<'_, Studio>, project_id: String, engine: String, model: String) -> Result<()> {
-    chat_idle(&studio, &project_id)?;
+pub async fn studio_chat_pick(project_id: String, engine: String, model: String) -> Result<()> {
     let mut app = data()?;
     let target = project(&app, &project_id)?;
     vibe::pick(&mut app, &target, &engine, &model).map_err(text)
 }
 
 #[tauri::command]
-pub async fn studio_chat_accept(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
-    start(handle, studio.inner().clone(), project_id, CHAT.to_string(), Action::ChatAccept)
+pub async fn studio_chat_accept(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String) -> Result<()> {
+    start(handle, studio.inner().clone(), project_id, chat, Action::ChatAccept)
 }
 
-fn chat_idle(studio: &Studio, project_id: &str) -> Result<()> {
-    if studio.0.lock().unwrap().running.contains(&(project_id.to_string(), CHAT.to_string())) {
+/// 对话没在执行，也没被终端接管。
+fn chat_idle(handle: &AppHandle, studio: &Studio, project_id: &str, chat: &str) -> Result<()> {
+    let key = (project_id.to_string(), chat.to_string());
+    if studio.0.lock().unwrap().running.contains(&key) {
         return Err("正在执行中，等它结束".into());
+    }
+    if held(handle, &key) {
+        return Err(HELD.into());
     }
     Ok(())
 }
@@ -1564,26 +1576,20 @@ pub async fn studio_arch_discard(handle: AppHandle, studio: State<'_, Studio>, p
 }
 
 #[tauri::command]
-pub async fn studio_chat_close(handle: AppHandle, studio: State<'_, Studio>, project_id: String) -> Result<()> {
-    chat_idle(studio.inner(), &project_id)?;
-    if held(&handle, &(project_id.clone(), CHAT.to_string())) {
-        return Err(HELD.into());
-    }
+pub async fn studio_chat_close(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String) -> Result<()> {
+    chat_idle(&handle, studio.inner(), &project_id, &chat)?;
     let mut app = data()?;
     let target = project(&app, &project_id)?;
-    vibe::close(&mut app, &target).await.map_err(text)
+    vibe::close(&mut app, &target, &chat).await.map_err(text)
 }
 
 /// 把对话转成需求并立刻开始走流程。
 #[tauri::command]
-pub async fn studio_chat_convert(handle: AppHandle, studio: State<'_, Studio>, project_id: String, name: String) -> Result<Summary> {
-    chat_idle(studio.inner(), &project_id)?;
-    if held(&handle, &(project_id.clone(), CHAT.to_string())) {
-        return Err(HELD.into());
-    }
+pub async fn studio_chat_convert(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String, name: String) -> Result<Summary> {
+    chat_idle(&handle, studio.inner(), &project_id, &chat)?;
     let mut app = data()?;
     let target = project(&app, &project_id)?;
-    let summary = vibe::convert(&mut app, &target, &name).await.map_err(text)?;
+    let summary = vibe::convert(&mut app, &target, &chat, &name).await.map_err(text)?;
     start(handle, studio.inner().clone(), project_id, summary.id.clone(), Action::Advance)?;
     Ok(summary)
 }
@@ -1890,14 +1896,12 @@ pub async fn studio_term_open(handle: AppHandle, studio: State<'_, Studio>, term
     if !takeover {
         return terminals.open(handle, &dir, cols, rows, None);
     }
-    // 对话的工作区叫 v1，执行记录里按 CHAT 登记；需求的工作区就是需求号
-    let thread = if workspace.starts_with('v') { CHAT.to_string() } else { workspace };
     // 持有“正在执行”的锁检查并占住，和 start 的检查互斥：不会一边在执行一边被接管
     let shared = studio.0.lock().unwrap();
-    if shared.running.contains(&(project_id.clone(), thread.clone())) {
+    if shared.running.contains(&(project_id.clone(), workspace.clone())) {
         return Err("这个需求正在执行，等它结束或先点停止，再接管".into());
     }
-    terminals.open(handle, &dir, cols, rows, Some((project_id, thread)))
+    terminals.open(handle, &dir, cols, rows, Some((project_id, workspace)))
 }
 
 #[tauri::command]

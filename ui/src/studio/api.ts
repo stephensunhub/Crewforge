@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Spot, PhonePicture, PhoneTouch, PhoneView, FileChange, BrowserChoices, BrowserElement, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
+import type { Spot, PhonePicture, PhoneTouch, PhoneView, FileChange, BrowserChoices, BrowserElement, BrowserGo, BrowserInput, BrowserView, AgentSession, ArchDetail, UpgradeView, ResumeTarget, Delta, Entry, FileContent, Found, Listing, Chat, ChatDetail, CostGroup, UsageFilter, UsageOverview, UsagePageData, Company, Docs, Standards, Detail, Domain, ModelsPage, Overview, Project, Settings, SettingsPage, Summary, Proposal, Cases, BugItem, TidyView, GatesView, Preflight, ImportView, ImportDetail, ImportConfirmation, UnitDetail, UnitPick, Progress, AiPreview } from "./types";
 
 export const api = {
   overview: () => invoke<Overview>("studio_overview"),
@@ -51,7 +51,7 @@ export const api = {
   gatesReview: (projectId: string) => invoke<void>("studio_gates_review", { projectId }),
   gatesView: (projectId: string) => invoke<GatesView>("studio_gates_view", { projectId }),
   /** 把勾选的门禁建议交给开发在对话里改 */
-  gatesApply: (projectId: string, gates: string[]) => invoke<void>("studio_gates_apply", { projectId, gates }),
+  gatesApply: (projectId: string, gates: string[]) => invoke<string>("studio_gates_apply", { projectId, gates }),
   /** 把挡住检查的别的需求文档里、主分支上还没有的用例编号去掉“C-” */
   fixCaseRefs: (projectId: string, requirement: string, ids: string[]) => invoke<string[]>("studio_fix_case_refs", { projectId, requirement, ids }),
   /** 看了建议决定保留：这次整理里不再问 */
@@ -108,17 +108,20 @@ export const api = {
   taskArchResume: (projectId: string, requirement: string) => invoke<void>("studio_task_arch_resume", { projectId, requirement }),
   taskArchDecline: (projectId: string, requirement: string) => invoke<void>("studio_task_arch_decline", { projectId, requirement }),
   changeRequirement: (projectId: string, requirement: string, change: string) => invoke<void>("studio_change_requirement", { projectId, requirement, change }),
-  chatReopen: (projectId: string, chat: string) => invoke<void>("studio_chat_reopen", { projectId, chat }),
+  /** 左侧列表里的对话，最近活动的在前 */
+  chats: (projectId: string) => invoke<Chat[]>("studio_chats", { projectId }),
   reopenDesign: (projectId: string, requirement: string) => invoke<void>("studio_reopen_design", { projectId, requirement }),
   archReassess: (projectId: string, requirement: string) => invoke<void>("studio_arch_reassess", { projectId, requirement }),
   archDiscard: (projectId: string) => invoke<void>("studio_arch_discard", { projectId }),
-  chat: (projectId: string) => invoke<ChatDetail>("studio_chat", { projectId }),
-  chatSend: (projectId: string, message: string) => invoke<void>("studio_chat_send", { projectId, message }),
+  /** chat 为空是还没说第一句的新对话，requirement 是它要挂的需求 */
+  chat: (projectId: string, chat: string, requirement: string) => invoke<ChatDetail>("studio_chat", { projectId, chat, requirement }),
+  /** 返回对话编号：chat 为空时新开一条 */
+  chatSend: (projectId: string, chat: string, requirement: string, message: string) => invoke<string>("studio_chat_send", { projectId, chat, requirement, message }),
   /** 对话用的厂商和模型，按项目记住；engine 传空恢复跟随开发角色 */
   chatPick: (projectId: string, engine: string, model: string) => invoke<void>("studio_chat_pick", { projectId, engine, model }),
-  chatAccept: (projectId: string) => invoke<void>("studio_chat_accept", { projectId }),
-  chatClose: (projectId: string) => invoke<void>("studio_chat_close", { projectId }),
-  chatConvert: (projectId: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, name }),
+  chatAccept: (projectId: string, chat: string) => invoke<void>("studio_chat_accept", { projectId, chat }),
+  chatClose: (projectId: string, chat: string) => invoke<void>("studio_chat_close", { projectId, chat }),
+  chatConvert: (projectId: string, chat: string, name: string) => invoke<Summary>("studio_chat_convert", { projectId, chat, name }),
   respondApproval: (id: string, allow: boolean, answers?: Record<string, string>) => invoke<void>("studio_respond_approval", { id, allow, answers: answers ?? null }),
   /** 跑集成测试：把选中的集成用例交给测试角色，由 AI 逐条操作产品；和用例不一致就提 bug */
   aiTest: (projectId: string, scope: { requirement?: string; case?: string }, left: boolean, first: boolean, env: string) => invoke<void>("studio_ai_test", { projectId, requirement: scope.requirement ?? null, case: scope.case ?? null, left, first, env }),
@@ -130,7 +133,7 @@ export const api = {
   integrationEnable: (projectId: string) => invoke<void>("studio_integration_enable", { projectId }),
   bugs: (projectId: string) => invoke<BugItem[]>("studio_bugs", { projectId }),
   /** 修复：把 bug 交给开发（对话模式），状态改成修复中 */
-  bugFix: (projectId: string, bug: string) => invoke<void>("studio_bug_fix", { projectId, bug }),
+  bugFix: (projectId: string, bug: string) => invoke<string>("studio_bug_fix", { projectId, bug }),
   bugReopen: (projectId: string, bug: string) => invoke<void>("studio_bug_reopen", { projectId, bug }),
   bugClose: (projectId: string, bug: string) => invoke<void>("studio_bug_close", { projectId, bug }),
   models: () => invoke<ModelsPage>("studio_models"),

@@ -1,4 +1,4 @@
-// 左边用图标标签切换需求、文档、目录、规范；中间是 Spec / Vibe 对话；右边的面板看内容、变更、浏览器、终端、模拟器。
+// 左边用图标标签切换；“需求”标签里是会话：一个需求一个文件夹，Vibe 会话单独一组。中间是选中的那条会话；右边的面板看内容、变更、浏览器、终端、模拟器。
 import { ifConfirmed } from "../confirm";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -13,7 +13,7 @@ import { FileTree, FileView } from "./Files";
 import { OVERALL_PATH, OverallPage } from "./Overall";
 import { ProjectId } from "./Progress";
 import { QuestionCard } from "./Question";
-import { SessionList, SessionPage } from "./Sessions";
+import { SessionList, SessionPage, ago } from "./Sessions";
 import { UnitTests } from "./UnitTests";
 import { BugsPage, CasesPage, migration, caseState, tally, type Layer as CaseLayer, type Running as CasesRunning } from "./Cases";
 import { CHECK, StandardsPage } from "./Standards";
@@ -27,12 +27,12 @@ import { CompanyManager } from "./Companies";
 import { ExistingProject } from "./Existing";
 import { IMPORT_RECORD, ImportPage, ImportRecord } from "./Import";
 import { FlowGuide } from "./Flow";
-import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, stepOf } from "./Work";
-import type { AgentSession, Approval, BugItem, Cases, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, ImportDetail, ImportView, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView, UnitDetail } from "./types";
+import { ArchChat, NewRequirement, RequirementView, STEP_LABEL, SpecChat, VibeChat, finished, itemName, section, stepOf } from "./Work";
+import type { AgentSession, Approval, BugItem, Cases, Chat, ChatDetail, ArchDetail, Company, Detail, Docs, Entry, FileContent, ImportDetail, ImportView, Listing, Live, Overview, ResumeTarget, Standards, Summary, UpgradeView, UnitDetail } from "./types";
 import { whileBusy } from "../pending";
 
-/** 对话在后端的键。 */
-const CHAT = "vibe";
+/** 普通对话的编号（v1）；需求完成后接着说的，编号就是需求号 */
+const isChat = (id: string) => /^v\d+$/.test(id);
 /** 整理需求占用“正在执行”的键（和后端 session::REVIEW 一致） */
 const REVIEW = "review";
 /** 架构会话在后端的键 */
@@ -117,7 +117,13 @@ export default function Studio() {
   const [shown, setShown] = useState("req");
   const [composing, setComposing] = useState(false);
   const [tab, setTab] = useState<Tab>(() => { const saved = remembered("crewforge.tab", "需求"); return TABS.find((t) => t.tab === saved)?.tab ?? "需求"; });
-  const [mode, setMode] = useState<Mode>(() => remembered("crewforge.mode", "spec") as Mode);
+  const [mode, setMode] = useState<Mode>("spec");
+  /** mode 是 vibe 时看哪条对话；空是还没说第一句的新对话，要挂在 chatFor 这个需求下（空是普通对话） */
+  const [chatId, setChatId] = useState("");
+  const [chatFor, setChatFor] = useState("");
+  const [chats, setChats] = useState<Chat[]>([]);
+  /** 左侧展开着的需求；Vibe 那组用 "" */
+  const [unfolded, setUnfolded] = useState<Set<string>>(new Set([""]));
   const [workspace, setWorkspace] = useState("");
   const [requirements, setRequirements] = useState<Summary[]>([]);
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -191,7 +197,7 @@ export default function Studio() {
   const [cases, setCases] = useState<Cases | null>(null);
   /** 业务用例页看哪个环境，本机是空 */
   const [testEnv, setTestEnv] = useState("");
-  const wanted = { projectId, requirement, shown, tab, mode, workspace, unitPlace, testEnv };
+  const wanted = { projectId, requirement, shown, tab, mode, chatId, chatFor, workspace, unitPlace, testEnv };
   const selection = useRef(wanted);
   selection.current = wanted;
 
@@ -218,9 +224,14 @@ export default function Studio() {
       // 整套文档读起来比其他内容重：执行中又没在看文档时沿用上次的
       const busy = next.running.some(([p]) => p === at.projectId);
       const tree = docsOf.current !== at.projectId || !busy || at.shown.startsWith(DOC) ? await api.docs(at.projectId) : null;
-      const now = list.some((r) => r.id === at.requirement) ? at.requirement : list[list.length - 1]?.id ?? "";
+      const talks = await api.chats(at.projectId);
+      let talk = at.tab !== "总体设计" && at.mode === "vibe" ? await api.chat(at.projectId, at.chatId, at.chatFor) : null;
+      // 对话挂在需求下时，右边跟着看那个需求
+      const wantedRequirement = talk?.view.requirement || at.requirement;
+      const now = list.some((r) => r.id === wantedRequirement) ? wantedRequirement : list[list.length - 1]?.id ?? "";
       const found = now ? await api.requirement(at.projectId, now) : null;
-      const talk = at.tab !== "总体设计" && at.mode === "vibe" ? await api.chat(at.projectId) : null;
+      // 需求完成后，它的流程会话能接着说
+      if (at.tab !== "总体设计" && at.mode === "spec" && found?.view.summary.status === "完成") talk = await api.chat(at.projectId, now, now);
       const architect = at.tab === "总体设计" ? await api.arch(at.projectId) : null;
       // 工作区可能已经不在了（换了项目、需求还没建工作区），退回主目录
       const files = at.tab === "目录" ? await api.files(at.projectId, at.workspace).catch(() => null) : null;
@@ -234,7 +245,7 @@ export default function Studio() {
       const agents = at.tab === "会话" || at.shown.startsWith(SES) ? await api.sessions(at.projectId) : null;
       const sesId = agents ? (at.shown.startsWith(SES) ? at.shown.slice(SES.length) : agents[0]?.id ?? "") : "";
       const sesEntries = agents?.some((s) => s.id === sesId) ? await api.sessionTranscript(at.projectId, sesId) : [];
-      const thread = at.tab === "总体设计" ? ARCH : at.mode === "vibe" ? talk?.view.id ?? "" : now;
+      const thread = at.tab === "总体设计" ? ARCH : at.mode === "vibe" ? at.chatId : now;
       const log = thread ? await api.transcript(at.projectId, thread) : [];
       const sessions = thread ? await api.resumable(at.projectId, thread) : [];
       if (stale()) return;
@@ -245,7 +256,7 @@ export default function Studio() {
       if (caseView) setCases(caseView);
       if (unitDetail) setUnits(unitDetail);
       if (bugList) setBugs(bugList);
-      setRequirements(list);
+      setRequirements(list); setChats(talks);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setArchDetail(architect); setContent(file);
       if (at.tab === "目录") { if (files) setListing(files); else if (at.workspace) setWorkspace(""); }
@@ -254,7 +265,7 @@ export default function Studio() {
     }
   }, []);
 
-  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, workspace, unitPlace, testEnv, reload]);
+  useEffect(() => { void reload(); }, [projectId, requirement, shown, tab, mode, chatId, chatFor, workspace, unitPlace, testEnv, reload]);
 
   useEffect(() => {
     // 执行时事件很密，合并成最多每 300ms 读一次
@@ -300,7 +311,6 @@ export default function Studio() {
   useEffect(() => { remember("crewforge.side", leftOpen ? "1" : "0"); }, [leftOpen]);
   useEffect(() => { remember("crewforge.panel", rightOpen ? "1" : "0"); }, [rightOpen]);
   useEffect(() => { remember("crewforge.tab", tab); }, [tab]);
-  useEffect(() => { remember("crewforge.mode", mode); }, [mode]);
   // 记下每家公司最后打开的项目
   const owner = overview.projects.find((p) => p.id === projectId)?.company_id;
   useEffect(() => {
@@ -310,18 +320,18 @@ export default function Studio() {
 
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
-    setImporting(null); setRequirements([]); setDetail(null); setChat(null); setDocs(null); docsOf.current = "";
+    setImporting(null); setRequirements([]); setDetail(null); setChat(null); setChats([]); setMode("spec"); setChatId(""); setChatFor(""); setUnfolded(new Set([""])); setDocs(null); docsOf.current = "";
     setListing(null); setStandards(null); setImportHistory(null); setCases(null); setTestEnv(""); setUnits(null); setUnitPlace(""); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
   // 全局前进 / 后退（顶栏按钮、鼠标侧键、Cmd+[ / Cmd+]）
   const nav = useNavHistory(
-    { page, projectId, requirement, shown },
-    (l) => l.page || `${l.projectId}/${l.requirement}/${l.shown}`,
+    { page, projectId, requirement, shown, mode, chatId, chatFor },
+    (l) => l.page || `${l.projectId}/${l.requirement}/${l.shown}/${l.mode === "vibe" ? l.chatId || `+${l.chatFor}` : ""}`,
     (l) => {
       setPage(l.page); setInbox(false); setError(""); reveal();
       if (l.projectId !== selection.current.projectId) forget();
-      setProjectId(l.projectId); setRequirement(l.requirement); setShown(l.shown);
+      setProjectId(l.projectId); setRequirement(l.requirement); setShown(l.shown); setMode(l.mode); setChatId(l.chatId); setChatFor(l.chatFor); setComposing(false);
     },
     (l) => !!l.page || overview.projects.some((p) => p.id === l.projectId),
   );
@@ -341,16 +351,37 @@ export default function Studio() {
     openProject(own.find((p) => p.id === last)?.id ?? own[0]?.id ?? "");
   };
   const show = (next: string) => { setPage(""); setError(""); reveal(); if (next !== shown) { setContent(null); setShown(next); } };
+  const unfold = (id: string) => setUnfolded((old) => new Set(old).add(id));
+  // 刚打开项目时选中的需求也要展开，看得到现在在哪条会话
+  useEffect(() => { if (requirement) unfold(requirement); }, [requirement]);
+  /** 打开需求的流程会话 */
   const openRequirement = (id: string) => {
-    setComposing(false); setMode("spec"); show("req");
+    setComposing(false); setMode("spec"); unfold(id); show("req");
     if (id !== requirement) { setDetail(null); setRequirement(id); }
   };
-  const openPart = (part: string) => { setComposing(false); setMode("spec"); show(part); };
-  const openChat = () => { setPage(""); setMode("vibe"); setRightOpen(true); };
+  const openPart = (part: string) => { setComposing(false); show(part); };
+  /** 打开一条对话；id 为空是开新的，挂在 under 这个需求下。右边正在看别的（bug、浏览器……）时不动它 */
+  const openChat = (id: string, under = "") => {
+    setPage(""); setError(""); setComposing(false); setRightOpen(true); unfold(under);
+    if (tab === "总体设计") setTab("需求");
+    if (mode !== "vibe" || id !== chatId || under !== chatFor) { setChat(null); setEntries([]); }
+    setMode("vibe"); setChatId(id); setChatFor(under);
+    if (under && under !== requirement) { setDetail(null); setRequirement(under); }
+  };
+  /** 从左侧列表点开：右边也切过去（需求的内容，或空白） */
+  const pickChat = (id: string, under: string) => { openChat(id, under); setContent(null); setShown("req"); };
+  /** 说一句：正开着一条对话就接在里面，没有就新开一条 */
+  const sayInChat = async (message: string) => {
+    const [id, under] = mode === "vibe" && !archChat ? [chatId, chatFor] : ["", ""];
+    openChat(await api.chatSend(projectId, id, under, message), under);
+  };
   const openItem = (project: string, item: string) => {
     setInbox(false);
     if (project !== projectId) openProject(project);
-    if (item === IMPORT) setPage(""); else if (item === CHAT) openChat(); else { openRequirement(item); setRightOpen(true); }
+    if (item === IMPORT) setPage("");
+    // 挂在哪个需求下读到对话时才知道，右边随后跟过去
+    else if (isChat(item)) { setTab("需求"); pickChat(item, project === projectId ? chats.find((c) => c.id === item)?.requirement ?? "" : ""); }
+    else { setTab("需求"); openRequirement(item); setRightOpen(true); }
   };
   /** 新需求里预填的内容（从业务用例页点“迁移”来的）；key 变了输入框才会换成新内容 */
   const [prefill, setPrefill] = useState<{ key: number; name: string; goal: string }>({ key: 0, name: "", goal: "" });
@@ -403,7 +434,7 @@ export default function Studio() {
   };
   /** 修复 bug：交给开发（对话模式），切过去看它修 */
   // 交不了（没接测试命令、对话需升级、bug 不是未修复）时停在 bug 页，顶上显示原因
-  const fixBug = (bug: string) => { void act(async () => { await api.bugFix(projectId, bug); openChat(); }); };
+  const fixBug = (bug: string) => { void act(async () => { openChat(await api.bugFix(projectId, bug)); }); };
   const ATTENTION_ICON = { next: "play", approval: "play", review: "search", check: "search", decide: "alert", split: "branch", prereq: "layers", arch: "arch", chat: "alert", import: "play", stopped: "stop" } as const;
   const attentionLabel = { next: "等你点继续", approval: "等你点继续", review: "等你看改动", check: "核对有问题", decide: "有事要你定", split: "等你确认拆分", prereq: "等你确认前置需求", arch: "要先改架构", chat: "等你处理", import: "导入等你确认", stopped: "停下了" } as const;
   const groups = [...new Set(docs?.files.map((f) => f.group) ?? [])];
@@ -429,13 +460,13 @@ export default function Studio() {
   const jumpToSession = (s: AgentSession) => {
     if (s.kind === "架构") { setTab("总体设计"); setRightOpen(true); setPage(""); return; }
     setTab("需求");
-    if (s.kind === "对话") openChat(); else openRequirement(s.requirement);
+    if (s.kind === "对话") pickChat(s.target, chats.find((c) => c.id === s.target)?.requirement ?? ""); else openRequirement(s.requirement);
   };
   /** 带着话跳到架构会话：输入框里预填好，由你确认后发送 */
   const [archPrefill, setArchPrefill] = useState({ key: 0, text: "" });
   const goArch = (text: string) => { setArchPrefill((old) => ({ key: old.key + 1, text })); setTab("总体设计"); setPage(""); setRightOpen(true); };
   const acceptArch = () => act(() => api.archAccept(project!.id));
-  /** 对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是 Spec / Vibe 二选一 */
+  /** 对话跟着左边的标签：总体设计里是唯一的架构会话，其他标签是左侧选中的那条会话 */
   const archChat = tab === "总体设计";
   const scaffold = requirements.find((r) => r.level === "架构");
   const createScaffold = () => act(async () => { const made = await api.createScaffold(project!.id); setTab("需求"); openRequirement(made.id); });
@@ -469,22 +500,40 @@ export default function Studio() {
   const showing = inProject ? tool : "content";
   if (toolTabs.includes("terminal")) terminalUsed.current = true;
   // 看目录时跟着所选工作区；否则跟着当前需求（它还没完成时有自己的工作区）
-  const terminalWorkspace = tab === "目录" ? workspace : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
+  const chatWorkspace = chatShown && !archChat && mode === "vibe" ? chatId : "";
+  const terminalWorkspace = tab === "目录" ? workspace : chatWorkspace ? chatWorkspace : mode === "vibe" && !chatFor ? "" : requirements.some((r) => r.id === requirement && !finished(r.status) && r.status !== "设计") ? requirement : "";
   // 变更和浏览器里的产品服务跟着正在看的那个：开着对话就是对话的工作区，否则和终端一样
-  const chatWorkspace = chatShown && !archChat && mode === "vibe" ? chat?.view.id ?? "" : "";
   const browserWorkspace = tab === "目录" && workspace ? workspace : chatWorkspace || terminalWorkspace;
   /** 在我自己的浏览器标签页里打开网页，并转过去看 */
   const openInBrowser = (url: string) => { openTool("browser"); void act(async () => { await api.browserGo(projectId, MINE, { kind: "new_tab", url }); setBrowserTurn((n) => n + 1); }); };
   const toolLabel = browserWorkspace ? (browserWorkspace.startsWith("v") ? `对话 ${browserWorkspace}` : `需求 ${browserWorkspace}`) : "项目主目录";
   const draftService = () => {
-    openChat();
-    void act(() => api.chatSend(projectId, "在仓库根目录写 dev-service.json，让 Crewforge 能给每个工作区各自启动一份产品来调试网页。只写这一份，不改别的，除非端口写死了改不了。\n\n格式：{\"command\": \"…\", \"url\": \"http://127.0.0.1:{port}/\", \"ready_seconds\": 60}\n- command 是启动开发服务的命令，在仓库根目录运行，一直在前台，不能放到后台。\n- 端口由 Crewforge 分配：写成 {port}，环境变量 PORT 也是它。不能写死端口，被占用时要直接报错，不要自己换一个。\n- url 只能是本机地址，端口写 {port}。\n- 需要后端的，连本机已经在运行的那一份，或用项目自己的脚本一起启动。\n- 不用自己启动来试：我确认命令之后 Crewforge 会启动。\n\n写完告诉我启动命令是什么、要不要先装依赖或先启动别的服务。"));
+    void act(async () => openChat(await api.chatSend(projectId, "", "", "在仓库根目录写 dev-service.json，让 Crewforge 能给每个工作区各自启动一份产品来调试网页。只写这一份，不改别的，除非端口写死了改不了。\n\n格式：{\"command\": \"…\", \"url\": \"http://127.0.0.1:{port}/\", \"ready_seconds\": 60}\n- command 是启动开发服务的命令，在仓库根目录运行，一直在前台，不能放到后台。\n- 端口由 Crewforge 分配：写成 {port}，环境变量 PORT 也是它。不能写死端口，被占用时要直接报错，不要自己换一个。\n- url 只能是本机地址，端口写 {port}。\n- 需要后端的，连本机已经在运行的那一份，或用项目自己的脚本一起启动。\n- 不用自己启动来试：我确认命令之后 Crewforge 会启动。\n\n写完告诉我启动命令是什么、要不要先装依赖或先启动别的服务。")));
   };
   const draftMobile = () => {
-    openChat();
-    void act(() => api.chatSend(projectId, "在仓库根目录写 dev-mobile.json，让 Crewforge 能给每个工作区各自编译手机应用，装进自己的 iOS 模拟器来调试。只写这一份，不改别的。\n\n格式：{\"dir\": \"手机应用的目录\", \"build\": \"…\", \"app\": \"编译出来的 .app\"}\n- dir 是手机应用在仓库里的目录，在根目录就写空的。\n- build 是编译出模拟器能用的包的命令，在 dir 里运行，要包括装依赖；用项目自己指定的工具版本（比如 .fvmrc）。只编译，不打开模拟器、不运行。\n- app 是编译好的 .app 的位置，相对 dir，比如 build/ios/iphonesimulator/Runner.app。\n- 不用自己编译来试：我确认命令之后 Crewforge 会编译。\n- 项目里没有 iOS 应用就不要写，直接告诉我。\n\n写完告诉我编译命令是什么、连哪个后端。"));
+    void act(async () => openChat(await api.chatSend(projectId, "", "", "在仓库根目录写 dev-mobile.json，让 Crewforge 能给每个工作区各自编译手机应用，装进自己的 iOS 模拟器来调试。只写这一份，不改别的。\n\n格式：{\"dir\": \"手机应用的目录\", \"build\": \"…\", \"app\": \"编译出来的 .app\"}\n- dir 是手机应用在仓库里的目录，在根目录就写空的。\n- build 是编译出模拟器能用的包的命令，在 dir 里运行，要包括装依赖；用项目自己指定的工具版本（比如 .fvmrc）。只编译，不打开模拟器、不运行。\n- app 是编译好的 .app 的位置，相对 dir，比如 build/ios/iphonesimulator/Runner.app。\n- 不用自己编译来试：我确认命令之后 Crewforge 会编译。\n- 项目里没有 iOS 应用就不要写，直接告诉我。\n\n写完告诉我编译命令是什么、连哪个后端。")));
   };
   const workspaceLabel = workspace ? (workspace.startsWith("v") ? "对话分支" : `需求 ${workspace} 的分支`) : "项目主目录";
+
+  const vibeChat = (talk: ChatDetail, goal = "") => {
+    const { id, requirement: under } = talk.view;
+    return (
+      <VibeChat
+        key={`${projectId}/${id || `+${under}`}`}
+        detail={talk}
+        goal={goal}
+        entries={entries}
+        live={lives[`${projectId}/${id}`] ?? QUIET}
+        onStop={() => stop(id)}
+        onSend={(message) => act(async () => { const said = await api.chatSend(projectId, id, under, message); if (!id) openChat(said, under); })}
+        onPick={(engine, model) => act(() => api.chatPick(projectId, engine, model))}
+        onAccept={() => act(() => api.chatAccept(projectId, id))}
+        onClose={() => act(() => api.chatClose(projectId, id))}
+        onClearCaches={(dirs) => act(() => api.clearCaches(projectId, id, dirs))}
+        onConvert={(name) => act(async () => { const made = await api.chatConvert(projectId, id, name); openRequirement(made.id); })}
+      />
+    );
+  };
 
   return (
     <ProjectId.Provider value={projectId ?? ""}>
@@ -600,18 +649,47 @@ export default function Studio() {
                     显示不再做的需求（{droppedCount}）
                   </label>
                 )}
-                {/* 不再做的默认不显示（正在看的也一样） */}
-                {requirements.filter((r) => showDropped || !dropped(r.status)).map((r) => (
-                  <div key={r.id}>
-                    <button className={`nav-item ${dropped(r.status) ? "dropped" : ""} ${!page && shown === "req" && r.id === requirement && !composing ? "on" : ""}`} onClick={() => openRequirement(r.id)} title={`${r.level} · ${STEP_LABEL[r.status] ?? r.status}`}>
-                      <span className="scope-name">{r.id} {r.name}</span>
-                      <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />
+                {(() => {
+                  const chatState = (c: Chat) => running(c.id) ? <span className="nav-state attention"><StateIcon name="spinner" label="执行中" spin /></span>
+                    : !c.closed && (c.error || c.status !== "进行中") ? <span className="nav-state attention"><StateIcon name="alert" label={c.error ? "停下了" : c.status} /></span>
+                    : <span className="nav-state">{ago(c.last_at)}</span>;
+                  const chatRow = (c: Chat) => (
+                    <button key={c.id} className={`nav-item ${!page && !archChat && !composing && mode === "vibe" && chatId === c.id ? "on" : ""}`} onClick={() => pickChat(c.id, c.requirement)} title={`${c.id} · ${c.title}${c.error ? `\n停下了：${c.error}` : ""}`}>
+                      <span className="scope-name">{c.title}</span>
+                      {chatState(c)}
                     </button>
-                    {detail?.view.summary.id === r.id && r.id === requirement && r.status !== "已拆分" && r.status !== "已撤掉" && (
-                      <RequirementTree view={detail.view} picked={!page && !composing ? shown : ""} onPick={openPart} />
-                    )}
-                  </div>
-                ))}
+                  );
+                  const fresh = (under: string) => !page && !archChat && !composing && mode === "vibe" && !chatId && chatFor === under
+                    && <button className="nav-item on" onClick={() => pickChat("", under)}><span className="scope-name">新会话</span></button>;
+                  const folder = (id: string, name: ReactNode, tip: string, state: ReactNode, extra: { cls?: string; plus?: string; open: () => void }, children: ReactNode) => {
+                    const open = unfolded.has(id);
+                    return (
+                      <div key={id || "vibe"} className={`ses-folder ${extra.cls ?? ""}`}>
+                        <div className="ses-folder-head">
+                          <button className="nav-item" aria-expanded={open} title={tip} onClick={() => { if (open) setUnfolded((old) => { const next = new Set(old); next.delete(id); return next; }); else { unfold(id); extra.open(); } }}>
+                            <StateIcon name={open ? "folder-open" : "folder"} /><span className="scope-name">{name}</span>{state}
+                          </button>
+                          {extra.plus && <button className="icon-btn" title={extra.plus} aria-label={extra.plus} onClick={() => pickChat("", id)}><Icon name="plus" /></button>}
+                        </div>
+                        {open && <div className="ses-list">{children}</div>}
+                      </div>
+                    );
+                  };
+                  const plainChats = chats.filter((c) => !c.requirement);
+                  return <>
+                    {folder("", "Vibe", "小改动，直接对话", <span className="nav-state">{plainChats.length || ""}</span>, { plus: "新的 Vibe 会话", open: () => undefined }, <>
+                      {fresh("")}{plainChats.map(chatRow)}
+                      {plainChats.length === 0 && !fresh("") && <div className="hint nav-empty">小改动点右边的加号直接说</div>}
+                    </>)}
+                    {/* 不再做的默认不显示（正在看的也一样） */}
+                    {requirements.filter((r) => showDropped || !dropped(r.status)).map((r) => folder(r.id, `${r.id} ${r.name}`, `${r.id} ${r.name}\n${r.level} · ${STEP_LABEL[r.status] ?? r.status}`,
+                      <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />,
+                      { cls: dropped(r.status) ? "dropped" : "", plus: dropped(r.status) ? undefined : finished(r.status) ? "在这个需求下开新会话" : "在这个需求下开新会话（需求没完成，只能问不能改）", open: () => openRequirement(r.id) }, <>
+                        <button className={`nav-item ${!page && !archChat && !composing && mode === "spec" && r.id === requirement ? "on" : ""}`} onClick={() => openRequirement(r.id)} title="三个角色按步骤走的那条会话"><span className="scope-name">流程会话</span>{(() => { const said = chats.find((c) => c.id === r.id); return said && chatState(said); })()}</button>
+                        {fresh(r.id)}{chats.filter((c) => c.requirement === r.id && c.id !== r.id).map(chatRow)}
+                      </>))}
+                  </>;
+                })()}
               </> : tab === "测试" ? (cases ? <>
                 {(() => {
                   const items = cases.groups.flatMap((g) => g.items);
@@ -677,13 +755,9 @@ export default function Studio() {
                 <div className="chat-subject"><b>架构会话</b><span className="hint scope-name">{running(ARCH) ? <StateIcon name="spinner" label="执行中" spin /> : "基础设施和总体架构"}</span></div>
               ) : <>
               <div className="chat-subject">
-                  <div className="seg" role="tablist" aria-label="对话方式">
-                    <button role="tab" aria-selected={mode === "spec"} className={mode === "spec" ? "on" : ""} onClick={() => setMode("spec")} title="Spec：围绕一个需求，逐步推进" aria-label="Spec"><StateIcon name="spec" /></button>
-                    <button role="tab" aria-selected={mode === "vibe"} className={mode === "vibe" ? "on" : ""} onClick={() => setMode("vibe")} title={`Vibe：小改动，直接对话${running(CHAT) ? "（执行中）" : ""}`} aria-label="Vibe"><StateIcon name={running(CHAT) ? "spinner" : "bolt"} spin={running(CHAT)} /></button>
-                  </div>
-                {mode === "vibe" ? <span className="scope-name hint">小改动直接说</span>
-                  : composing || !detail ? <span className="scope-name hint">新需求</span>
-                  : <><span className="scope-name hint">{detail.view.summary.id} {detail.view.summary.name}</span><button className="link" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button></>}
+                {mode === "vibe" ? <><b className="scope-name">{chats.find((c) => c.id === chatId)?.title || "新会话"}</b><span className="hint">{chatFor || chat?.view.requirement ? `需求 ${chatFor || chat?.view.requirement}` : "Vibe"}</span></>
+                  : composing || !detail ? <b className="scope-name">新需求</b>
+                  : <><b className="scope-name">{detail.view.summary.id} {detail.view.summary.name}</b><span className="hint">流程会话</span></>}
                 {mode === "spec" && composing && detail && <button className="link" onClick={() => setComposing(false)} title={`返回 ${detail.view.summary.id}`} aria-label={`返回 ${detail.view.summary.id}`}><StateIcon name="prev" /></button>}
               </div>
               </>}
@@ -704,24 +778,14 @@ export default function Studio() {
                 onCompact={() => act(() => api.archCompact(project.id))}
               />
             ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>)
-              : mode === "vibe" ? (chat ? (
-              <VibeChat
-                key={`${project.id}/${chat.view.id}`}
-                detail={chat}
-                entries={entries}
-                live={lives[`${project.id}/${CHAT}`] ?? QUIET}
-                onStop={() => stop(chat.view.id)}
-                onSend={(message) => act(() => api.chatSend(project.id, message))}
-                onPick={(engine, model) => act(() => api.chatPick(project.id, engine, model))}
-                onAccept={() => act(() => api.chatAccept(project.id))}
-                onClose={() => act(() => api.chatClose(project.id))}
-                onClearCaches={(dirs) => act(() => api.clearCaches(project.id, chat.view.id, dirs))}
-                onConvert={(name) => act(async () => { const made = await api.chatConvert(project.id, name); openRequirement(made.id); })}
-              />
+              : mode === "vibe" ? (chat && chat.view.id === chatId ? (
+              vibeChat(chat)
             ) : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>)
               : composing || (!detail && requirements.length === 0) ? (
                 <NewRequirement key={`${project.id}/${prefill.key}`} id={prefill.key} initial={prefill} onCreate={(name, level, goal) => act(async () => { const made = await api.createRequirement(project.id, name, level, goal); setPrefill((old) => ({ key: old.key + 1, name: "", goal: "" })); openRequirement(made.id); })} />
-              ) : detail ? (
+              ) : detail?.view.summary.status === "完成" ? (chat?.view.id === detail.view.summary.id ? vibeChat(chat, section(detail.view.requirement.content, "目标"))
+                : <div className="stream hint"><StateIcon name="spinner" label="加载中" spin /></div>)
+              : detail ? (
                 <SpecChat
                   key={`${project.id}/${detail.view.summary.id}`}
                   detail={detail}
@@ -746,7 +810,6 @@ export default function Studio() {
                   onDeclineTaskArch={() => act(() => api.taskArchDecline(project.id, detail.view.summary.id))}
                   onReopenDesign={() => act(() => api.reopenDesign(project.id, detail.view.summary.id))}
                   onChange={(change) => act(() => api.changeRequirement(project.id, detail.view.summary.id, change))}
-                  onFollowUp={() => { const { id, name } = detail.view.summary; draftRequirement(`${name}调整`, `在需求 ${id}「${name}」的基础上改（先看它的需求、设计和已经合进主分支的代码）：\n`); }}
                   onDecide={(answers, defaults) => act(() => api.decide(project.id, detail.view.summary.id, answers, defaults))}
                   onRetest={() => act(() => api.retest(project.id, detail.view.summary.id))}
                   onDiscardLeftover={() => act(() => api.discardLeftover(project.id, detail.view.summary.id))}
@@ -793,11 +856,11 @@ export default function Studio() {
                 : tab === "总体设计" && ovrPicked === null ? <OverallPage key={project.id} file={ovrFile} section="" scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
                 : ovrPicked !== null ? <OverallPage key={`${project.id}/${shown}`} file={ovrFile} section={ovrPicked} scaffold={scaffold} needsScaffold={archDetail?.view.needs_scaffold ?? false} onScaffold={createScaffold} draft={!!ovrDraft} onAccept={acceptArch} />
                 : tab === "会话" ? <SessionPage key={`${project.id}/${session?.id ?? ""}`} session={session} entries={sesLog.id === session?.id ? sesLog.entries : null}
-                    live={(session?.active && lives[`${project.id}/${session.kind === "对话" ? CHAT : session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession}
-                onResume={(chat) => act(async () => { await api.chatReopen(project.id, chat); setTab("需求"); openChat(); })} />
+                    live={(session?.active && lives[`${project.id}/${session.target.split("-")[0]}`]) || QUIET} onJump={jumpToSession}
+                onResume={(id) => { setTab("需求"); pickChat(id, chats.find((c) => c.id === id)?.requirement ?? ""); }} />
                 : flowPicked ? <FlowGuide view={requirement && detail?.view.summary.id === requirement ? detail.view : null} />
                 : tidyPicked ? <TidyPage key={project.id} projectId={project.id} onOpen={openRequirement} onError={fail} />
-                : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} fixing={running(CHAT)} onFix={fixBug} onOpenChat={openChat} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onReopen={(id) => act(() => api.bugReopen(project.id, id))} onClose={(id) => act(() => api.bugClose(project.id, id))} />
+                : bugPicked !== null ? bugs && <BugsPage key={project.id} bugs={bugs} onFix={fixBug} onOpenChat={openChat} onOpenRequirement={(id) => { setTab("需求"); openRequirement(id); }} onReopen={(id) => act(() => api.bugReopen(project.id, id))} onClose={(id) => act(() => api.bugClose(project.id, id))} />
                 : shown === UNIT_PAGE ? (units ? <UnitTests key={project.id} detail={units} workspace={unitPlace} onWorkspace={(w) => { setUnits(null); setUnitPlace(w); }}
                     suite={{ command: cases?.unit_command ?? "", last: cases?.unit_last ?? null, running: casesRunning?.layer === "unit", blocked: casesRunning?.layer === "ai" ? "AI 正在测业务用例，等它结束" : "" }}
                     onRunAll={() => runCasesLayer("unit", () => api.runAllCases(project.id))}
@@ -814,17 +877,21 @@ export default function Studio() {
                 : docPicked !== null ? docs && <DocsPage key={`${project.id}/${shown}`} docs={docs} path={docPicked} />
                   : filePicked ? (
                     <FileView key={`${project.id}/${workspace}/${filePicked}`} path={filePicked} content={content} where={workspaceLabel} line={line} onReveal={() => act(() => api.reveal(project.id, workspace, filePicked))} />
-                  ) : detail ? <RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onOpenUnit={() => { if (unitPlace !== detail.view.summary.id) { setUnits(null); setUnitPlace(detail.view.summary.id); } setTab("测试"); show(UNIT_PAGE); }} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} />
+                  ) : mode === "vibe" && !archChat && !chatFor && !chat?.view.requirement ? null
+                  : detail ? <div className="req-pane">
+                    <RequirementTree view={detail.view} picked={shown} onPick={openPart} />
+                    <div className="center"><RequirementView key={`${project.id}/${detail.view.summary.id}`} detail={detail} item={part} onPick={openPart} onOpenUnit={() => { if (unitPlace !== detail.view.summary.id) { setUnits(null); setUnitPlace(detail.view.summary.id); } setTab("测试"); show(UNIT_PAGE); }} onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))} /></div>
+                  </div>
                   : requirements.length === 0 && (
                     <div className="placeholder">
                       <h2>还没有需求</h2>
-                      <div className="hint">在左边说一句要做什么；小改动用 Vibe。</div>
+                      <div className="hint">在对话里说一句要做什么；小改动用左边的 Vibe。</div>
                       <button className="btn primary" onClick={newRequirement} title="新需求" aria-label="新需求"><StateIcon name="plus" /></button>
                     </div>
                   )}
             </main>
               {panelShown && showing === "changes" && project && <ChangesPage key={`${project.id}/${browserWorkspace}`} projectId={project.id} workspace={browserWorkspace} label={toolLabel} />}
-              {panelShown && showing === "browser" && project && <BrowserPage key={project.id} projectId={project.id} workspace={browserWorkspace} label={toolLabel} turn={browserTurn} onDraft={draftService} onComment={async (message) => { openChat(); await api.chatSend(project.id, message); }} />}
+              {panelShown && showing === "browser" && project && <BrowserPage key={project.id} projectId={project.id} workspace={browserWorkspace} label={toolLabel} turn={browserTurn} onDraft={draftService} onComment={sayInChat} />}
               {panelShown && showing === "simulator" && project && <SimulatorPage key={project.id} projectId={project.id} workspace={browserWorkspace} focus={phoneFocus} onDraft={draftMobile} />}
               {terminalUsed.current && project && !project.importing && (
                 <TerminalPanel
@@ -894,7 +961,7 @@ function TaskState({ task }: { task: Detail["view"]["tasks"][number] }) {
   return <StateIcon name="circle" label="待开始" />;
 }
 
-/** 当前需求下面的三样：一个设计、若干任务、若干用例。 */
+/** 右边需求内容的目录：需求本身、一个设计、若干任务、若干用例。 */
 function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picked: string; onPick: (part: string) => void }) {
   const leaf = (part: string, label: string, state: ReactNode, tone = "") => (
     <button key={part} className={`nav-item ${picked === part ? "on" : ""}`} onClick={() => onPick(part)} title={label}>
@@ -906,6 +973,7 @@ function RequirementTree({ view, picked, onPick }: { view: Detail["view"]; picke
     : <details className="nav-group" open><summary>{name}<span className="nav-state">{count}</span></summary>{children}</details>;
   return (
     <div className="nav-tree">
+      {leaf("req", "需求", "")}
       {view.designs.length === 0 ? <div className="nav-none">设计<span className="nav-state"><StateIcon name="circle" label="还没写" /></span></div> : leaf("design", "设计", "")}
       {group("任务", view.tasks.length, "拆任务后有", view.tasks.map((t) => leaf(`task:${t.id}`, `${t.id} ${t.title}`, <TaskState task={t} />, t.state === "完成" ? "done" : t.state === "阻塞" ? "attention" : "")))}
       {group("用例", view.case_items.length, view.summary.level === "架构" ? "骨架需求不写用例" : "还没写", <>
@@ -922,7 +990,7 @@ function ApprovalCard({ approval, project, onDecide }: { approval: Approval; pro
   return (
     <div className="apv">
       <b>{approval.role}请求执行 {approval.tool}</b>
-      <div className="hint">{project} · {approval.requirement === CHAT ? "对话" : `需求 ${approval.requirement}`} · {approval.reason}</div>
+      <div className="hint">{project} · {isChat(approval.requirement) ? "对话" : `需求 ${approval.requirement}`} · {approval.reason}</div>
       <pre>{formatApprovalInput(approval.tool, approval.input)}</pre>
       <div className="btns">
         <button className="btn primary" onClick={() => onDecide(true)} title="允许" aria-label="允许"><StateIcon name="check" /></button>

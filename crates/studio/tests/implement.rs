@@ -1475,3 +1475,29 @@ async fn a_scaffold_comes_with_a_verified_test_manifest() {
         }
     }
 }
+
+/// 需求完成后，在它的流程会话里接着说：续开发原来的会话，检查通过合进主分支，需求仍是完成。
+#[tokio::test]
+async fn a_finished_requirement_can_be_talked_to_and_changed() {
+    use crewforge_studio::vibe;
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.finish().await.unwrap();
+    assert_eq!(f.view().summary.status, "完成", "{}", f.view().error);
+    let last = |f: &Fixture, kind: &str| f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == kind && e.data["role"] == "developer").unwrap().data;
+    let before = last(&f, "session_ready");
+
+    f.fake("exit 1", "printf '%s' \"$line\" > \"$T/prompt\"; echo '# 说明' >> src/a.py", "加好了");
+    vibe::send(&mut f.app, &f.project, "001", "加个注释", &Deny, &Quiet).await.unwrap();
+    // 续的会话里还留着“不能改测试和用例”的分工，要在话里写明不再适用
+    let sent = std::fs::read_to_string(f.tmp.path().join("prompt")).unwrap();
+    assert!(sent.contains("都不再适用") && sent.contains("加个注释"), "{sent}");
+    let after = last(&f, "run_started");
+    assert!(after["resumed"] == true && after["session_id"] == before["session_id"] && after["target"] == before["target"], "{after}");
+    let view = vibe::view(&f.app, &f.project, "001", "").unwrap();
+    assert_eq!((view.status.as_str(), view.error.as_str()), (vibe::OPEN, ""), "{}", view.reason);
+    assert!(std::fs::read_to_string(f.project.path.join("src/a.py")).unwrap().contains("# 说明"));
+    assert_eq!((f.view().summary.status.as_str(), f.view().error.as_str()), ("完成", ""));
+    // 普通对话的编号不受需求号影响
+    assert_eq!(vibe::create(&mut f.app, &f.project, "001").unwrap(), "v1");
+}

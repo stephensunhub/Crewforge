@@ -118,7 +118,7 @@ pub fn transcript(app: &AppData, project: &Project, id: &str) -> Result<Vec<Entr
     Ok(crate::transcript::recent(found, KEEP))
 }
 
-/// `running`：现在正在执行的对象（需求编号、对话的 "vibe"、架构会话的 "arch"）。
+/// `running`：现在正在执行的对象（需求编号、对话编号、架构会话的 "arch"）。
 pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<Session>> {
     let summaries: HashMap<String, flow::Summary> = flow::list(app.root(), project)?.into_iter().map(|s| (s.id.clone(), s)).collect();
     let mut by_id: HashMap<String, Session> = HashMap::new();
@@ -210,8 +210,7 @@ pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<
     }
     let mut sessions: Vec<Session> = order.into_iter().filter_map(|id| by_id.remove(&id)).collect();
     for s in &mut sessions {
-        // 对话在“正在执行”里登记的是 vibe，不是 v1
-        let key = if s.kind == "对话" { "vibe" } else if s.kind == "架构" { crate::session::ARCH } else { s.target.split('-').next().unwrap_or_default() };
+        let key = s.target.split('-').next().unwrap_or_default();
         // 最近一轮还没结束，并且这个对象现在确实在执行（应用中途退出留下的不算）
         s.active = s.runs.last().is_some_and(|r| !r.finished) && running.iter().any(|r| r == key);
         // 太多时留最近的

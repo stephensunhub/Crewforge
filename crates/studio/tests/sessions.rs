@@ -46,7 +46,7 @@ async fn lists_every_session_with_its_requirement_and_puts_active_ones_first() {
     event(&mut app, p, "run_started", "s-old", "architect", "prepare", json!({"purpose": "discuss"}));
     event(&mut app, p, "run_finished", "s-old", "architect", "prepare", json!({"changed": [], "is_error": false}));
 
-    let list = sessions::list(&app, &project, &["vibe".to_string()]).unwrap();
+    let list = sessions::list(&app, &project, &["v1".to_string()]).unwrap();
     assert_eq!(list.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()[0], "s-chat", "活跃的在最上面");
     assert!(list[0].active && list[0].kind == "对话" && list[0].requirement.is_empty());
     assert_eq!(list.len(), 5);

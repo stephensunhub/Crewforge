@@ -67,7 +67,7 @@ function StructurePage({ standards, upgrade, onPrepare, onAccept, onDiscard }: {
 }
 
 /** path 为空表示门禁状态。 */
-export function StandardsPage({ standards, path, upgrade, projectId, onPrepare, onAccept, onDiscard, onGatesApplied, onGoScaffold, onError }: { standards: Standards; path: string; upgrade: UpgradeView | null; projectId: string; onPrepare: () => void; onAccept: () => void; onDiscard: () => void; /** 门禁建议交给开发后 */ onGatesApplied: () => void; /** 去“总体设计”建骨架需求 */ onGoScaffold: () => void; onError: (e: unknown) => void }) {
+export function StandardsPage({ standards, path, upgrade, projectId, onPrepare, onAccept, onDiscard, onGatesApplied, onGoScaffold, onError }: { standards: Standards; path: string; upgrade: UpgradeView | null; projectId: string; onPrepare: () => void; onAccept: () => void; onDiscard: () => void; /** 门禁建议交给开发后 */ onGatesApplied: (chat: string) => void; /** 去“总体设计”建骨架需求 */ onGoScaffold: () => void; onError: (e: unknown) => void }) {
   if (path === CHECK) return <StructurePage standards={standards} upgrade={upgrade} onPrepare={onPrepare} onAccept={onAccept} onDiscard={onDiscard} />;
   if (path) {
     const doc = standards.docs.find((d) => d.path === path);

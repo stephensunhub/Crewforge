@@ -196,7 +196,7 @@ pub async fn places(app: &AppData, project: &Project) -> Result<Vec<Place>> {
         }
     }
     // 对话合并之后还开着，没有新改动就和主目录一样，不用列
-    if let Some(chat) = crate::vibe::open(app, project)?.filter(|c| has(c)) {
+    for chat in crate::vibe::open(app, project)?.into_iter().filter(|c| has(c)) {
         if !changed_files(app, project, &chat).await?.is_empty() {
             found.push(Place { label: format!("对话 {chat}"), workspace: chat });
         }

@@ -17,7 +17,7 @@ export function GatesAdvice({ projectId, pending, unitReady, onGoScaffold, onApp
   /** 单元门禁还没接入时，去“总体设计”建骨架需求（接单元测试本来就是骨架需求的工作） */
   onGoScaffold: () => void;
   /** 交给开发之后（打开对话窗口） */
-  onApplied: () => void;
+  onApplied: (chat: string) => void;
   onError: (e: unknown) => void;
 }) {
   const [view, setView] = useState<GatesView | null>(null);

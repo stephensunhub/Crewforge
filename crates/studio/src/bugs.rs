@@ -70,8 +70,8 @@ pub fn view(project: &Project) -> Result<Vec<BugItem>> {
     Ok(items)
 }
 
-/// 同 [`view`]，修复中的带上修到哪了。`running`：对话现在有没有在执行。
-pub fn view_in(app: &AppData, project: &Project, running: bool) -> Result<Vec<BugItem>> {
+/// 同 [`view`]，修复中的带上修到哪了。`running`：正在执行的对话。
+pub fn view_in(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<BugItem>> {
     let events: Vec<_> = app.events()?.events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())).collect();
     let mut items = view(project)?;
     for b in items.iter_mut().filter(|b| b.status == FIXING) {
@@ -80,7 +80,7 @@ pub fn view_in(app: &AppData, project: &Project, running: bool) -> Result<Vec<Bu
     Ok(items)
 }
 
-fn progress(events: &[Event], bug: &str, running: bool) -> Option<Fix> {
+fn progress(events: &[Event], bug: &str, running: &[String]) -> Option<Fix> {
     let start = events.iter().rposition(|e| e.kind == FIXING_EVENT && e.data["bug"] == bug)?;
     let chat = events[start].data["chat"].as_str()?.to_string();
     // 同一个对话后来又接了别的 bug：之后说的就不是这一个了
@@ -93,7 +93,7 @@ fn progress(events: &[Event], bug: &str, running: bool) -> Option<Fix> {
     let runs: Vec<&Event> = since.iter().filter(|e| matches!(e.kind.as_str(), "run_finished" | "run_failed") && e.data["target"] == chat.as_str()).collect();
     let failed = runs.last().filter(|e| e.kind == "run_failed" || e.data["is_error"] == true);
     let changed = runs.iter().any(|e| e.data["changed"].as_array().is_some_and(|c| !c.is_empty()));
-    let state = if running && next.is_none() {
+    let state = if running.contains(&chat) && next.is_none() {
         "working"
     } else if failed.is_some() || runs.is_empty() {
         // 一轮都没跑完：应用中途退出，或还没开始就出错了

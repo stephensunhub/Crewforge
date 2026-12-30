@@ -1121,7 +1121,7 @@ pub async fn decline_split(app: &mut AppData, project: &Project, id: &str) -> Re
 const CACHES_CLEARED: &str = "caches_cleared";
 
 /// 一步走成了（停下过之后才记），见 [`record`]。
-const FLOW_OK: &str = "flow_ok";
+pub(crate) const FLOW_OK: &str = "flow_ok";
 
 /// 最近一次停下的原因；之后又开始执行过、有一步走成了、或原因已经处理了就没有。
 pub(crate) fn stopped_because(app: &AppData, project: &Project, id: &str) -> Result<Option<String>> {
@@ -1488,7 +1488,7 @@ fn without_case_ids(text: &str) -> String {
 }
 
 /// 停下的原因已经处理（比如挡住检查的引用已经改掉）：不再显示，点继续重试。
-const STOP_RESOLVED: &str = "stop_resolved";
+pub(crate) const STOP_RESOLVED: &str = "stop_resolved";
 
 /// 把这些需求在主分支上的文档里、主分支上还没有的用例编号去掉“C-”前缀（C-功能-029 → 功能-029），各提交一次。
 /// 需求本身（状态、目标的意思）不变；被挡住的需求 `blocked` 的停下原因记为已处理，下次检查前会把主分支并进来。返回改了的需求。

@@ -102,6 +102,14 @@ button[aria-busy="true"]::before { content: ""; display: inline-block; width: 12
 .nav-item:hover { background: var(--panel-2); color: var(--text); }
 .nav-item.on { background: var(--accent-soft); color: var(--text); font-weight: 500; }
 .nav-item.dropped { opacity: .45; }
+/* 左侧会话：一个需求一个文件夹，下面是它的会话 */
+.ses-folder { margin-bottom: 2px; }
+.ses-folder.dropped { opacity: .45; }
+.ses-folder-head { display: flex; align-items: center; border-radius: 6px; }
+.ses-folder-head > .nav-item { flex: 1; min-width: 0; }
+.ses-folder-head > .icon-btn { flex: none; width: 24px; height: 24px; opacity: 0; }
+.ses-folder-head:hover > .icon-btn, .ses-folder-head > .icon-btn:focus-visible { opacity: 1; }
+.ses-list .nav-item { padding-left: 30px; }
 .nav-toggle { display: flex; align-items: center; gap: 6px; padding: 2px 8px; cursor: pointer; }
 .nav-item .scope-name { flex: 1; }
 .nav-state { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); white-space: nowrap; }
@@ -737,6 +745,14 @@ button.u-cell:hover { background: var(--panel-2); }
 .unit-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* 面板比正文栏宽时，标题、步骤和标签跟正文左边对齐 */
+/* 需求内容：宽的时候目录在左边，窄的时候在上面 */
+.center:has(> .req-pane) { container-type: inline-size; }
+.req-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.req-pane > .nav-tree { flex: none; max-height: 34%; overflow-y: auto; margin: 0; padding: 8px 10px; border-left: 0; border-bottom: 1px solid var(--line); }
+@container (min-width: 640px) {
+  .req-pane { flex-direction: row; }
+  .req-pane > .nav-tree { width: 210px; max-height: none; border-bottom: 0; border-right: 1px solid var(--line); }
+}
 .center { --column: 820px; }
 .center:has(> .wide-body, > .flow-guide) { --column: 1100px; }
 .center > .center-head { padding-inline: max(24px, (100% - var(--column)) / 2); }

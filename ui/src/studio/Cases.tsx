@@ -236,7 +236,7 @@ const BUG_TONE: Record<string, string> = { 未修复: "bad", 修复中: "", 待�
  * bug 页：AI 集成测试发现和用例不一致时提的 bug（docs/bug/）。没关闭的在前。
  * 修复：交给开发（对话模式），状态改成修复中；开发的改动合并后是待验证，再跑这条用例的集成测试，通过就自动关闭。
  */
-export function BugsPage({ bugs, fixing, onFix, onReopen, onOpenChat, onOpenRequirement, onClose }: { bugs: BugItem[]; fixing: boolean; onFix: (id: string) => void; /** 退回未修复 */ onReopen: (id: string) => void; /** 去修它的那个对话 */ onOpenChat: () => void; onOpenRequirement: (id: string) => void; onClose: (id: string) => void }) {
+export function BugsPage({ bugs, onFix, onReopen, onOpenChat, onOpenRequirement, onClose }: { bugs: BugItem[]; onFix: (id: string) => void; /** 退回未修复 */ onReopen: (id: string) => void; /** 去修它的那个对话 */ onOpenChat: (chat: string) => void; onOpenRequirement: (id: string) => void; onClose: (id: string) => void }) {
   const [open, setOpen] = useState("");
   const left = bugs.filter((b) => b.status !== "已关闭").length;
   return (
@@ -248,7 +248,6 @@ export function BugsPage({ bugs, fixing, onFix, onReopen, onOpenChat, onOpenRequ
         </div>
       </div>
       <div className="center-body">
-        {fixing && <div className="note">开发正在对话模式里干活（修 bug 或别的对话），这时不能再交一个；做完接受或关闭后再点。</div>}
         {bugs.length === 0 && <div className="hint">还没有 bug。在“业务用例”里让 AI 测，发现和用例不一致时会在这里提。</div>}
         {bugs.length > 0 && (
           <table className="md-table case-table">
@@ -261,16 +260,16 @@ export function BugsPage({ bugs, fixing, onFix, onReopen, onOpenChat, onOpenRequ
                   <td style={{ whiteSpace: "nowrap" }}>{b.case}{b.env && <div className="hint">{b.env}</div>}</td>
                   <td style={{ whiteSpace: "nowrap" }}>{b.fix && FIX_STATE[b.fix.state]
                     ? <><span className={`nav-state ${FIX_STATE[b.fix.state].tone}`}>{b.fix.state === "working" && <StateIcon name="spinner" label="正在改" spin />} {FIX_STATE[b.fix.state].label}</span>
-                      <div><button className="link" onClick={(e) => { e.stopPropagation(); if (b.fix!.requirement) onOpenRequirement(b.fix!.requirement); else onOpenChat(); }}>{b.fix.requirement ? `去需求 ${b.fix.requirement}` : `去对话 ${b.fix.chat} 看`}</button></div></>
+                      <div><button className="link" onClick={(e) => { e.stopPropagation(); if (b.fix!.requirement) onOpenRequirement(b.fix!.requirement); else onOpenChat(b.fix!.chat); }}>{b.fix.requirement ? `去需求 ${b.fix.requirement}` : `去对话 ${b.fix.chat} 看`}</button></div></>
                     : <span className={`nav-state ${BUG_TONE[b.status] ?? ""}`}>{b.status}</span>}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
                     {b.status === "未修复" && (
-                      <button className="btn primary" disabled={fixing} onClick={(e) => { e.stopPropagation(); onFix(b.id); }} title="交给开发修复（对话模式）：开发看现象、找原因、改代码，你在对话里看改动再接受">
+                      <button className="btn primary" onClick={(e) => { e.stopPropagation(); onFix(b.id); }} title="交给开发修复（对话模式）：开发看现象、找原因、改代码，你在对话里看改动再接受">
                         <StateIcon name="code" /> 修复
                       </button>
                     )}{" "}
                     {b.fix && ["unchanged", "stopped", "changed"].includes(b.fix.state) && (
-                      <button className="btn" disabled={fixing} onClick={(e) => { e.stopPropagation(); onReopen(b.id); }} title="退回未修复：不认同开发的结论，或想重新交一次">
+                      <button className="btn" onClick={(e) => { e.stopPropagation(); onReopen(b.id); }} title="退回未修复：不认同开发的结论，或想重新交一次">
                         <StateIcon name="refresh" /> 退回
                       </button>
                     )}{" "}
