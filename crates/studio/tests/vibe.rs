@@ -205,6 +205,43 @@ async fn chats_are_independent_and_an_ended_one_can_be_picked_up_again() {
     assert!(vibe::create(&mut f.app, &f.project, "099").is_err(), "没有这个需求");
 }
 
+/// 归档只是收起来，再说一句就回来；删除连记录、工作区和分支一起清掉，合并过的代码留着，编号不再用。
+#[tokio::test]
+async fn chats_can_be_archived_and_deleted() {
+    use crewforge_studio::{sessions, transcript};
+    let mut f = fixture(true);
+    f.fake(CHANGE, "改好了");
+    f.send("加一个函数").await.unwrap();
+    let chat = f.chat.clone();
+    let archived = |f: &Fixture| vibe::list(&f.app, &f.project).unwrap()[0].archived;
+    vibe::archive(&mut f.app, &f.project, &chat, true).await.unwrap();
+    assert!(archived(&f));
+    vibe::archive(&mut f.app, &f.project, &chat, false).await.unwrap();
+    assert!(!archived(&f));
+    vibe::archive(&mut f.app, &f.project, &chat, true).await.unwrap();
+    f.fake("mkdir -p docs/用例; printf '# 甲\\n' > docs/用例/甲.md", "加了用例");
+    f.send("再来一句").await.unwrap();
+    assert!(!archived(&f), "接着聊就放回列表");
+    assert_eq!(f.view().status, vibe::REVIEW);
+
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, &chat);
+    assert!(worktree.exists());
+    vibe::delete(&mut f.app, &f.project, &chat).await.unwrap();
+    assert!(vibe::list(&f.app, &f.project).unwrap().is_empty() && !worktree.exists());
+    assert!(!git(&f.project.path, &["branch"]).contains("vibe"));
+    assert!(transcript::read(f.app.root(), &f.project.id, &chat, 10).unwrap().is_empty());
+    assert!(sessions::list(&f.app, &f.project, &[]).unwrap().is_empty());
+    assert!(f.main_has("src/a.py") && !f.main_has("docs/用例/甲.md"), "合并过的留着，没合并的没了");
+    assert!(f.send("还在吗").await.is_err());
+    assert!(vibe::delete(&mut f.app, &f.project, &chat).await.is_err());
+    assert_eq!(vibe::create(&mut f.app, &f.project, "").unwrap(), "v2");
+
+    // 需求：没结束的不能归档，流程会话不能删
+    let id = flow::create_requirement(&f.project, "退款", "M", "可以退款").await.unwrap().id;
+    assert!(vibe::archive(&mut f.app, &f.project, &id, true).await.is_err());
+    assert!(vibe::delete(&mut f.app, &f.project, &id).await.is_err());
+}
+
 /// 丢弃过的对话接着聊：没合并的改动不会跟着新的话混进主分支，另存在分支里。
 #[tokio::test]
 async fn discarded_changes_do_not_come_back() {

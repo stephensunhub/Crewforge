@@ -54,6 +54,15 @@ pub fn append(data_root: &Path, project_id: &str, thread: &str, kind: &str, role
     Ok(())
 }
 
+/// 删掉整份执行记录；没有也算删好了。
+pub(crate) fn remove(data_root: &Path, project_id: &str, thread: &str) -> Result<()> {
+    let path = path(data_root, project_id, thread);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| format!("无法删除 {}", path.display())),
+        _ => Ok(()),
+    }
+}
+
 /// 操作的明细（工具、输出、思考）只留最近的 limit 条；双方说的话、审批和检查全部留着，不然长会话里会被操作记录挤掉。
 pub fn recent(entries: Vec<Entry>, limit: usize) -> Vec<Entry> {
     let detail = |e: &Entry| matches!(e.kind.as_str(), "tool" | "result" | "thinking");

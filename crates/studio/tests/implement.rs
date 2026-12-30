@@ -1498,6 +1498,10 @@ async fn a_finished_requirement_can_be_talked_to_and_changed() {
     assert_eq!((view.status.as_str(), view.error.as_str()), (vibe::OPEN, ""), "{}", view.reason);
     assert!(std::fs::read_to_string(f.project.path.join("src/a.py")).unwrap().contains("# 说明"));
     assert_eq!((f.view().summary.status.as_str(), f.view().error.as_str()), ("完成", ""));
+    vibe::archive(&mut f.app, &f.project, "001", true).await.unwrap();
+    assert_eq!(vibe::archived_requirements(&f.app, &f.project).unwrap(), ["001"]);
+    vibe::send(&mut f.app, &f.project, "001", "再加一行", &Deny, &Quiet).await.unwrap();
+    assert!(vibe::archived_requirements(&f.app, &f.project).unwrap().is_empty(), "接着聊就放回列表");
     // 普通对话的编号不受需求号影响
     assert_eq!(vibe::create(&mut f.app, &f.project, "001").unwrap(), "v1");
 }

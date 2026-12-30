@@ -386,7 +386,7 @@ fn attention(app: &AppData, projects: &[Project], running: &HashSet<(String, Str
         }
         for c in vibe::list(app, p).unwrap_or_default() {
             let waits = c.status == vibe::REVIEW || c.status == vibe::ESCALATE || !c.error.is_empty();
-            if waits && !c.closed && !running.contains(&(p.id.clone(), c.id.clone())) {
+            if waits && !c.closed && !c.archived && !running.contains(&(p.id.clone(), c.id.clone())) {
                 out.push(Attention { project_id: p.id.clone(), requirement: c.id, name: c.title, kind: "chat" });
             }
         }
@@ -1581,6 +1581,31 @@ pub async fn studio_chat_close(handle: AppHandle, studio: State<'_, Studio>, pro
     let mut app = data()?;
     let target = project(&app, &project_id)?;
     vibe::close(&mut app, &target, &chat).await.map_err(text)
+}
+
+/// 归档了的需求。
+#[tauri::command]
+pub async fn studio_archived_requirements(project_id: String) -> Result<Vec<String>> {
+    let app = data()?;
+    vibe::archived_requirements(&app, &project(&app, &project_id)?).map_err(text)
+}
+
+/// 归档或放回来：对话，或已经结束的需求。
+#[tauri::command]
+pub async fn studio_chat_archive(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String, archived: bool) -> Result<()> {
+    chat_idle(&handle, studio.inner(), &project_id, &chat)?;
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    vibe::archive(&mut app, &target, &chat, archived).await.map_err(text)
+}
+
+/// 删除对话，找不回来；界面先让人确认。
+#[tauri::command]
+pub async fn studio_chat_delete(handle: AppHandle, studio: State<'_, Studio>, project_id: String, chat: String) -> Result<()> {
+    chat_idle(&handle, studio.inner(), &project_id, &chat)?;
+    let mut app = data()?;
+    let target = project(&app, &project_id)?;
+    vibe::delete(&mut app, &target, &chat).await.map_err(text)
 }
 
 /// 把对话转成需求并立刻开始走流程。

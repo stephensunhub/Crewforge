@@ -130,7 +130,10 @@ pub fn list(app: &AppData, project: &Project, running: &[String]) -> Result<Vec<
     let (mut handed, mut fixing): (HashMap<String, String>, HashMap<String, String>) = Default::default();
     for e in events.into_iter().filter(|e| e.project_id.as_deref() == Some(project.id.as_str())) {
         let chat = e.data["chat"].as_str().unwrap_or_default();
-        if e.kind == "bug_fixing" {
+        if e.kind == "vibe_deleted" {
+            // 对话删了，它的会话也不再列
+            by_id.retain(|_, s| s.target != chat);
+        } else if e.kind == "bug_fixing" {
             handed.insert(chat.into(), e.data["bug"].as_str().unwrap_or_default().into());
         } else if e.kind == "vibe_message" && e.data["from"] == "人" {
             fixing.insert(chat.into(), handed.remove(chat).unwrap_or_default());

@@ -65,6 +65,8 @@ const ICONS: Record<string, ReactNode> = {
   hand: <path d="M5.5 8V3.8a1 1 0 0 1 2 0V7m0-3.2a1 1 0 0 1 2 0V7m0-2.2a1 1 0 0 1 2 0V10c0 2.2-1.5 3.8-3.5 3.8-1.6 0-2.6-.7-3.5-2L3 9.2a1 1 0 0 1 1.6-1.1z" />,
   stop: <rect x="4" y="4" width="8" height="8" rx="1.2" fill="currentColor" />,
   plus: <path d="M8 3.5v9M3.5 8h9" />,
+  archive: <path d="M2.5 3h11v3h-11zM3.5 6v7h9V6M6.5 8.5h3" />,
+  unarchive: <path d="M2.5 3h11v3h-11zM3.5 6v7h9V6M8 11.5V8M6.5 9.3 8 7.8l1.5 1.5" />,
   trash: <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M7 7v4M9 7v4" />,
   refresh: <path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3" />,
   send: <path d="M2.5 8l11-5-4 10-2.2-4.2z" />,

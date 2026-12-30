@@ -122,6 +122,8 @@ export default function Studio() {
   const [chatId, setChatId] = useState("");
   const [chatFor, setChatFor] = useState("");
   const [chats, setChats] = useState<Chat[]>([]);
+  /** 归档了的需求 */
+  const [archivedReqs, setArchivedReqs] = useState<string[]>([]);
   /** 左侧展开着的需求；Vibe 那组用 "" */
   const [unfolded, setUnfolded] = useState<Set<string>>(new Set([""]));
   const [workspace, setWorkspace] = useState("");
@@ -224,7 +226,7 @@ export default function Studio() {
       // 整套文档读起来比其他内容重：执行中又没在看文档时沿用上次的
       const busy = next.running.some(([p]) => p === at.projectId);
       const tree = docsOf.current !== at.projectId || !busy || at.shown.startsWith(DOC) ? await api.docs(at.projectId) : null;
-      const talks = await api.chats(at.projectId);
+      const [talks, shelved] = await Promise.all([api.chats(at.projectId), api.archivedRequirements(at.projectId)]);
       let talk = at.tab !== "总体设计" && at.mode === "vibe" ? await api.chat(at.projectId, at.chatId, at.chatFor) : null;
       // 对话挂在需求下时，右边跟着看那个需求
       const wantedRequirement = talk?.view.requirement || at.requirement;
@@ -256,7 +258,7 @@ export default function Studio() {
       if (caseView) setCases(caseView);
       if (unitDetail) setUnits(unitDetail);
       if (bugList) setBugs(bugList);
-      setRequirements(list); setChats(talks);
+      setRequirements(list); setChats(talks); setArchivedReqs(shelved);
       if (tree) { docsOf.current = at.projectId; setDocs(tree); }
       setRequirement(now); setDetail(found); setChat(talk); setArchDetail(architect); setContent(file);
       if (at.tab === "目录") { if (files) setListing(files); else if (at.workspace) setWorkspace(""); }
@@ -320,7 +322,7 @@ export default function Studio() {
 
   const forget = () => {
     setEntries([]); setLives({}); setResumable([]);
-    setImporting(null); setRequirements([]); setDetail(null); setChat(null); setChats([]); setMode("spec"); setChatId(""); setChatFor(""); setUnfolded(new Set([""])); setDocs(null); docsOf.current = "";
+    setImporting(null); setRequirements([]); setDetail(null); setChat(null); setChats([]); setArchivedReqs([]); setMode("spec"); setChatId(""); setChatFor(""); setUnfolded(new Set([""])); setDocs(null); docsOf.current = "";
     setListing(null); setStandards(null); setImportHistory(null); setCases(null); setTestEnv(""); setUnits(null); setUnitPlace(""); setBugs(null); setUpgrade(null); setAgentSessions([]); setSesLog({ id: "", entries: [] }); setContent(null); setArchDetail(null); setWorkspace(""); setComposing(false);
   };
 
@@ -446,6 +448,8 @@ export default function Studio() {
   const tidyPicked = shown === TIDY;
   const flowPicked = shown === FLOW;
   const [showDropped, setShowDropped] = useState(() => remembered("crewforge.showDropped", "0") === "1");
+  const [showArchived, setShowArchived] = useState(false);
+  const archivedCount = chats.filter((c) => c.archived && c.id !== c.requirement).length + archivedReqs.length;
   const droppedCount = requirements.filter((r) => dropped(r.status)).length;
   const onRequirement = docPicked === null && !filePicked && stdPicked === null && casPicked === null && bugPicked === null && !tidyPicked && !flowPicked && !shown.startsWith(OVR) && !shown.startsWith(SES);
   const part = onRequirement ? shown : "req";
@@ -649,19 +653,34 @@ export default function Studio() {
                     显示不再做的需求（{droppedCount}）
                   </label>
                 )}
+                {archivedCount > 0 && (
+                  <label className="hint nav-toggle" title="归档只是收起来，什么都没删；接着聊就自动放回来">
+                    <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
+                    显示已归档（{archivedCount}）
+                  </label>
+                )}
                 {(() => {
                   const chatState = (c: Chat) => running(c.id) ? <span className="nav-state attention"><StateIcon name="spinner" label="执行中" spin /></span>
                     : !c.closed && (c.error || c.status !== "进行中") ? <span className="nav-state attention"><StateIcon name="alert" label={c.error ? "停下了" : c.status} /></span>
                     : <span className="nav-state">{ago(c.last_at)}</span>;
+                  const shelve = (id: string, archived: boolean) => <button className="icon-btn" disabled={running(id)} title={archived ? "放回列表" : "归档：收起来，不删东西"} aria-label={archived ? "放回列表" : "归档"} onClick={() => { void act(() => api.chatArchive(projectId, id, !archived)); }}><StateIcon name={archived ? "unarchive" : "archive"} /></button>;
+                  const drop = (c: Chat) => ifConfirmed(`删除会话“${c.title}”？\n\n对话记录、它的工作区和分支都会删掉，没合并的改动也一起删，找不回来。已经合进主分支的不受影响。\n\n只是不想看到的话，可以用归档。`, () => act(async () => {
+                    await api.chatDelete(projectId, c.id);
+                    // 正看着它：回到它所在需求的流程会话，或一条新的 Vibe
+                    if (mode === "vibe" && chatId === c.id) { if (c.requirement) openRequirement(c.requirement); else pickChat("", ""); }
+                  }), "删除");
                   const chatRow = (c: Chat) => (
-                    <button key={c.id} className={`nav-item ${!page && !archChat && !composing && mode === "vibe" && chatId === c.id ? "on" : ""}`} onClick={() => pickChat(c.id, c.requirement)} title={`${c.id} · ${c.title}${c.error ? `\n停下了：${c.error}` : ""}`}>
-                      <span className="scope-name">{c.title}</span>
-                      {chatState(c)}
-                    </button>
+                    <div key={c.id} className={`ses-line ${c.archived ? "dropped" : ""}`}>
+                      <button className={`nav-item ${!page && !archChat && !composing && mode === "vibe" && chatId === c.id ? "on" : ""}`} onClick={() => pickChat(c.id, c.requirement)} title={`${c.id} · ${c.title}${c.error ? `\n停下了：${c.error}` : ""}`}>
+                        <span className="scope-name">{c.title}</span>
+                        {chatState(c)}
+                      </button>
+                      <span className="ses-acts">{shelve(c.id, c.archived)}<button className="icon-btn" disabled={running(c.id)} title="删除" aria-label="删除" onClick={() => void drop(c)}><StateIcon name="trash" /></button></span>
+                    </div>
                   );
                   const fresh = (under: string) => !page && !archChat && !composing && mode === "vibe" && !chatId && chatFor === under
                     && <button className="nav-item on" onClick={() => pickChat("", under)}><span className="scope-name">新会话</span></button>;
-                  const folder = (id: string, name: ReactNode, tip: string, state: ReactNode, extra: { cls?: string; plus?: string; open: () => void }, children: ReactNode) => {
+                  const folder = (id: string, name: ReactNode, tip: string, state: ReactNode, extra: { cls?: string; acts?: ReactNode; plus?: string; open: () => void }, children: ReactNode) => {
                     const open = unfolded.has(id);
                     return (
                       <div key={id || "vibe"} className={`ses-folder ${extra.cls ?? ""}`}>
@@ -669,24 +688,26 @@ export default function Studio() {
                           <button className="nav-item" aria-expanded={open} title={tip} onClick={() => { if (open) setUnfolded((old) => { const next = new Set(old); next.delete(id); return next; }); else { unfold(id); extra.open(); } }}>
                             <StateIcon name={open ? "folder-open" : "folder"} /><span className="scope-name">{name}</span>{state}
                           </button>
+                          {extra.acts}
                           {extra.plus && <button className="icon-btn" title={extra.plus} aria-label={extra.plus} onClick={() => pickChat("", id)}><Icon name="plus" /></button>}
                         </div>
                         {open && <div className="ses-list">{children}</div>}
                       </div>
                     );
                   };
-                  const plainChats = chats.filter((c) => !c.requirement);
+                  const listed = chats.filter((c) => showArchived || !c.archived);
+                  const plainChats = listed.filter((c) => !c.requirement);
                   return <>
                     {folder("", "Vibe", "小改动，直接对话", <span className="nav-state">{plainChats.length || ""}</span>, { plus: "新的 Vibe 会话", open: () => undefined }, <>
                       {fresh("")}{plainChats.map(chatRow)}
                       {plainChats.length === 0 && !fresh("") && <div className="hint nav-empty">小改动点右边的加号直接说</div>}
                     </>)}
                     {/* 不再做的默认不显示（正在看的也一样） */}
-                    {requirements.filter((r) => showDropped || !dropped(r.status)).map((r) => folder(r.id, `${r.id} ${r.name}`, `${r.id} ${r.name}\n${r.level} · ${STEP_LABEL[r.status] ?? r.status}`,
+                    {requirements.filter((r) => (showDropped || !dropped(r.status)) && (showArchived || !archivedReqs.includes(r.id))).map((r) => folder(r.id, `${r.id} ${r.name}`, `${r.id} ${r.name}\n${r.level} · ${STEP_LABEL[r.status] ?? r.status}`,
                       <ReqState status={r.status} level={r.level} running={running(r.id)} done={r.tasks_done} total={r.tasks_total} />,
-                      { cls: dropped(r.status) ? "dropped" : "", plus: dropped(r.status) ? undefined : finished(r.status) ? "在这个需求下开新会话" : "在这个需求下开新会话（需求没完成，只能问不能改）", open: () => openRequirement(r.id) }, <>
+                      { cls: dropped(r.status) || archivedReqs.includes(r.id) ? "dropped" : "", acts: finished(r.status) && shelve(r.id, archivedReqs.includes(r.id)), plus: dropped(r.status) ? undefined : finished(r.status) ? "在这个需求下开新会话" : "在这个需求下开新会话（需求没完成，只能问不能改）", open: () => openRequirement(r.id) }, <>
                         <button className={`nav-item ${!page && !archChat && !composing && mode === "spec" && r.id === requirement ? "on" : ""}`} onClick={() => openRequirement(r.id)} title="三个角色按步骤走的那条会话"><span className="scope-name">流程会话</span>{(() => { const said = chats.find((c) => c.id === r.id); return said && chatState(said); })()}</button>
-                        {fresh(r.id)}{chats.filter((c) => c.requirement === r.id && c.id !== r.id).map(chatRow)}
+                        {fresh(r.id)}{listed.filter((c) => c.requirement === r.id && c.id !== r.id).map(chatRow)}
                       </>))}
                   </>;
                 })()}

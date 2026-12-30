@@ -109,6 +109,12 @@ export const api = {
   taskArchDecline: (projectId: string, requirement: string) => invoke<void>("studio_task_arch_decline", { projectId, requirement }),
   changeRequirement: (projectId: string, requirement: string, change: string) => invoke<void>("studio_change_requirement", { projectId, requirement, change }),
   /** 左侧列表里的对话，最近活动的在前 */
+  /** 归档了的需求 */
+  archivedRequirements: (projectId: string) => invoke<string[]>("studio_archived_requirements", { projectId }),
+  /** 归档或放回来：对话，或已经结束的需求 */
+  chatArchive: (projectId: string, chat: string, archived: boolean) => invoke<void>("studio_chat_archive", { projectId, chat, archived }),
+  /** 删除对话，找不回来 */
+  chatDelete: (projectId: string, chat: string) => invoke<void>("studio_chat_delete", { projectId, chat }),
   chats: (projectId: string) => invoke<Chat[]>("studio_chats", { projectId }),
   reopenDesign: (projectId: string, requirement: string) => invoke<void>("studio_reopen_design", { projectId, requirement }),
   archReassess: (projectId: string, requirement: string) => invoke<void>("studio_arch_reassess", { projectId, requirement }),

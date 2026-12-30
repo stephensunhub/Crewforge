@@ -46,6 +46,8 @@ pub struct Chat {
     pub status: String,
     /// 结束了（丢弃、转成需求）；再说一句就接着聊
     pub closed: bool,
+    /// 收起来了，默认不列；再说一句就自动放回来
+    pub archived: bool,
     pub error: String,
     pub last_at: i64,
 }
@@ -128,6 +130,16 @@ pub fn list(app: &AppData, project: &Project) -> Result<Vec<Chat>> {
                     chat.title = text("text").trim().lines().next().unwrap_or_default().chars().take(60).collect();
                 }
                 chat.closed = false;
+                chat.archived &= text("from") != "人";
+            }
+            // 收起来不算活动，不改排序
+            "vibe_archived" => {
+                chat.archived = e.data["archived"] == true;
+                continue;
+            }
+            "vibe_deleted" => {
+                chats.remove(at);
+                continue;
             }
             "vibe_reopened" => chat.closed = false,
             "vibe_closed" => {
@@ -145,6 +157,72 @@ pub fn list(app: &AppData, project: &Project) -> Result<Vec<Chat>> {
     chats.retain(|c| !c.title.is_empty());
     chats.sort_by_key(|c| std::cmp::Reverse(c.last_at));
     Ok(chats)
+}
+
+/// 归档了的需求（在左侧整个收起来）。
+pub fn archived_requirements(app: &AppData, project: &Project) -> Result<Vec<String>> {
+    let mut found: Vec<String> = Vec::new();
+    for e in events_of(app, project)? {
+        let id = e.data["chat"].as_str().unwrap_or_default();
+        if id.is_empty() || session::is_chat(id) {
+            continue;
+        }
+        if e.kind == "vibe_archived" || e.kind == "vibe_message" && e.data["from"] == "人" {
+            found.retain(|r| r != id);
+            if e.data["archived"] == true {
+                found.push(id.into());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// 归档或放回来。`id` 是对话编号，或已经结束的需求号（连同它的流程会话）。什么都不删。
+pub async fn archive(app: &mut AppData, project: &Project, id: &str, archived: bool) -> Result<()> {
+    if session::is_chat(id) {
+        exists(app, project, id)?;
+    } else {
+        let found = flow::list(app.root(), project)?.into_iter().find(|r| r.id == id).with_context(|| format!("没有这个需求：{id}"))?;
+        if archived && !flow::finished(&found.status) {
+            bail!("需求 {id} 还没有结束，不能归档");
+        }
+    }
+    app.append_event("vibe_archived", Some(&project.id), json!({"chat": id, "archived": archived}))?;
+    if archived {
+        crate::session::release_debug(app.root(), &project.path, id).await;
+    }
+    Ok(())
+}
+
+fn exists(app: &AppData, project: &Project, chat: &str) -> Result<()> {
+    if !list(app, project)?.iter().any(|c| c.id == chat) {
+        bail!("没有这条对话：{chat}");
+    }
+    Ok(())
+}
+
+/// 删除对话：执行记录、工作区和分支（包括没合并的改动、以前丢弃时另存的）都删掉，找不回来。
+/// 已经合进主分支的不受影响；用量照旧统计。需求的流程会话不能删。调用方要先确认没有在执行。
+pub async fn delete(app: &mut AppData, project: &Project, chat: &str) -> Result<()> {
+    if !session::is_chat(chat) {
+        bail!("需求的流程会话不能删除，不想看到可以归档");
+    }
+    exists(app, project, chat)?;
+    crate::session::release_debug(app.root(), &project.path, chat).await;
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(app.root()).worktree_path(&project.path, chat);
+    if worktree.exists() {
+        git(&project.path, &["worktree", "remove", "--force", &worktree.to_string_lossy()]).await?;
+    }
+    git(&project.path, &["worktree", "prune"]).await?;
+    let (branch, kept) = (format!("vibe/{}", number(chat)), format!("vibe-{}-丢弃-", number(chat)));
+    let branches = git(&project.path, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).await?;
+    for name in branches.lines().filter(|b| *b == branch || b.starts_with(&kept)) {
+        git(&project.path, &["branch", "-q", "-D", name]).await?;
+    }
+    // 在修 bug、一次都没合并：退回未修复
+    crate::bugs::chat_finished(app, project, chat, false).await?;
+    crate::transcript::remove(app.root(), &project.id, chat)?;
+    app.append_event("vibe_deleted", Some(&project.id), json!({"chat": chat}))
 }
 
 /// 开一条新对话，返回编号。`requirement` 为空是普通对话。编号当场占住：几条可以同时开始。
@@ -415,6 +493,9 @@ pub fn check_send(app: &AppData, project: &Project, chat: &str, requirement: &st
     }
     if !read_only && implement::gate(&project.path)?.is_none() {
         bail!("项目还没接单元测试命令，不能用对话改。先在“总体设计”里按总体设计创建骨架需求，搭好测试框架后就能用对话改");
+    }
+    if events.iter().any(|e| e.kind == "vibe_deleted" && e.data["chat"] == chat) {
+        bail!("这条对话已经删除");
     }
     if status_of(&events, chat) == ESCALATE {
         bail!("这条对话超出了小改动范围（需升级），先把它转成需求或丢弃");
