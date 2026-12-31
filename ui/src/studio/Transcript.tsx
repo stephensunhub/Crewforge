@@ -211,6 +211,18 @@ function Approval({ e }: { e: Entry }) {
   return <div className={tone}>{e.data.by === "human" ? "你" : "系统规则"}{e.data.allowed ? "允许了" : "拒绝了"} {VERB[name] ?? name}：{summary(name, input)}</div>;
 }
 
+/** 一次系统检查的结果。red：刚写好的测试，功能还没实现，失败才对（must）；已有一版实现时通过、失败都正常（may）。 */
+function CheckEnd({ e }: { e: Entry }) {
+  const { ok, waiting, red } = e.data;
+  const error = text(e.data.error);
+  const [good, said] = error ? [false, error]
+    : waiting ? [true, "轮到了"]
+    : red === "must" ? (ok ? [false, "现在就通过了，说明没有测到要实现的东西"] : [true, "按预期失败（功能还没实现）"])
+    : red === "may" && !ok ? [true, "没通过，等开发按新用例改（正常）"]
+    : ok ? [true, "通过"] : [false, "没通过"];
+  return <span className={good ? "" : "told-bad"}><StateIcon name={!good ? "alert" : waiting ? "clock" : "check-circle"} /> {text(e.data.what)}：{said} · {duration(Number(e.data.duration_ms) || 0)}</span>;
+}
+
 export function Transcript({ entries, live, running }: { entries: Entry[]; live: Live; running: boolean }) {
   const results = new Map<string, Result>();
   for (const e of entries) if (e.kind === "result") results.set(text(e.data.id), { content: text(e.data.content), is_error: e.data.is_error === true });
@@ -248,7 +260,7 @@ export function Transcript({ entries, live, running }: { entries: Entry[]; live:
       if (steps.length > 0) flush();
       speaker = "";
       notes.push({ key, at: e.at, body: e.kind === "note" ? <Md text={text(e.data.text)} compact />
-        : <span className={e.data.ok ? "" : "told-bad"}><StateIcon name={e.data.waiting ? "clock" : e.data.ok ? "check-circle" : "alert"} /> {text(e.data.what)}：{e.data.ok ? (e.data.waiting ? "轮到了" : "通过") : text(e.data.error) || "没通过"} · {duration(Number(e.data.duration_ms) || 0)}</span> });
+        : <CheckEnd e={e} /> });
       continue;
     }
     flush();

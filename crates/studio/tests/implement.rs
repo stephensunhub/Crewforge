@@ -179,6 +179,15 @@ async fn normal_task_is_tested_implemented_and_merged() {
     assert_eq!(git(&f.project.path, &["status", "--porcelain"]), "");
     assert_eq!(Repo::open(&f.project.path).unwrap().tasks("001").unwrap()[0].state, TaskState::Done);
     assert_eq!((f.runs("tester"), f.runs("developer")), (1, 1));
+    assert_eq!(new_test_checks(&f), [(false, "must".into())], "记下这次失败是应当的，界面不当成出错");
+    let log = crewforge_studio::transcript::read(f.app.root(), &f.project.id, "001", 1000).unwrap();
+    assert!(log.iter().any(|e| e.kind == "check_end" && e.data["what"] != "新写的单元测试" && e.data["red"].is_null()), "别的检查照常要求通过");
+}
+
+/// 执行记录里“新写的单元测试”每次的结果和预期。
+fn new_test_checks(f: &Fixture) -> Vec<(bool, String)> {
+    let log = crewforge_studio::transcript::read(f.app.root(), &f.project.id, "001", 1000).unwrap();
+    log.iter().filter(|e| e.kind == "check_end" && e.data["what"] == "新写的单元测试").map(|e| (e.data["ok"] == true, e.data["red"].as_str().unwrap_or("").to_string())).collect()
 }
 
 #[tokio::test]
@@ -188,6 +197,7 @@ async fn a_test_that_does_not_fail_is_sent_back_then_blocked() {
     let error = format!("{:#}", f.run().await.unwrap_err());
     assert!(error.contains("测试现在就通过了"), "{error}");
     assert_eq!((f.runs("tester"), f.runs("developer")), (3, 0), "退回重写，开发没开始");
+    assert_eq!(new_test_checks(&f), vec![(true, "must".to_string()); 3], "不该通过却通过了");
     let view = f.view();
     assert_eq!(view.tasks[0].state, "待开始", "测试写不好时任务还没开始");
     assert!(!f.main_has("tests/test_a.py"), "没有合并");
@@ -602,6 +612,7 @@ async fn a_task_that_needs_a_design_change_reopens_the_design_and_goes_through_a
     let lines = std::fs::read_to_string(f.tmp.path().join("lines")).unwrap();
     assert!(lines.contains("退回了设计") && lines.contains("改用例的时限"), "架构师知道为什么退回");
     assert!(lines.contains("测试现在就通过也可以"), "写测试时知道已有实现");
+    assert_eq!(new_test_checks(&f).last().unwrap().1, "may", "已有实现时通过、失败都正常");
     assert!(lines.contains("只列还要做或要改的任务"), "拆任务时知道已有实现");
     assert!(std::fs::read_to_string(requirement()).unwrap().contains("批准："), "重新批准");
     assert_eq!(f.view().tasks[0].title, "调整时限");

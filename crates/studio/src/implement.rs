@@ -959,7 +959,7 @@ pub(crate) async fn check_red(work: &Work<'_>, cases: &[String], may_pass: bool,
             return Ok(Some(format!("编译没通过，这不算测试失败。输出末尾：\n{}", tail(&output))));
         }
     }
-    let (ok, _) = check(work, "单元测试（写完用例应当失败）", &gate.command, observer).await?;
+    let (ok, _) = check_new_tests(work, &gate.command, may_pass, observer).await?;
     Ok((ok && !may_pass).then(|| "测试现在就通过了，说明没有测到要实现的东西".to_string()))
 }
 
@@ -1128,6 +1128,16 @@ const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(6 * 3600
 
 /// 跑一条系统检查，返回 (是否成功, 完整输出)。能点停止：整组进程一起结束。开始和结束记进执行记录，界面据此显示在跑什么、跑了多久。
 async fn check(work: &Work<'_>, what: &str, command: &str, observer: &dyn Observer) -> Result<(bool, String)> {
+    logged_check(work, what, command, Value::Null, observer).await
+}
+
+/// 跑刚写好的测试：功能还没实现，失败才对。记下 `red`，界面据此不把它当成出错：
+/// must 应当失败，may 已经有一版实现，通过、失败都正常。
+async fn check_new_tests(work: &Work<'_>, command: &str, may_pass: bool, observer: &dyn Observer) -> Result<(bool, String)> {
+    logged_check(work, "新写的单元测试", command, json!(if may_pass { "may" } else { "must" }), observer).await
+}
+
+async fn logged_check(work: &Work<'_>, what: &str, command: &str, red: Value, observer: &dyn Observer) -> Result<(bool, String)> {
     let (_stoppable, signal) = session::Stoppable::register(&work.project.id, work.id);
     let log = |kind: &str, data: Value| crate::transcript::append(&work.data_root, &work.project.id, work.id, kind, "", data);
     let started = std::time::Instant::now();
@@ -1140,7 +1150,7 @@ async fn check(work: &Work<'_>, what: &str, command: &str, observer: &dyn Observ
     };
     let result = result.and_then(|out| if out.timed_out { bail!("{what}跑了 {} 小时还没结束，已终止。输出末尾：\n{}", CHECK_LIMIT.as_secs() / 3600, tail(&out.text)) } else { Ok((out.code == Some(0), out.text)) });
     log("check_end", json!({
-        "what": what, "ok": result.as_ref().is_ok_and(|r| r.0), "error": result.as_ref().err().map(|e| e.to_string()), "duration_ms": started.elapsed().as_millis() as u64,
+        "what": what, "ok": result.as_ref().is_ok_and(|r| r.0), "error": result.as_ref().err().map(|e| e.to_string()), "duration_ms": started.elapsed().as_millis() as u64, "red": red,
     }))?;
     observer.changed();
     // 没跑成和角色交的东西无关
