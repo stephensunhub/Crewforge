@@ -428,7 +428,7 @@ const DISPUTE = "开发认为测试有误：";
 /** 评估里“新规则：”之后的部分（改用例时要人先看）；没有是空 */
 const newRules = (text: string) => { const at = text.indexOf("新规则："); return at < 0 ? "" : text.slice(at + "新规则：".length).trim(); };
 
-export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onChange, onRetest, onDecide, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
+export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, onRevise, onImplement, onImplementTask, onAccept, onUnblock, onTaskSay, onConfirmSplit, onDeclineSplit, onConfirmPrereq, onDeclinePrereq, onGoArch, onResumeArch, onDeclineArch, onResumeTaskArch, onDeclineTaskArch, onReopenDesign, onChange, onRetest, onDecide, onDiscardLeftover, onClearCaches, onReassess, onWithdraw, onKeep, onFixCaseRefs, onOpenTidy }: {
   detail: Detail;
   /** 中间正在看的设计、任务或用例；提意见时带上 */
   subject: string;
@@ -441,6 +441,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onImplementTask: (task: string) => void;
   onAccept: () => void;
   onUnblock: (role: string, comment: string) => Promise<unknown> | void;
+  /** 停在实施中：对正在做任务的角色说话，它接着做 */
+  onTaskSay: (message: string) => Promise<unknown> | void;
   onConfirmSplit: (items: Proposal[]) => void;
   onDeclineSplit: () => void;
   onConfirmPrereq: (items: Proposal[]) => void;
@@ -489,7 +491,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   // 拆任务之前（还没有任务）设计、用例都能改；点了继续进入下一步就等于认可
   // 拆完任务后核对阶段也能改，改完再核对一轮
   const early = (["设计", "用例", "复核", "拆任务", "待批准"].includes(status) && view.tasks.length === 0) || status === "待你决定" || status === "核对" || status === "核对有问题";
-  const writing = !running && (blocked !== undefined || early);
+  /** 停在实施中、没有阻塞：说的话交给正在做任务的角色（骨架需求是架构师），接着它的会话做 */
+  const doer = status === "实施中" && !blocked ? (view.summary.level === "架构" ? "架构师" : "开发") : "";
+  const writing = !running && (blocked !== undefined || early || doer !== "");
   // 每个状态点“继续”做什么
   const next = (): (() => void) | null => status === "待审" ? onAccept
     : status === "等前置" ? (view.waiting_on.length === 0 ? onAdvance : null)
@@ -506,6 +510,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
     return null;
   };
   const sayable = !running && (writing || next() !== null);
+  /** 写的不是口令、这一步又不能发意见：说清楚，不能点了没反应 */
+  const unsendable = !running && !writing && comment.trim() !== "" && !command(comment);
   /** 任务拆了、还没做完：改需求要退回设计（拆之前直接让架构师改就行） */
   const changeable = !running && !finished(status) && view.tasks.length > 0;
   const change = () => { void ifConfirmed(`按这段话改需求？\n\n${comment}\n\n会取消批准、作废任务清单，设计、用例和任务按新要求重走；已经写好的代码保留。`, () => sending.submit(() => onChange(comment))); };
@@ -608,13 +614,14 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       : [decision(<>任务 {blocked.id} 阻塞了：<Md text={blocked.blocked} compact />怎么解开？</>, fixChoices), reassess]) : ["还有任务没做完，接着做（也可以在右边只做一个）。", act("继续：执行剩下的任务", onImplement)])
     : ["停在这一步，可以接着执行。", act("继续", onAdvance)];
 
+  const sendLabel = command(comment) ? "继续" : unsendable ? "这一步不能发意见" : blocked ? "交给它处理" : doer ? `发给${doer}，接着做` : "让它修改";
   const send = async () => {
     if (!comment.trim() || running) return;
     const go = command(comment);
     if (go) { await sending.submit(go); return; }
     if (!writing) return;
     const text = subject ? `针对${subject}：\n${comment}` : comment;
-    await sending.submit(() => blocked ? onUnblock(handler, text) : onRevise(role, text));
+    await sending.submit(() => blocked ? onUnblock(handler, text) : doer ? onTaskSay(text) : onRevise(role, text));
   };
 
   return (
@@ -684,16 +691,17 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
         </div>
       )}
       {writing && subject && <div className="hint studio-subject">意见针对：{subject}</div>}
+      {unsendable && <div className="hint studio-subject">这一步不能发意见{sayable ? "，只能说“继续”" : ""}。{changeable && "要改需求，点“改需求”。"}</div>}
       <Composer draft={draft} onSubmit={send}
-        placeholder={blocked ? "写下你的决定和意见" : writing && status === "待你决定" ? "在上面逐条定；选项本身不对，可以在这里写意见让架构师重写" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : status === "已撤掉" ? "这个需求已经撤掉" : changeable ? "要改需求：写下改成什么，点“改需求”" : "拆任务之后不能再改设计和用例"}>
+        placeholder={blocked ? "写下你的决定和意见" : writing && doer ? `说“继续”接着做，或写下要对${doer}说的话（比如重新问你刚才跳过的问题）` : writing && status === "待你决定" ? "在上面逐条定；选项本身不对，可以在这里写意见让架构师重写" : writing ? "说“继续”进入下一步，或写下要改什么（设计找架构师，用例找测试）" : sayable ? "说“继续”进入下一步，或“做任务 编号”只做一个" : running ? "执行中，结束后可以继续说" : status === "待确认拆分" ? "先在上面决定怎么拆" : status === "待确认架构" ? "先在上面决定怎么处理架构" : status === "已拆分" ? "这个需求已经拆分" : status === "已撤掉" ? "这个需求已经撤掉" : changeable ? "要改需求：写下改成什么，点“改需求”" : "拆任务之后不能再改设计和用例"}>
         <label className="hint">给
-          <select value={blocked ? handler : role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
-            {(blocked ? ["开发", "测试"] : view.summary.level === "架构" ? ["架构师"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
+          <select value={blocked ? handler : doer || role} disabled={!writing} onChange={(e) => (blocked ? setHandler : setRole)(e.target.value)} aria-label="交给谁">
+            {(blocked ? ["开发", "测试"] : doer ? [doer] : view.summary.level === "架构" ? ["架构师"] : ["架构师", "测试"]).map((r) => <option key={r}>{r}</option>)}
           </select>
         </label>
         <span className="spacer" />
         {changeable && <button className="btn" disabled={!comment.trim()} onClick={change} title="需求变了：按输入框里写的改，退回设计重走，代码保留"><StateIcon name="pencil" /> 改需求</button>}
-        <button className="btn" disabled={!sayable || !comment.trim()} onClick={send} title={command(comment) ? "继续" : blocked ? "交给它处理" : "让它修改"} aria-label={command(comment) ? "继续" : blocked ? "交给它处理" : "让它修改"}><StateIcon name={command(comment) ? "play" : "send"} /></button>
+        <button className="btn" disabled={!sayable || !comment.trim() || unsendable} onClick={send} title={sendLabel} aria-label={sendLabel}><StateIcon name={command(comment) ? "play" : "send"} /></button>
       </Composer>
     </>
   );

@@ -170,6 +170,7 @@ enum Action {
     ImplementTask(String),
     Accept,
     Unblock(Role, String),
+    TaskSay(String),
     Retest,
     TaskArchResume,
     TaskArchDecline,
@@ -252,6 +253,7 @@ fn start(handle: AppHandle, studio: Studio, project_id: String, requirement: Str
             Action::ImplementTask(task) => implement::run_task(&mut app, &target, &id, &task, &host, &host).await,
             Action::Accept => implement::accept(&mut app, &target, &id, &host, &host).await,
             Action::Unblock(role, comment) => implement::unblock(&mut app, &target, &id, role, &comment, &host, &host).await,
+            Action::TaskSay(message) => implement::say(&mut app, &target, &id, &message, &host, &host).await,
             Action::Retest => implement::retest(&mut app, &target, &id, &host, &host).await,
             Action::TaskArchResume => implement::resume_task_after_arch(&mut app, &target, &id, &host, &host).await,
             Action::TaskArchDecline => implement::decline_task_arch(&mut app, &target, &id, &host, &host).await,
@@ -1332,6 +1334,15 @@ pub async fn studio_unblock(
 ) -> Result<()> {
     let role = Role::parse(&role).map_err(text)?;
     start(handle, studio.inner().clone(), project_id, requirement, Action::Unblock(role, comment))
+}
+
+/// 停在实施中时对正在做任务的角色说话，它接着做。
+#[tauri::command]
+pub async fn studio_task_say(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, message: String) -> Result<()> {
+    if message.trim().is_empty() {
+        return Err("请写下要说什么".into());
+    }
+    start(handle, studio.inner().clone(), project_id, requirement, Action::TaskSay(message))
 }
 
 /// 阻塞的任务其实做完了，只是测试因为环境原因没过：什么都不改，重跑测试。

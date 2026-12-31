@@ -826,6 +826,7 @@ export default function Studio() {
                   onImplement={() => act(() => api.implement(project.id, detail.view.summary.id))}
                   onImplementTask={(task) => act(() => api.implementTask(project.id, detail.view.summary.id, task))}
                   onAccept={() => act(() => api.accept(project.id, detail.view.summary.id))}
+                  onTaskSay={(message) => act(() => api.taskSay(project.id, detail.view.summary.id, message))}
                   onUnblock={(role, comment) => act(() => api.unblock(project.id, detail.view.summary.id, role, comment))}
                   onConfirmSplit={(items) => act(async () => { const made = await api.confirmSplit(project.id, detail.view.summary.id, items); openRequirement(made.id); })}
                   onDeclineSplit={() => act(() => api.declineSplit(project.id, detail.view.summary.id))}

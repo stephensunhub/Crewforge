@@ -90,6 +90,38 @@ pub async fn run_task<A: Approver>(app: &mut AppData, project: &Project, id: &st
     flow::record(app, project, id, result, observer)
 }
 
+/// 停在实施中（没有阻塞）时人说的话：交给正在做的任务（没有就是下一个要做的），接着它的会话做，之后和点“继续”一样。
+pub async fn say<A: Approver>(app: &mut AppData, project: &Project, id: &str, message: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
+    let result = async {
+        let work = Work::open(app, project, id).await?;
+        let status = work.requirement()?.status;
+        if status != BUILDING {
+            bail!("现在的状态是“{status}”，只有实施中能对做任务的角色说话");
+        }
+        let tasks = work.repo()?.tasks(id)?;
+        if let Some(blocked) = tasks.iter().find(|t| t.state == TaskState::Blocked) {
+            bail!("任务 {} 阻塞了，先决定交给测试还是开发处理", blocked.id);
+        }
+        let task = next_task(&tasks).context("没有可以接着做的任务")?;
+        // 之前的意见（比如架构师的评估）还算数，新说的接在后面；停在哪一步还从哪一步做
+        let previous = last_phase(app, project, &task.id)?;
+        let field = |key: &str| previous.as_ref().and_then(|p| p[key].as_str()).unwrap_or_default();
+        let phase = if field("phase") == "test" { "test" } else { "implement" };
+        let comment = [field("comment"), message.trim()].into_iter().filter(|c| !c.is_empty()).collect::<Vec<_>>().join("\n\n");
+        app.append_event("task_phase", Some(&project.id), json!({"requirement": id, "task": task.id, "phase": phase, "comment": comment}))?;
+        observer.changed();
+        drive(app, project, id, None, approver, observer).await
+    }
+    .await;
+    flow::record(app, project, id, result, observer)
+}
+
+/// 接着做哪个任务：做到一半的优先，其次是依赖都做完了的第一个。
+fn next_task(tasks: &[Task]) -> Option<&Task> {
+    let finished = |dep: &String| tasks.iter().any(|t| &t.id == dep && matches!(t.state, TaskState::Done | TaskState::Cancelled));
+    tasks.iter().find(|t| t.state == TaskState::InProgress).or_else(|| tasks.iter().find(|t| t.state == TaskState::Pending && t.depends.iter().all(finished)))
+}
+
 /// 待审时看过改动，点“继续”。设置或搭骨架中途的待审：接着做；最后的待审：更新地图并合并，需求完成。
 pub async fn accept<A: Approver>(app: &mut AppData, project: &Project, id: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let result = async {
@@ -485,7 +517,7 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
                 }
                 Some(task)
             }
-            None => open.iter().find(|t| t.state == TaskState::InProgress).or_else(|| open.iter().find(|t| t.depends.iter().all(finished))).copied(),
+            None => next_task(&tasks),
         };
         let Some(task) = pick else {
             if only.is_none() && !open.is_empty() {
@@ -774,12 +806,13 @@ async fn build_scaffold_task<A: Approver>(app: &mut AppData, work: &Work<'_>, ta
         observer.changed();
     }
     let design = flow::design_path(&work.requirement()?)?;
+    let comment = told(last_phase(app, work.project, &task.id)?.as_ref().and_then(|p| p["comment"].as_str()).unwrap_or_default());
     let instruction = format!(
         "这个任务由你亲自搭：{} {}。按总体设计（docs/技术设计/总体设计.md）和这个需求的设计 {design}，建工程结构、配置和脚本。\n\
          需要单元测试的：建一个能通过的冒烟测试，把测试命令接进 scripts/check，在 quality-gates.json 把 unit 标为“已接入”，填 command、entry、count_pattern、injection（真的故意弄失败一次确认 check 非零退出；需要编译的语言另填 build_command）；在 knowledge-map.json 登记代码目录和对应文档。\n\
          集成测试由 AI 测试员对照用例操作真实的产品来测，不用搭集成测试脚本；在技术地图的命令一节写清楚怎么启动产品（开发服务器的命令和地址，或可执行文件怎么运行），测试员按它启动。\n\
          只搭骨架，不实现业务功能，不改总体设计。做完运行 scripts/check。\n\n\
-         测试命令接好的那个任务里，{}",
+         测试命令接好的那个任务里，{}{comment}",
         task.id, task.title, crate::unit::scaffold_rule()
     );
     let out = execute(app, work, &task.id, Role::Architect, &instruction, Mode::Scaffold, "scaffold", approver, observer).await?;

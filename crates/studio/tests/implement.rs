@@ -878,6 +878,42 @@ async fn a_comment_survives_a_run_that_could_not_start() {
     assert_eq!(told.len(), 2, "测试和开发都看得到：{told:?}");
 }
 
+/// 做任务时停下（比如误点了跳过提问再停止）：人说的话交给开发，接着原来的会话做，不用改需求；之前的意见还在。
+#[tokio::test]
+async fn words_said_while_a_task_is_stopped_reach_the_developer_in_the_same_session() {
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    let early = implement::say(&mut f.app, &f.project, "001", "早了", &Deny, &Quiet).await.unwrap_err();
+    assert!(format!("{early:#}").contains("只有实施中"), "{early:#}");
+
+    // 开发停在半路
+    f.fake(WRITE_TEST, "touch \"$T/started\"; sleep 60", "完成");
+    let (started, project) = (f.tmp.path().join("started"), f.project.id.clone());
+    let stopper = async {
+        while !started.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(crewforge_studio::session::stop(&project, "001"));
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(50), async { tokio::join!(f.run(), stopper) }).await.expect("停止后马上返回");
+    assert!(format!("{:#}", result.unwrap_err()).contains("已由你停止"));
+    assert_eq!((f.view().summary.status.as_str(), f.view().tasks[0].state.as_str()), ("实施中", "进行中"));
+
+    // 第一次说完又没启动成，第二次说的接在后面
+    use crewforge_store::settings::{self, Settings};
+    let root = f.app.root().to_path_buf();
+    settings::save(&root, &Settings { paused: true, ..Default::default() }).unwrap();
+    implement::say(&mut f.app, &f.project, "001", "金额按分算", &Deny, &Quiet).await.unwrap_err();
+    settings::save(&root, &Settings::default()).unwrap();
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    implement::say(&mut f.app, &f.project, "001", "刚才误点了跳过，重新问我", &Deny, &Quiet).await.unwrap();
+    let last = f.app.events().unwrap().events.into_iter().rev().find(|e| e.kind == "run_started").unwrap().data;
+    let told = last["instruction"].as_str().unwrap();
+    assert_eq!((last["role"].as_str(), last["resumed"].as_bool()), (Some("developer"), Some(true)), "接着原来的会话");
+    assert!(told.contains("重新问我") && told.contains("金额按分算"), "{told}");
+    assert_eq!(f.view().summary.status, "测试", "做完接着往下走");
+}
+
 /// 测试一步开发说测试有误，但失败的用例不属于这个需求的任务（或认不出是哪条）：不再只显示原因让人自己想，
 /// 挂在最后一个任务上，照样让架构师评估，界面给卡片。
 #[tokio::test]

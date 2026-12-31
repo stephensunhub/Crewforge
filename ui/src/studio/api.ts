@@ -73,6 +73,8 @@ export const api = {
   retest: (projectId: string, requirement: string) => invoke<void>("studio_retest", { projectId, requirement }),
   unblock: (projectId: string, requirement: string, role: string, comment: string) =>
     invoke<void>("studio_unblock", { projectId, requirement, role, comment }),
+  /** 停在实施中时对正在做任务的角色说话，它接着做 */
+  taskSay: (projectId: string, requirement: string, message: string) => invoke<void>("studio_task_say", { projectId, requirement, message }),
   files: (projectId: string, workspace: string) => invoke<Listing>("studio_files", { projectId, workspace }),
   file: (projectId: string, workspace: string, path: string) => invoke<FileContent>("studio_file", { projectId, workspace, path }),
   search: (projectId: string, workspace: string, query: string) => invoke<Found>("studio_search", { projectId, workspace, query }),
