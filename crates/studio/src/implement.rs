@@ -91,12 +91,18 @@ pub async fn run_task<A: Approver>(app: &mut AppData, project: &Project, id: &st
 }
 
 /// 停在实施中（没有阻塞）时人说的话：交给正在做的任务（没有就是下一个要做的），接着它的会话做，之后和点“继续”一样。
+/// 停在“测试”时交给改测试没过的地方的开发，它做完再重新跑测试。
 pub async fn say<A: Approver>(app: &mut AppData, project: &Project, id: &str, message: &str, approver: &A, observer: &dyn Observer) -> Result<()> {
     let result = async {
         let work = Work::open(app, project, id).await?;
         let status = work.requirement()?.status;
+        if status == TEST {
+            say_in_test_step(app, &work, message.trim())?;
+            observer.changed();
+            return drive(app, project, id, None, approver, observer).await;
+        }
         if status != BUILDING {
-            bail!("现在的状态是“{status}”，只有实施中能对做任务的角色说话");
+            bail!("现在的状态是“{status}”，只有实施中和测试时能对做任务的角色说话");
         }
         let tasks = work.repo()?.tasks(id)?;
         if let Some(blocked) = tasks.iter().find(|t| t.state == TaskState::Blocked) {
@@ -559,30 +565,49 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, only
     Ok(())
 }
 
+/// “测试”一步里人说的话，记在需求编号上；空的表示开发已经听到了。
+const TEST_STEP: &str = "test_step";
+
+fn say_in_test_step(app: &mut AppData, work: &Work<'_>, message: &str) -> Result<()> {
+    app.append_event("task_phase", Some(&work.project.id), json!({"requirement": work.id, "task": work.id, "phase": TEST_STEP, "comment": message}))?;
+    Ok(())
+}
+
 /// 测试：所有任务做完后跑完整的单元测试和项目检查。没过让开发改实现（最多几次），过了就进入待审。
+/// 人在这一步说了话的，先交给开发，它做完再跑。
 async fn test_step<A: Approver>(app: &mut AppData, work: &Work<'_>, approver: &A, observer: &dyn Observer) -> Result<()> {
     blocked_by_others(work).await?;
     let test_commit = work.tests_baseline(tests_commit(app, work.project, work.id).unwrap_or_default()).await?;
     let mut reason = String::new();
     for attempt in 0..=ATTEMPTS {
-        match check_green(work, observer).await? {
-            None => {
-                flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
-                observer.changed();
-                return Ok(());
+        // 没启动成或中途停下的，再继续时还会交给开发
+        let said = last_phase(app, work.project, work.id)?.filter(|p| p["phase"] == TEST_STEP).and_then(|p| p["comment"].as_str().map(str::to_string)).unwrap_or_default();
+        let ask = if said.is_empty() {
+            match check_green(work, observer).await? {
+                None => {
+                    flow::set_status(&work.worktree, work.id, MERGE_REVIEW).await?;
+                    observer.changed();
+                    return Ok(());
+                }
+                Some(problem) => reason = problem,
             }
-            Some(problem) => reason = problem,
-        }
-        if attempt == ATTEMPTS {
-            break;
-        }
+            if attempt == ATTEMPTS {
+                break;
+            }
+            format!("所有任务都做完了，但系统跑完整的测试和检查（单元测试、scripts/verify）没通过，请改实现（不要改测试和用例）：\n{reason}")
+        } else {
+            format!("所有任务都做完了，现在是跑完整测试的这一步。先照提出人的意见做（不要改测试和用例），做完系统会重新跑测试。{}", told(&said))
+        };
         let instruction = format!(
-            "所有任务都做完了，但系统跑完整的测试和检查（单元测试、scripts/verify）没通过，请改实现（不要改测试和用例）：\n{reason}\n\n\
+            "{ask}\n\n\
              如果你认为是测试或用例本身写错了，不要改实现去迁就，回复以“测试有误：”开头，写明是哪条用例、为什么。"
         );
         let out = execute(app, work, work.id, Role::Developer, &instruction, Mode::Normal, "implement", approver, observer).await?;
         if out.result.is_error {
             bail!("开发的会话以错误结束：{}", out.result.error_reason());
+        }
+        if !said.is_empty() {
+            say_in_test_step(app, work, "")?;
         }
         // 先还原不能改的，再看它怎么说：不然说“测试有误”时工作区还不干净，争议走不下去
         if !out.forbidden.is_empty() && !test_commit.is_empty() {

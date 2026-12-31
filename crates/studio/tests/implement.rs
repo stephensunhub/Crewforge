@@ -843,6 +843,42 @@ async fn the_developer_can_dispute_a_failing_unit_test_in_the_test_step() {
     assert!(view.assessment.is_some(), "架构师评估过");
 }
 
+/// 停在“测试”时人说的话：先交给开发，接着它在这一步的会话，做完再跑测试；没启动成的话还在，听到以后不再重复。
+#[tokio::test]
+async fn words_said_in_the_test_step_reach_the_developer_before_the_tests_run_again() {
+    use crewforge_store::settings::{self, Settings};
+    let mut f = fixture("M", true).await;
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    f.run().await.unwrap();
+    break_implementation(&f);
+    // 开发在这一步停在半路
+    f.fake(WRITE_TEST, "touch \"$T/started\"; sleep 60", "完成");
+    let (started, project) = (f.tmp.path().join("started"), f.project.id.clone());
+    let stopper = async {
+        while !started.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(crewforge_studio::session::stop(&project, "001"));
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(50), async { tokio::join!(f.run(), stopper) }).await.expect("停止后马上返回");
+    assert!(format!("{:#}", result.unwrap_err()).contains("已由你停止"));
+    assert_eq!(f.view().summary.status, "测试");
+
+    let root = f.app.root().to_path_buf();
+    settings::save(&root, &Settings { paused: true, ..Default::default() }).unwrap();
+    implement::say(&mut f.app, &f.project, "001", "刚才误点了跳过，重新问我", &Deny, &Quiet).await.unwrap_err();
+    settings::save(&root, &Settings::default()).unwrap();
+    // 第一次只回答、没修好；接着测试没过，照常退给开发
+    f.fake(WRITE_TEST, &format!("if [ -f \"$T/heard\" ]; then {IMPLEMENT}; fi; touch \"$T/heard\""), "完成");
+    let before = f.runs("developer");
+    f.run().await.unwrap();
+    let runs: Vec<serde_json::Value> = f.app.events().unwrap().events.into_iter().filter(|e| e.kind == "run_started" && e.data["role"] == "developer").map(|e| e.data).skip(before).collect();
+    let told: Vec<bool> = runs.iter().map(|r| r["instruction"].as_str().unwrap().contains("重新问我")).collect();
+    assert_eq!(told, [true, false], "先听到话，之后只说测试哪里没过");
+    assert_eq!((runs[0]["target"].as_str(), runs[0]["resumed"].as_bool()), (Some("001"), Some(true)), "接着这一步的会话");
+    assert_eq!(f.view().summary.status, "待审", "{}", f.view().error);
+}
+
 /// 说“测试有误”的同时又动了测试文件：测试还原，争议照样走得下去。
 #[tokio::test]
 async fn disputing_while_also_editing_the_test_restores_it_and_still_reaches_the_assessment() {

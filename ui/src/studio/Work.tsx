@@ -441,7 +441,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   onImplementTask: (task: string) => void;
   onAccept: () => void;
   onUnblock: (role: string, comment: string) => Promise<unknown> | void;
-  /** 停在实施中：对正在做任务的角色说话，它接着做 */
+  /** 停在实施中或测试：对正在做的角色说话，它接着做 */
   onTaskSay: (message: string) => Promise<unknown> | void;
   onConfirmSplit: (items: Proposal[]) => void;
   onDeclineSplit: () => void;
@@ -491,8 +491,8 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
   // 拆任务之前（还没有任务）设计、用例都能改；点了继续进入下一步就等于认可
   // 拆完任务后核对阶段也能改，改完再核对一轮
   const early = (["设计", "用例", "复核", "拆任务", "待批准"].includes(status) && view.tasks.length === 0) || status === "待你决定" || status === "核对" || status === "核对有问题";
-  /** 停在实施中、没有阻塞：说的话交给正在做任务的角色（骨架需求是架构师），接着它的会话做 */
-  const doer = status === "实施中" && !blocked ? (view.summary.level === "架构" ? "架构师" : "开发") : "";
+  /** 停在实施中、没有阻塞：说的话交给正在做任务的角色（骨架需求是架构师），接着它的会话做；停在测试时交给改测试没过的地方的开发 */
+  const doer = status === "测试" ? "开发" : status === "实施中" && !blocked ? (view.summary.level === "架构" ? "架构师" : "开发") : "";
   const writing = !running && (blocked !== undefined || early || doer !== "");
   // 每个状态点“继续”做什么
   const next = (): (() => void) | null => status === "待审" ? onAccept

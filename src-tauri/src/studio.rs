@@ -1336,7 +1336,7 @@ pub async fn studio_unblock(
     start(handle, studio.inner().clone(), project_id, requirement, Action::Unblock(role, comment))
 }
 
-/// 停在实施中时对正在做任务的角色说话，它接着做。
+/// 停在实施中或测试时对正在做的角色说话，它接着做。
 #[tauri::command]
 pub async fn studio_task_say(handle: AppHandle, studio: State<'_, Studio>, project_id: String, requirement: String, message: String) -> Result<()> {
     if message.trim().is_empty() {
