@@ -1319,6 +1319,51 @@ async fn a_waiting_requirement_returns_to_design_by_itself_when_nothing_is_left_
     assert!(worktree.join("platform.txt").exists());
 }
 
+/// 建议的前置后来由别的需求建出来了（比如另一个需求拆分）：整理需求时架构师核对出来，卡片改成指向已有的，确认时不重复建。
+#[tokio::test]
+async fn suggested_prerequisites_that_exist_by_now_are_linked_instead_of_created_again() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    let checked = |pairs: &str| format!(r#"printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"- 001 保留：要做退款{pairs}","usage":{{}}}}'; exit 0"#);
+
+    // 名称和建议里的不一样，也能由架构师认出来
+    flow::create_requirement(&f.project, "在线支付平台", "M", "能下单和支付").await.unwrap();
+    f.fake(&checked(r"\n- 001 前置 1 = 002"), "true", TESTER, SPLIT);
+    tidy::run(&mut f.app, &f.project, &Deny, &seen).await.unwrap();
+    assert!(f.messages().contains("2. 对账单：每天对一次账"), "把建议的前置给架构师核对");
+    let existing = |view: &flow::View| view.proposals.iter().map(|p| (p.name.clone(), p.existing.clone())).collect::<Vec<_>>();
+    assert_eq!(existing(&f.view()), [("在线支付平台".to_string(), "002".to_string()), ("对账单".to_string(), String::new())]);
+    assert_eq!(f.view().summary.status, "待确认前置", "仍由人确认");
+
+    // 已经指向的不再问；没认出来的保持原样
+    f.fake(&checked(""), "true", TESTER, SPLIT);
+    tidy::run(&mut f.app, &f.project, &Deny, &seen).await.unwrap();
+    assert_eq!(existing(&f.view())[0].1, "002");
+
+    let made = flow::confirm_prereq(&mut f.app, &f.project, "001", None).await.unwrap();
+    assert_eq!(made.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["对账单"], "只建还没有的");
+    assert_eq!(f.view().waiting_on, ["003", "002"]);
+}
+
+/// 指向的已有需求都完成了：确认后不用等，直接回到设计。
+#[tokio::test]
+async fn confirming_prerequisites_that_are_already_done_goes_straight_back_to_design() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    flow::create_requirement(&f.project, "支付", "M", "能支付").await.unwrap();
+    Repo::open(&f.project.path).unwrap().set_requirement_status("002", "完成").unwrap();
+    commit_all(&f.project.path, "合并需求 002：完成");
+    let items = vec![Proposal { name: "支付".into(), goal: "已有".into(), existing: "002".into() }];
+    assert!(flow::confirm_prereq(&mut f.app, &f.project, "001", Some(items)).await.unwrap().is_empty());
+    assert_eq!(f.view().summary.status, "设计");
+}
+
 /// 骨架需求撤掉后可以重新建：撤掉的占位留着“架构”级别，不能再挡住。
 #[tokio::test]
 async fn a_withdrawn_scaffold_requirement_can_be_created_again() {

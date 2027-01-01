@@ -394,7 +394,7 @@ export function NewRequirement({ id, initial, onCreate }: { /** 第几份新需�
 export const section = (content: string, title: string) => content.split(/^## /m).find((s) => s.startsWith(title))?.slice(title.length).trim() ?? "";
 
 /** 拆分建议：每一项可以改名称和目标，也可以去掉；至少留两项，只要一个就选“按一个需求写”。 */
-function SplitEditor({ proposals, onConfirm, onDecline, min = 2, confirmLabel = "按这个拆", confirmIcon = "branch", declineLabel = "按一个需求写" }: { proposals: Proposal[]; onConfirm: (items: Proposal[]) => void; onDecline: () => void; /** 至少留几项 */ min?: number; confirmLabel?: string; confirmIcon?: string; declineLabel?: string }) {
+function SplitEditor({ proposals, onConfirm, onDecline, checking = false, min = 2, confirmLabel = "按这个拆", confirmIcon = "branch", declineLabel = "按一个需求写" }: { proposals: Proposal[]; onConfirm: (items: Proposal[]) => void; onDecline: () => void; /** 架构师正在核对这些项，核对完才能确认 */ checking?: boolean; /** 至少留几项 */ min?: number; confirmLabel?: string; confirmIcon?: string; declineLabel?: string }) {
   const [items, setItems] = useState(proposals);
   const change = (i: number, part: Partial<Proposal>) => setItems((old) => old.map((p, n) => (n === i ? { ...p, ...part } : p)));
   const complete = items.every((p) => p.name.trim() && p.goal.trim());
@@ -415,8 +415,9 @@ function SplitEditor({ proposals, onConfirm, onDecline, min = 2, confirmLabel = 
         ))}
       </div>
       {!complete && <div className="hint">名称和目标都要写。</div>}
+      {checking && <div className="hint"><StateIcon name="spinner" label="核对中" spin /> 架构师正在核对这些前置有没有已经建好的，核对完再确认，免得重复建</div>}
       <div className="studio-actions">
-        <button className="btn primary" disabled={!ready} onClick={() => onConfirm(items)} title={confirmLabel} aria-label={confirmLabel}><StateIcon name={confirmIcon} /> {confirmLabel}</button>
+        <button className="btn primary" disabled={!ready || checking} onClick={() => onConfirm(items)} title={confirmLabel} aria-label={confirmLabel}><StateIcon name={confirmIcon} /> {confirmLabel}</button>
         <button className="btn" onClick={onDecline} title={declineLabel} aria-label={declineLabel}><StateIcon name="doc" /> {declineLabel}</button>
       </div>
     </>
@@ -568,7 +569,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       ? [<DecisionsCard key={view.asking!.items.map((i) => i.id + i.title + i.decided).join("/")} asking={view.asking!} next={view.tasks.length > 0 || view.cases.length > 0 ? "照决定往下做" : view.summary.level === "架构" ? "拆任务" : "写用例和测试"} onConfirm={onDecide} />, null]
       : ["要你定的都定好了。点继续，角色照着做。", act("继续", onAdvance)])
     : status === "待确认拆分" ? ["架构师认为这里有几件能各自上线的事，建议拆成下面的需求。可以改名称和目标，或去掉不要的：", null]
-    : status === "待确认前置" ? ["架构师认为这个需求缺前置需求：它用到的能力，别的需求还没有做出来。建议先补下面的需求并做完，这个需求等着。可以改名称和目标、去掉不要的，或者不补，按现有的写：", null]
+    : status === "待确认前置" ? ["架构师认为这个需求缺前置需求：它用到的能力，别的需求还没有做出来。建议先把下面的需求做完，这个需求等着；标着“已有需求”的不会再建。可以改名称和目标、去掉不要的，或者不补，按现有的写：", null]
     : status === "等前置" ? (view.waiting_on.length > 0
       ? [`等前置需求 ${view.waiting_on.join("、")} 完成（合并进主分支）后才能继续。在左边“需求”里打开它们去做。`, null]
       : [`前置需求都完成了。点继续：回到设计，架构师会对照它们实际做出的东西，核对设计里的假设。`, act("继续：核对设计", onAdvance)])
@@ -663,7 +664,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
           </div>
         )}
         {running ? <Running entries={entries} thread={view.summary.id} onStop={onStop} /> : status === "待确认前置" && view.proposals.length > 0
-          ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmPrereq} onDecline={onDeclinePrereq} min={1} confirmLabel="先补这些前置" confirmIcon="layers" declineLabel="不补前置，按现有的写" />
+          ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmPrereq} onDecline={onDeclinePrereq} checking={detail.tidying && view.proposals.some((p) => !p.existing)} min={1} confirmLabel={view.proposals.every((p) => p.existing) ? "等这些需求做完" : "先补这些前置"} confirmIcon="layers" declineLabel="不补前置，按现有的写" />
           : status === "待确认拆分" && view.proposals.length > 0
           ? <SplitEditor key={JSON.stringify(view.proposals)} proposals={view.proposals} onConfirm={onConfirmSplit} onDecline={onDeclineSplit} />
           : view.proposals.length > 0 && <ol className="studio-split">{view.proposals.map((p) => <li key={p.name}><b>{p.name}</b>：{p.goal}</li>)}</ol>}

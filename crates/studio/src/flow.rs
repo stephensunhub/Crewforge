@@ -727,13 +727,48 @@ fn parse_prerequisites(reply: &str, all: &[Summary], id: &str) -> Vec<Proposal> 
                 let number: String = rest.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
                 if !number.is_empty() {
                     let found = all.iter().find(|s| s.id == number && s.id != id)?;
-                    return Some(Proposal { name: found.name.clone(), goal: format!("已有需求 {}（{}）", found.id, found.status), existing: found.id.clone() });
+                    return Some(already(found));
                 }
             }
             let (name, goal) = item.split_once(['：', ':'])?;
             clean_proposal(name, goal)
         })
         .collect()
+}
+
+/// 前置是已有的需求：不新建，只登记依赖。
+fn already(s: &Summary) -> Proposal {
+    Proposal { name: s.name.clone(), goal: format!("已有需求 {}（{}）", s.id, s.status), existing: s.id.clone() }
+}
+
+/// 停在“待确认前置”、还等人确认的前置建议；不在这一步就是空。
+pub(crate) fn pending_prereqs(app: &AppData, project: &Project, id: &str) -> Result<Vec<Proposal>> {
+    if Repo::open(current_dir(app.root(), project, id))?.requirement(id)?.status != CONFIRM_PREREQ {
+        return Ok(Vec::new());
+    }
+    proposed(app, project, id, "prereq_suggested")
+}
+
+/// 提出建议之后，别的需求把其中几项建出来了（架构师整理需求时核对的）：改成指向已有的需求，确认时不会再建一个。
+/// `asked` 是核对时看到的建议；这期间人已经确认、或建议换过了的就不改。`found` 是（第几项，已有需求的编号），从 0 数。
+pub(crate) fn link_prereqs(app: &mut AppData, project: &Project, id: &str, asked: &[Proposal], found: &[(usize, String)]) -> Result<()> {
+    if found.is_empty() || pending_prereqs(app, project, id)? != asked {
+        return Ok(());
+    }
+    let Some(event) = last_event(app, project, id, "prereq_suggested")? else { return Ok(()) };
+    let all = list(app.root(), project)?;
+    let mut items: Vec<Proposal> = Vec::new();
+    for (n, p) in asked.iter().enumerate() {
+        let linked = found.iter().find(|(i, _)| *i == n).and_then(|(_, e)| all.iter().find(|s| &s.id == e)).map(already);
+        let item = linked.unwrap_or_else(|| p.clone());
+        // 两项由同一个需求做：只留一项
+        if item.existing.is_empty() || !items.iter().any(|i| i.existing == item.existing) {
+            items.push(item);
+        }
+    }
+    let mut data = event.data;
+    data["items"] = json!(items);
+    app.append_event("prereq_suggested", Some(&project.id), data)
 }
 
 /// 最近一次缺前置的建议是在哪一步提的：设计（design）或拆任务（split）。
@@ -1022,6 +1057,11 @@ pub async fn confirm_prereq(app: &mut AppData, project: &Project, id: &str, edit
     set_status(&worktree, id, WAITING).await?;
     let ids: Vec<&str> = made.iter().map(|s| s.id.as_str()).collect();
     app.append_event("prereq_created", Some(&project.id), json!({"requirement": id, "prerequisites": ids, "edited": edited.is_some()}))?;
+    // 指向的已有需求可能都完成了：不用等
+    let waiting = Repo::open(&worktree)?.requirement(id)?;
+    if unmet(&project.path, &waiting)?.is_empty() {
+        prereq_done(app, project, &worktree, &waiting).await?;
+    }
     Ok(made)
 }
 

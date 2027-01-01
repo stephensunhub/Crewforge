@@ -2,9 +2,11 @@
 //! 架构师只给建议，撤不撤由人确认（见 docs/决策记录/整理需求由架构师建议.md）。
 //!
 //! 架构师回复里每个需求一行：“- 编号 撤掉|保留|要你定：理由”。认不出的行忽略；没给结论的需求不列。
+//! 停在“待确认前置”的需求，顺带核对它建议的前置有没有已经由别的需求在做：每项一行“- 编号 前置 第几项 = 已有需求的编号”，
+//! 认出来的改成指向已有的需求（`flow::link_prereqs`），免得确认时重复建。
 //! 判断做不成（额度、超时等）时记下原因，人可以重来。
 
-use crate::flow::{self, Observer, Summary};
+use crate::flow::{self, Observer, Proposal, Summary};
 use crate::role::Role;
 use crate::session::{self, Approver, Mode, REVIEW, Request, git, prepare_worktree};
 use anyhow::Result;
@@ -16,6 +18,8 @@ use serde_json::json;
 pub const WITHDRAW: &str = "撤掉";
 pub const KEEP: &str = "保留";
 pub const ASK: &str = "要你定";
+/// 回复里核对前置的行用的词
+const PREREQ: &str = "前置";
 const VERDICTS: [&str; 3] = [WITHDRAW, KEEP, ASK];
 
 const DONE: &str = "tidy_suggested";
@@ -58,7 +62,14 @@ pub async fn run<A: Approver>(app: &mut AppData, project: &Project, approver: &A
     let (worktree, _) = prepare_worktree(app.root(), &project.path, REVIEW).await?;
     let base = git(&project.path, &["rev-parse", "HEAD"]).await?;
     reset(&worktree, &base).await?;
-    let instruction = instruction(app, project, &open).await?;
+    let mut prereqs = Vec::new();
+    for s in &open {
+        let items = flow::pending_prereqs(app, project, &s.id)?;
+        if items.iter().any(|p| p.existing.is_empty()) {
+            prereqs.push((s.id.clone(), items));
+        }
+    }
+    let instruction = instruction(app, project, &open, &prereqs).await?;
     let request = Request { project, target: REVIEW, role: Role::Architect, instruction: &instruction, mode: Mode::ReadOnly, purpose: "tidy" };
     observer.changed();
     let outcome = session::run(app, &request, approver, &|event| observer.event(Role::Architect, event)).await;
@@ -74,7 +85,11 @@ pub async fn run<A: Approver>(app: &mut AppData, project: &Project, approver: &A
         (Some(error), _) => app.append_event(FAILED, Some(&project.id), json!({"error": error}))?,
         (None, Ok(out)) => {
             let text = out.result.text.trim().to_string();
-            app.append_event(DONE, Some(&project.id), json!({"items": parse(&text, &open), "text": text}))?
+            app.append_event(DONE, Some(&project.id), json!({"items": parse(&text, &open), "text": text}))?;
+            let all = flow::list(app.root(), project)?;
+            for (id, asked) in &prereqs {
+                flow::link_prereqs(app, project, id, asked, &parse_prereqs(&text, id, asked, &all))?;
+            }
         }
         (None, Err(_)) => unreachable!("没出错就有结果"),
     }
@@ -140,7 +155,7 @@ async fn reset(worktree: &std::path::Path, base: &str) -> Result<()> {
     Ok(())
 }
 
-async fn instruction(app: &AppData, project: &Project, open: &[Summary]) -> Result<String> {
+async fn instruction(app: &AppData, project: &Project, open: &[Summary], prereqs: &[(String, Vec<Proposal>)]) -> Result<String> {
     let mut lines = Vec::new();
     for s in open {
         let dir = flow::current_dir(app.root(), project, &s.id);
@@ -152,6 +167,22 @@ async fn instruction(app: &AppData, project: &Project, open: &[Summary]) -> Resu
         let goal = r.goal.trim().lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join(" ");
         lines.push(format!("## 需求 {} {}\n状态：{}{tasks}{depends}；分支 {branch} 比主分支多 {ahead} 个提交\n目标：{goal}", s.id, s.name, s.status));
     }
+    let prereqs = if prereqs.is_empty() {
+        String::new()
+    } else {
+        let lists: Vec<String> = prereqs
+            .iter()
+            .map(|(id, items)| {
+                let items: Vec<String> = items.iter().enumerate().filter(|(_, p)| p.existing.is_empty()).map(|(n, p)| format!("{}. {}：{}", n + 1, p.name, p.goal)).collect();
+                format!("需求 {id} 建议的前置：\n{}", items.join("\n"))
+            })
+            .collect();
+        format!(
+            "\n\n另外核对一件事：下面这些需求之前提出要先补几个前置需求，提出人还没确认，这之后可能已经建出了别的需求。逐项看它要的能力是不是已经由现有的某个需求交付或负责做（看目标，不只看名称；也看 docs/需求/ 里已经完成的，已拆分、已撤掉的不算）。\
+             是的话在名单后面加一行“- 编号 {PREREQ} 第几项 = 那个需求的编号”，例如“- 015 {PREREQ} 2 = 018”；只做了一部分、没有或拿不准的不写。\n\n{}",
+            lists.join("\n\n")
+        )
+    };
     Ok(format!(
         "你是架构师。提出人要整理这个项目里还没结束的需求，请你逐个判断该撤掉、保留，还是要提出人定。只看不改任何文件，也不要改需求的状态；撤不撤由提出人确认。\n\n\
          判断标准：\n\
@@ -160,7 +191,7 @@ async fn instruction(app: &AppData, project: &Project, open: &[Summary]) -> Resu
          - {ASK}：要提出人做业务上的选择才能定（比如两个需求对同一功能的做法不同，留哪个），理由里写清要他选什么、你推荐哪个。\n\
          拿不准的不要写{WITHDRAW}，写{ASK}。需要时用 git log、git show 看各需求分支（req/编号）上做了什么，用 git show 分支:路径 读分支上的文件。\n\n\
          回复只写名单，每个需求一行，不漏不重：“- 编号 {WITHDRAW}|{KEEP}|{ASK}：一句理由”，例如“- 014 {WITHDRAW}：是需求 012 回复里的理由，不是要交付的东西”。名单写完空一行，可以再写几句总的说明。\n\n\
-         没结束的需求：\n\n{}",
+         没结束的需求：\n\n{}{prereqs}",
         lines.join("\n\n")
     ))
 }
@@ -184,12 +215,42 @@ fn parse(text: &str, open: &[Summary]) -> Vec<Item> {
     items
 }
 
+/// 认出“- 编号 前置 第几项 = 已有需求”的行，返回（第几项，编号），从 0 数。
+/// 已经指向已有需求的项、不存在或不会再完成的需求、它自己，都不算。
+fn parse_prereqs(text: &str, id: &str, asked: &[Proposal], all: &[Summary]) -> Vec<(usize, String)> {
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("- ") else { continue };
+        let rest = rest.replace('*', "");
+        let Some((left, right)) = rest.split_once(['=', '＝']) else { continue };
+        let Some((of, item)) = left.split_once(PREREQ) else { continue };
+        let number = |s: &str| s.trim().trim_start_matches("需求").trim_start_matches('第').trim_start().chars().take_while(|c| c.is_ascii_digit()).collect::<String>();
+        let Some(n) = number(item).parse::<usize>().ok().and_then(|n| n.checked_sub(1)) else { continue };
+        let existing = number(right);
+        let usable = all.iter().any(|s| s.id == existing && s.id != id && s.status != flow::DIVIDED && s.status != flow::WITHDRAWN);
+        if number(of) == id && usable && asked.get(n).is_some_and(|p| p.existing.is_empty()) && !found.iter().any(|(i, _)| *i == n) {
+            found.push((n, existing));
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn s(id: &str) -> Summary {
         Summary { id: id.into(), name: format!("需求{id}"), level: "M".into(), status: "设计".into(), tasks_done: 0, tasks_total: 0 }
+    }
+
+    #[test]
+    fn 认出已经有需求在做的前置() {
+        let new = |name: &str| Proposal { name: name.into(), goal: "目标".into(), existing: String::new() };
+        let asked = [new("行情"), new("划转"), Proposal { existing: "016".into(), ..new("旧的") }, new("条件单"), new("其他")];
+        let all = [s("015"), s("016"), s("017"), s("021"), Summary { status: flow::WITHDRAWN.into(), ..s("018") }];
+        let text = "- 015 撤掉：前置 1 = 017 只是理由里提到\n- 015 前置 1 = 017\n- 需求 015 前置 第 1 项 = 021\n- **015 前置 4** = 需求 021（条件单）\n- 015 前置 2 = 018\n- 015 前置 3 = 017\n- 015 前置 5 = 099\n- 015 前置 5 = 015\n- 015 前置 9 = 017\n- 017 前置 5 = 016";
+        assert_eq!(parse_prereqs(text, "015", &asked, &all), [(0, "017".to_string()), (3, "021".to_string())], "已撤掉、已经指向、不存在、自己、没有这一项、别的需求的都不算");
+        assert!(parse("- 015 前置 1 = 017", &[s("015")]).is_empty(), "不当成撤不撤的结论");
     }
 
     #[test]
