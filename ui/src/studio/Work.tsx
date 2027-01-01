@@ -562,6 +562,7 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       ]}
       footnote="不想照这些选项做，也可以在下面的输入框写自己的意见交给架构师或测试。" />
   );
+  const prerequisites = view.requirement.content.match(/^依赖需求：(.+)$/m)?.[1].trim();
   const undecided = view.asking && (view.asking.items.some((i) => !i.decided) || (view.asking.defaults.length > 0 && !view.asking.defaults_decided));
   const [say, button]: [ReactNode, ReactNode] = status === "待你决定" ? (undecided
       ? [<DecisionsCard key={view.asking!.items.map((i) => i.id + i.title + i.decided).join("/")} asking={view.asking!} next={view.tasks.length > 0 || view.cases.length > 0 ? "照决定往下做" : view.summary.level === "架构" ? "拆任务" : "写用例和测试"} onConfirm={onDecide} />, null]
@@ -585,7 +586,9 @@ export function SpecChat({ detail, subject, entries, live, onStop, onAdvance, on
       </>]
     : status === "已拆分" ? ["已经拆成其他需求，这个到此为止。", null]
     : status === "已撤掉" ? ["这个需求已经撤掉，到此为止。原内容在 git 历史里（见需求文件）。", null]
-    : status === "设计" ? ["需求建好了。下一步：架构师写设计。", act("继续：写设计", onAdvance)]
+    : status === "设计" ? [prerequisites && view.waiting_on.length === 0
+        ? `前置需求 ${prerequisites} 都完成了。下一步：架构师对照它们实际做出的东西写设计。`
+        : "需求建好了。下一步：架构师写设计。", act("继续：写设计", onAdvance)]
     : status === "用例" ? ["设计写好了，在右边看。点继续就等于认可设计，下一步：测试写用例和测试代码（先让它们失败）。想改设计，直接在下面说。", act("继续：写用例和测试", onAdvance)]
     : status === "拆任务" || status === "待批准" || status === "复核" ? ["用例和测试写好了，在右边看。点继续就等于认可设计、用例和测试，下一步：架构师拆任务，拆完三方核对。想改，直接在下面说。", act("继续：拆任务", onAdvance)]
     : status === "核对" ? ["任务拆好了，在右边看。下一步：架构师、测试、开发一起核对总体设计、需求、设计、任务和用例（只看不改），都通过就进入任务就绪。想先改，直接在下面说。", act("继续：三方核对", onAdvance)]

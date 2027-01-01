@@ -809,7 +809,7 @@ pub async fn confirm_split(app: &mut AppData, project: &Project, id: &str, edite
 /// 撤掉一个还没结束的需求（建错了或不再要了），返回因此去掉了依赖的需求。
 /// - 主分支上的需求文件改成占位：编号留着不再分配，正文去掉（里面可能引用了只在别的分支上才有的用例，会挡住文档检查），
 ///   原内容在 git 历史里，占位里写明是哪个提交。
-/// - 别的需求“依赖需求”里的它去掉（在它们各自的工作区或主分支上改）；去掉后没有依赖的“等前置”需求，点继续会回到设计核对。
+/// - 别的需求“依赖需求”里的它去掉（在它们各自的工作区或主分支上改）；去掉后不用再等的“等前置”需求自动回到设计。
 /// - 删掉它的工作区（没提交的改动丢弃），分支 req/编号 保留，需要时还能找回。
 pub async fn withdraw(app: &mut AppData, project: &Project, id: &str, reason: &str) -> Result<Vec<String>> {
     static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -875,9 +875,10 @@ pub(crate) async fn dependents(app: &AppData, project: &Project, id: &str) -> Re
 /// 需求结束（完成、拆分、撤掉）后的统一收尾（docs/决策记录/需求结束后统一收尾.md），返回改了依赖的需求：
 /// - 依赖它的需求：拆分的改成依赖拆出的需求，撤掉的去掉这一项；完成的不用改（`unmet` 认完成）。
 /// - 由它接着修的 bug：按主分支上的结果改为待验证或退回未修复（`bugs::settle`）。
+/// - 前置因此全部完成的“等前置”需求：自动回到设计（`release_waiting`），只改状态，不调用角色。
 ///
 /// 状态要先在主分支上记好再调用；`dependents` 是动手前用 `dependents` 找齐的。
-pub(crate) async fn requirement_ended(app: &AppData, project: &Project, id: &str, ending: Ending<'_>, dependents: Vec<(PathBuf, Requirement)>) -> Result<Vec<String>> {
+pub(crate) async fn requirement_ended(app: &mut AppData, project: &Project, id: &str, ending: Ending<'_>, dependents: Vec<(PathBuf, Requirement)>) -> Result<Vec<String>> {
     session::release_debug(app.root(), &project.path, id).await;
     let mut updated = Vec::new();
     let replace: Option<(&[String], String)> = match ending {
@@ -900,7 +901,37 @@ pub(crate) async fn requirement_ended(app: &AppData, project: &Project, id: &str
         }
     }
     crate::bugs::settle(app, project).await?;
+    release_waiting(app, project).await?;
     Ok(updated)
+}
+
+/// 前置都完成了的“等前置”需求，自动回到设计，等人点继续写设计。
+async fn release_waiting(app: &mut AppData, project: &Project) -> Result<()> {
+    for other in Repo::open(&project.path)?.requirements()? {
+        let dir = current_dir(app.root(), project, &other.id);
+        let r = Repo::open(&dir)?.requirement(&other.id).unwrap_or(other);
+        if r.status != WAITING || !unmet(&project.path, &r)?.is_empty() {
+            continue;
+        }
+        // 它的工作区里有没提交的改动时改不了状态：不能让已经结束的这个需求跟着报错。它留在“等前置”，界面上仍能点继续，那时会说明原因
+        if ensure_clean(&dir).await.is_err() {
+            continue;
+        }
+        prereq_done(app, project, &dir, &r).await?;
+    }
+    Ok(())
+}
+
+/// 前置都完成了：回到设计，架构师要对照实际交付核对假设。
+async fn prereq_done(app: &mut AppData, project: &Project, dir: &Path, requirement: &Requirement) -> Result<()> {
+    let id = requirement.id.as_str();
+    set_status(dir, id, DESIGN).await?;
+    app.append_event("prereq_done", Some(&project.id), json!({"requirement": id, "prerequisites": requirement.depends}))?;
+    // 等的时候点过继续会留下“要等前置需求…”，已经不成立了
+    if stopped_because(app, project, id)?.is_some() {
+        app.append_event(STOP_RESOLVED, Some(&project.id), json!({"requirement": id}))?;
+    }
+    Ok(())
 }
 
 /// 依赖的需求里还没完成的（以主分支上的状态为准；找不到的也算没完成）。
@@ -1598,11 +1629,8 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
         bail!("要等前置需求 {} 完成（合并进主分支）才能继续", waiting.join("、"));
     }
     match requirement.status.as_str() {
-        WAITING => {
-            // 前置都完成了：回到设计，架构师要对照实际交付核对假设
-            app.append_event("prereq_done", Some(&project.id), json!({"requirement": id, "prerequisites": requirement.depends}))?;
-            set_status(&worktree, id, DESIGN).await?;
-        }
+        // 一般在前置结束时已经自动回到设计（`release_waiting`）；那时没改成的、以前就停在这里的，点继续走这里
+        WAITING => prereq_done(app, project, &worktree, &requirement).await?,
         CONFIRM_DECISIONS => {
             let (_, before) = design_text(&worktree, &requirement)?;
             if decisions::parse(&before).0.pending() {
@@ -1643,6 +1671,10 @@ async fn drive<A: Approver>(app: &mut AppData, project: &Project, id: &str, appr
             set_status(&worktree, id, if cases { CASES } else { &back }).await?;
         }
         DESIGN => {
+            // 前置的代码和设计在主分支上：先并进来，架构师才能对照实际交付写
+            if !requirement.depends.is_empty() {
+                crate::implement::sync_with_base(&crate::implement::Work::open(app, project, id).await?).await?;
+            }
             let design = design_path(&requirement)?;
             let (_, before) = design_text(&worktree, &requirement)?;
             let scaffold = requirement.level == ARCH_LEVEL;

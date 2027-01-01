@@ -1275,6 +1275,50 @@ async fn when_a_prerequisite_is_divided_the_waiting_requirement_waits_for_its_pa
     assert_eq!(flow::view(&f.app, &f.project, "006").unwrap().summary.status, "待确认前置", "没动");
 }
 
+/// 前置全部结束时，等它的需求自动回到设计：不用人再点一次，也不调用角色。
+#[tokio::test]
+async fn a_waiting_requirement_returns_to_design_by_itself_when_nothing_is_left_to_wait_for() {
+    let mut f = fixture();
+    let seen = Roles::default();
+    flow::create_requirement(&f.project, "退款", "M", "7 天内可以退款").await.unwrap();
+    f.fake(PREREQ, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    flow::confirm_prereq(&mut f.app, &f.project, "001", None).await.unwrap();
+    assert!(flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.is_err(), "等的时候点继续，留下停下原因");
+    let before = f.messages();
+
+    // 还剩一个没完成：继续等
+    flow::withdraw(&mut f.app, &f.project, "003", "不要了").await.unwrap();
+    assert_eq!(f.view().summary.status, "等前置");
+
+    // 002 在主分支上完成；剩下的都结束时自动回到设计
+    flow::create_requirement(&f.project, "多余的", "M", "多余").await.unwrap();
+    std::fs::write(f.project.path.join("platform.txt"), "支付平台\n").unwrap();
+    Repo::open(&f.project.path).unwrap().set_requirement_status("002", "完成").unwrap();
+    commit_all(&f.project.path, "合并需求 002：完成");
+
+    // 等的需求工作区里有没提交的改动：不影响别的需求结束，它先留在原地
+    let worktree = crewforge_engine::workspace::WorkspaceManager::new(f.app.root()).worktree_path(&f.project.path, "001");
+    std::fs::write(worktree.join("草稿.txt"), "x").unwrap();
+    flow::withdraw(&mut f.app, &f.project, "004", "多余").await.unwrap();
+    assert_eq!(f.view().summary.status, "等前置");
+    std::fs::remove_file(worktree.join("草稿.txt")).unwrap();
+
+    flow::create_requirement(&f.project, "也多余", "M", "多余").await.unwrap();
+    flow::withdraw(&mut f.app, &f.project, "005", "多余").await.unwrap();
+    let view = f.view();
+    assert_eq!(view.summary.status, "设计");
+    assert_eq!(view.error, "", "“要等前置需求”已经不成立");
+    assert_eq!(f.messages(), before, "没调用角色");
+
+    // 写设计前主分支已经并进来，架构师看得到前置做出的东西
+    assert!(!worktree.join("platform.txt").exists());
+    f.fake(ARCHITECT, "true", TESTER, SPLIT);
+    flow::advance(&mut f.app, &f.project, "001", &Deny, &seen).await.unwrap();
+    assert_eq!(f.view().summary.status, "用例", "{}", f.view().error);
+    assert!(worktree.join("platform.txt").exists());
+}
+
 /// 骨架需求撤掉后可以重新建：撤掉的占位留着“架构”级别，不能再挡住。
 #[tokio::test]
 async fn a_withdrawn_scaffold_requirement_can_be_created_again() {

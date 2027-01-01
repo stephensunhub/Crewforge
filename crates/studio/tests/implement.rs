@@ -507,6 +507,25 @@ async fn finished_requirement_updates_the_maps_and_draws_them() {
     assert!(docs.files.iter().any(|d| d.path == "AGENTS.md" && d.group == "项目说明"));
 }
 
+/// 前置真的走完实施、合进主分支时，等它的需求自动回到设计。
+#[tokio::test]
+async fn finishing_a_prerequisite_releases_the_requirement_waiting_for_it() {
+    let mut f = fixture("M", true).await;
+    let dir = f.project.path.clone();
+    flow::create_requirement(&f.project, "对账", "M", "每天对一次账").await.unwrap();
+    let repo = Repo::open(&dir).unwrap();
+    repo.set_requirement_depends("002", &["001".to_string()]).unwrap();
+    repo.set_requirement_status("002", flow::WAITING).unwrap();
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--no-verify", "-m", "002 等 001"]);
+    f.fake(WRITE_TEST, IMPLEMENT, "完成");
+    write(f.tmp.path(), "maps.sh", MAPS);
+    f.finish().await.unwrap();
+    assert_eq!(f.view().summary.status, "完成");
+    let waiting = flow::view(&f.app, &f.project, "002").unwrap();
+    assert_eq!((waiting.summary.status.as_str(), waiting.waiting_on.len()), ("设计", 0));
+}
+
 #[tokio::test]
 async fn unreadable_maps_keep_the_requirement_open() {
     let mut f = fixture("M", true).await;
